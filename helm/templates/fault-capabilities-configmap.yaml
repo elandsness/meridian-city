@@ -1,0 +1,17 @@
+{{/*
+Which fault types each service's fault agent supports (helm/files/fault-capabilities.json),
+mounted into demo-control-api at FAULT_CAPABILITIES_PATH. The validator reads the same file.
+Namespace-scoped, so the name stays plain.
+*/}}
+{{- if .Values.demoControlApi.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fault-capabilities
+  namespace: {{ include "meridian.namespace" . }}
+  labels:
+    {{- include "meridian.labels" . | nindent 4 }}
+data:
+  fault-capabilities.json: |-
+{{ .Files.Get "files/fault-capabilities.json" | indent 4 }}
+{{- end }}

@@ -107,6 +107,8 @@ function buildPlan (failureId, def, values, decls, ctx) {
         delete params.exception
         perTarget = [...businessTargets(names, ctx)].map(([svc, svcNames]) => [svc, { ...params, exceptions: svcNames, salt: params.salt ?? failureId }])
       } else if (type === 'iot_anomaly') {
+        if (ctx.iotEnabled === false) throw new FailureError(422, 'IoT is disabled for this industry (industry.iot.enabled: false)')
+        if (!params.device_type) throw new FailureError(422, 'iot_anomaly needs params.device_type')
         perTarget = [[a.target || 'iot-simulator', params]]
       } else {
         if (!a.target) throw new FailureError(422, `Step ${si} action ${ai} (${type}) has no target`)

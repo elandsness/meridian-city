@@ -7,7 +7,7 @@ import Ajv2020 from 'ajv/dist/2020.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const schemaPath = join(__dirname, '..', 'docs', 'industry-config.schema.json')
-// --entities-only: run just the entity/exception checks (no schema, routing,
+// --entities-only: run just the entity/exception/failure checks (no schema, routing,
 // screens...). Used for the BASE helm/values.yaml, which is a full chart values
 // file (city defaults) rather than an authorable overlay and predates the
 // overlay schema -- but its entities must still obey the exception rules.
@@ -97,6 +97,130 @@ function checkExceptionNameUniqueness(entities) {
       const here = `entities.${entityId}.transitions[${i}]`
       if (seen.has(t.exception)) errors.push(`${here} reuses exception name "${t.exception}" (first declared at ${seen.get(t.exception)}) -- exception names must be unique across the industry`)
       else seen.set(t.exception, here)
+    }
+  }
+  return errors
+}
+
+// Failure catalog (docs/failures.md). The schema checks shapes; these check
+// the cross-references an LLM-authored overlay most often gets wrong:
+// targets/types against helm/files/fault-capabilities.json, "$param"
+// references, exception names, step order and dtEvents.
+const capabilitiesPath = join(__dirname, '..', 'helm', 'files', 'fault-capabilities.json')
+const FAULT_CAPABILITIES = JSON.parse(readFileSync(capabilitiesPath, 'utf8')).services
+const AUTO_TARGET_TYPES = new Set(['business_exception', 'iot_anomaly'])
+const PARAM_REF = /^\$([A-Za-z_][A-Za-z0-9_]*)$/
+const paramRef = (v) => (typeof v === 'string' && PARAM_REF.exec(v)?.[1]) || null
+
+function collectParamRefs (value, out = []) {
+  const ref = paramRef(value)
+  if (ref) out.push(ref)
+  else if (Array.isArray(value)) value.forEach((v) => collectParamRefs(v, out))
+  else if (value && typeof value === 'object') Object.values(value).forEach((v) => collectParamRefs(v, out))
+  return out
+}
+
+function stableKey (value) {
+  if (value === null || value === undefined) return ''
+  if (Array.isArray(value)) return `[${value.map(stableKey).join(',')}]`
+  if (typeof value === 'object') {
+    return `{${Object.keys(value).filter((k) => value[k] != null).sort().map((k) => `${k}:${stableKey(value[k])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+function checkFailures (cfg) {
+  const errors = []
+  const catalog = cfg.failures?.catalog
+  if (!catalog || typeof catalog !== 'object') return errors
+  const exceptionNames = new Set()
+  for (const def of Object.values(cfg.entities || {})) {
+    for (const t of def?.transitions || []) if (t?.exception) exceptionNames.add(t.exception)
+  }
+  const knownServices = Object.keys(FAULT_CAPABILITIES)
+
+  for (const [id, def] of Object.entries(catalog)) {
+    if (def === null) continue
+    const where = `failures.catalog.${id}`
+    if (!/^[a-z][a-z0-9-]*$/.test(id)) errors.push(`${where}: failure ids must be kebab-case`)
+    const params = new Map((def.params || []).map((p) => [p.name, p]))
+
+    for (const p of def.params || []) {
+      const pw = `${where}.params.${p.name}`
+      if ((p.type ?? 'number') === 'number') {
+        if (typeof p.min === 'number' && typeof p.max === 'number' && p.min > p.max) errors.push(`${pw}: min > max`)
+        if (typeof p.default === 'number' && ((typeof p.min === 'number' && p.default < p.min) || (typeof p.max === 'number' && p.default > p.max))) {
+          errors.push(`${pw}: default ${p.default} is outside [${p.min}, ${p.max}]`)
+        }
+      } else {
+        if (!p.options && !p.optionsFrom) errors.push(`${pw}: a select needs options or optionsFrom`)
+        if (Array.isArray(p.options) && p.default != null && !p.options.includes(String(p.default))) errors.push(`${pw}: default "${p.default}" is not one of its options`)
+      }
+    }
+
+    let lastAt = -1
+    for (const [si, step] of (def.steps || []).entries()) {
+      const sw = `${where}.steps[${si}]`
+      const at = step?.at ?? 0
+      if (at < lastAt) errors.push(`${sw}: steps must be in ascending order of \`at\` (${at} after ${lastAt})`)
+      lastAt = at
+      const keys = new Set()
+      for (const [ai, a] of (step?.actions || []).entries()) {
+        const aw = `${sw}.actions[${ai}]`
+        if (!a?.type) continue // schema reports it
+        for (const ref of collectParamRefs(a)) {
+          if (!params.has(ref)) errors.push(`${aw}: references "$${ref}" but no param named "${ref}" is declared`)
+        }
+        const { rate: _rate, ...rest } = a
+        for (const ref of collectParamRefs(rest)) {
+          if (params.get(ref)?.unit === '%') {
+            errors.push(`${aw}: "$${ref}" has unit "%" (substituted as a fraction, 30 -> 0.3) -- use % params only for rate`)
+          }
+        }
+        if (typeof a.rate === 'number' && (a.rate < 0 || a.rate > 1)) errors.push(`${aw}: rate must be between 0 and 1 (got ${a.rate})`)
+
+        // Targets and capabilities.
+        let targets = []
+        if (AUTO_TARGET_TYPES.has(a.type)) {
+          if (a.target) targets = [a.target]
+        } else if (!a.target) {
+          errors.push(`${aw}: ${a.type} needs a target service`)
+        } else if (paramRef(a.target)) {
+          const p = params.get(paramRef(a.target))
+          if (p && (p.type ?? 'number') !== 'select') errors.push(`${aw}: target "${a.target}" must reference a select param`)
+          if (p?.options) targets = p.options
+        } else {
+          targets = [a.target]
+        }
+        for (const t of targets) {
+          if (!FAULT_CAPABILITIES[t]) errors.push(`${aw}: unknown target service "${t}" (known: ${knownServices.join(', ')})`)
+          else if (!FAULT_CAPABILITIES[t].includes(a.type)) errors.push(`${aw}: "${t}" does not support ${a.type} (it supports ${FAULT_CAPABILITIES[t].join(', ')})`)
+        }
+
+        if (a.type === 'business_exception') {
+          const names = a.params?.exceptions
+          if (names !== '*') {
+            const list = Array.isArray(names) ? names : (names ? [names] : [])
+            if (!list.length) errors.push(`${aw}: business_exception needs params.exceptions (a list of exception names, or "*")`)
+            for (const n of list) {
+              if (!paramRef(n) && !exceptionNames.has(n)) errors.push(`${aw}: unknown business exception "${n}" -- declare it as \`exception: ${n}\` on a transition`)
+            }
+          }
+        }
+        if (a.type === 'iot_anomaly' && !a.params?.device_type) errors.push(`${aw}: iot_anomaly needs params.device_type`)
+
+        const key = `${a.target ?? ''}|${a.type}|${stableKey(a.match)}|${a.type === 'business_exception' ? stableKey(a.params?.exceptions) : ''}`
+        if (keys.has(key)) errors.push(`${aw}: duplicates another action in the same step (same target, type and match)`)
+        keys.add(key)
+      }
+    }
+
+    for (const [ei, ev] of (def.dtEvents || []).entries()) {
+      const ew = `${where}.dtEvents[${ei}]`
+      for (const ref of collectParamRefs(ev)) {
+        if (!params.has(ref)) errors.push(`${ew}: references "$${ref}" but no param named "${ref}" is declared`)
+      }
+      if (ev?.target && !paramRef(ev.target) && !FAULT_CAPABILITIES[ev.target]) errors.push(`${ew}: unknown target service "${ev.target}"`)
     }
   }
   return errors
@@ -280,7 +404,7 @@ for (const path of files) {
   } catch (e) { console.error(`✗ ${path}: YAML parse error: ${e.message}`); failures++; continue; }
 
   if (entitiesOnly) {
-    const entityErrors = [...checkEntities(cfg.entities), ...checkExceptionNameUniqueness(cfg.entities)]
+    const entityErrors = [...checkEntities(cfg.entities), ...checkExceptionNameUniqueness(cfg.entities), ...checkFailures(cfg)]
     if (entityErrors.length) { entityErrors.forEach(err => console.error(`✗ ${path}: ${err}`)); failures++; } else { console.log(`✓ ${path} entities valid`); }
     continue
   }
@@ -296,6 +420,7 @@ for (const path of files) {
     ...schemaErrors,
     ...checkEntities(cfg.entities),
     ...checkExceptionNameUniqueness(cfg.entities),
+    ...checkFailures(cfg),
     ...checkIot(cfg.iot),
     ...checkRouting(cfg),
     ...checkDynatrace(cfg),

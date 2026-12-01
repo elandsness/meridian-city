@@ -33,6 +33,27 @@ industry:
   # ----------------------------------------------------------------------------
   # ENTITY STATE MACHINES & CORRELATION ENVELOPE
   # ----------------------------------------------------------------------------
+  # Failure catalog: the industry-neutral defaults come from helm/values.yaml;
+  # this adds the NHVR story and drops the city-only composite.
+  failures:
+    catalog:
+      payment-processor-degradation: null
+      council-portal-outage:
+        name: "Council Portal Outage"
+        description: "The council consent integration starts failing, then permit applications start being refused."
+        category: business
+        params:
+          - { name: rate, label: "Refused permits", type: number, min: 5, max: 100, step: 5, default: 25, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: http_error, target: customer-entity-service, rate: 0.5, match: { entity_type: permit }, params: { status: 503, message: "Council consent service unavailable" } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [permit-access-refused] }
   entities:
     # Clean up and completely disable City default assets to prevent data leak
     citizen: null

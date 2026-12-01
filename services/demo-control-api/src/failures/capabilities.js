@@ -9,34 +9,36 @@
  * truth is each agent's own `GET /admin/faults` -> `capabilities`; an agent that
  * doesn't support a type REJECTS that spec and the rejection is surfaced per target.
  *
- * Override with FAULT_CAPABILITIES_PATH (a JSON file of the same shape) --
- * the Helm chart will mount helm/files/fault-capabilities.json there.
+ * The Helm chart mounts helm/files/fault-capabilities.json at FAULT_CAPABILITIES_PATH;
+ * the built-in copy below is the fallback (local dev) and must stay identical.
  */
 
 const fs = require('fs')
 
 const HTTP = ['latency', 'http_error', 'exception']
 const DB = ['db_error', 'db_unavailable']
+const LEAK = 'memory_leak'
 
+// Must equal helm/files/fault-capabilities.json (test/capabilities.test.js enforces it).
 const DEFAULT_CAPABILITIES = Object.freeze({
-  'api-gateway': [...HTTP],
-  'customer-entity-service': [...HTTP, ...DB, 'business_exception', 'memory_leak'],
-  'ops-entity-service': [...HTTP, ...DB, 'business_exception', 'memory_leak'],
-  'identity-service': [...HTTP, ...DB, 'memory_leak'],
-  'workflow-service': [...HTTP, ...DB, 'memory_leak'],
-  'transaction-service': [...HTTP, ...DB, 'memory_leak'],
-  'journey-service': [...HTTP, ...DB, 'memory_leak'],
-  'routing-service': [...HTTP, 'memory_leak'],
-  'analytics-service': [...HTTP, ...DB, 'memory_leak'],
-  'ai-service': [...HTTP, ...DB, 'llm_latency', 'memory_leak'],
-  'notification-service': [...HTTP, ...DB],
-  'news-ticker-service': [...HTTP],
-  'weather-service': [...HTTP],
-  'movement-service': [...HTTP],
-  'iot-simulator': [...HTTP, 'iot_anomaly'],
+  'api-gateway': [...HTTP, LEAK],
+  'customer-entity-service': [...HTTP, ...DB, LEAK, 'business_exception'],
+  'ops-entity-service': [...HTTP, ...DB, LEAK, 'business_exception'],
+  'identity-service': [...HTTP, ...DB, LEAK],
+  'workflow-service': [...HTTP, ...DB, LEAK],
+  'transaction-service': [...HTTP, ...DB, LEAK],
+  'journey-service': [...HTTP, ...DB, LEAK],
+  'routing-service': [...HTTP, LEAK],
+  'analytics-service': [...HTTP, ...DB, LEAK],
+  'ai-service': [...HTTP, ...DB, LEAK, 'llm_latency'],
+  'notification-service': [...HTTP, ...DB, LEAK],
+  'news-ticker-service': [...HTTP, LEAK],
+  'weather-service': [...HTTP, LEAK],
+  'movement-service': [...HTTP, LEAK],
+  'iot-simulator': [...HTTP, LEAK, 'iot_anomaly'],
 })
 
-const FAULT_TYPES = Object.freeze([...HTTP, ...DB, 'memory_leak', 'llm_latency', 'iot_anomaly', 'business_exception'])
+const FAULT_TYPES = Object.freeze([...HTTP, ...DB, LEAK, 'llm_latency', 'iot_anomaly', 'business_exception'])
 
 function loadCapabilities (path = process.env.FAULT_CAPABILITIES_PATH) {
   if (path && fs.existsSync(path)) {

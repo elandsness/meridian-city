@@ -142,6 +142,33 @@ industry:
       - "flight_arrival"
       - "passenger_request"
 
+  # Failure catalog: the industry-neutral defaults come from helm/values.yaml;
+  # this adds the airport's own story and drops the city-only composite.
+  failures:
+    catalog:
+      payment-processor-degradation: null
+      baggage-system-outage:
+        name: "Baggage System Outage"
+        description: "The baggage-handling database starts failing, then bags start going missing in the passenger journey."
+        category: database
+        params:
+          - { name: rate, label: "Lost bags", type: number, min: 5, max: 100, step: 5, default: 20, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: ops-entity-service, rate: 0.5, match: { entity_type: luggage } }
+          - at: 90
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [bag-lost] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: ops-entity-service
+            title: "Baggage handling DB schema migration v4.2"
+            properties: { "dt.event.deployment.version": "4.2.0", "dt.event.deployment.name": "baggage-schema" }
   entities:
     # Helm deep-merges `industry.entities` across -f files with the chart's own
     # values.yaml (the chart's default is the CITY industry, not an empty base) --

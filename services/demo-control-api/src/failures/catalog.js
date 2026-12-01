@@ -25,6 +25,7 @@ function collectExceptions (entities = {}) {
 }
 
 function iotDeviceTypes (iot) {
+  if (iot?.enabled === false) return []
   const list = iot?.deviceTypes
   if (Array.isArray(list)) return list.map((d) => d?.type).filter(Boolean)
   if (list && typeof list === 'object') return Object.keys(list)
@@ -55,7 +56,12 @@ class Catalog {
   }
 
   get ctx () {
-    return { targets: this.targets, capabilities: this.capabilities, exceptions: this.exceptions }
+    return {
+      targets: this.targets,
+      capabilities: this.capabilities,
+      exceptions: this.exceptions,
+      iotEnabled: this.industry.iot?.enabled !== false,
+    }
   }
 
   has (id) { return this.defs.has(id) }

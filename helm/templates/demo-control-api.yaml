@@ -30,6 +30,8 @@ spec:
           volumeMounts:
             - name: industry-config
               mountPath: /etc/meridian/industry-config
+            - name: fault-capabilities
+              mountPath: /etc/meridian/fault-capabilities
           env:
             - name: OTEL_SERVICE_NAME
               value: "demo-control-api"
@@ -37,7 +39,13 @@ spec:
               value: {{ include "meridian.namespace" . | quote }}
             - name: INDUSTRY_CONFIG_PATH
               value: "/etc/meridian/industry-config/config.json"
-            # Fault-agent targets (fallback until FAULT_TARGETS is rendered here)
+            # Failure orchestrator: fault-agent targets (enabled services only) and
+            # the capability matrix. The per-service *_URL vars below are fallbacks
+            # and serve the non-fault routes (fleet, traffic, command center).
+            - name: FAULT_TARGETS
+              value: {{ include "meridian.faultTargets" . | quote }}
+            - name: FAULT_CAPABILITIES_PATH
+              value: "/etc/meridian/fault-capabilities/fault-capabilities.json"
             - name: AI_SERVICE_URL
               value: "http://ai-service:8085"
             - name: ANALYTICS_SERVICE_URL
@@ -71,6 +79,9 @@ spec:
         - name: industry-config
           configMap:
             name: industry-config
+        - name: fault-capabilities
+          configMap:
+            name: fault-capabilities
 ---
 # ServiceAccount with permissions to patch ConfigMaps and Deployments
 # (needed for fault injection that modifies runtime config)

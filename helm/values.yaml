@@ -230,15 +230,92 @@ industry:
       purchase: "Purchase"
       tax-payment: "Tax Payment"
   # Config-driven failure catalog for Demo Control (served by demo-control-api
-  # at /api/v1/failures). Keyed by failure id so overlays deep-merge: add your
-  # own entries, or set an id to null to drop an out-of-the-box one. A failure
-  # is a list of time-staged steps, each a list of fault actions:
-  #   { type, target, rate, match, params }  -- "$<param>" substitutes an
-  #   operator param; params with unit "%" substitute as a fraction.
-  # The rest of the OOTB set (slowdown, 5xx, DB errors/outage, memory leak,
-  # LLM latency, IoT anomaly) is added with the per-service fault agents.
+  # at /api/v1/failures; see docs/failures.md). Keyed by failure id so overlays
+  # deep-merge: add your own entries, or set an id to null to drop one.
+  #
+  # A failure = time-staged `steps`, each a list of fault `actions`:
+  #   { type, target, rate, match, params }
+  #   - type: latency | http_error | exception | db_error | db_unavailable |
+  #           memory_leak | llm_latency | iot_anomaly | business_exception
+  #   - target: a service (helm/files/fault-capabilities.json lists what each
+  #     supports); business_exception / iot_anomaly are routed automatically
+  #   - "$<param>" substitutes an operator param; a param with unit "%" is
+  #     substituted as a fraction (30 -> 0.3)
+  # Everything below is industry-neutral and works with any overlay; a failure
+  # whose target isn't deployed (or, for business exceptions, that has none to
+  # swap) shows as unavailable instead of failing.
   failures:
     catalog:
+      backend-slowdown:
+        name: "Backend Slowdown"
+        description: "Adds latency to every request on the chosen service -- response time climbs and Davis opens a slowdown problem."
+        category: application
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: delay_ms, label: "Added latency", type: number, min: 200, max: 8000, step: 100, default: 2000, unit: "ms" }
+          - { name: rate, label: "Affected requests", type: number, min: 10, max: 100, step: 10, default: 100, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: "$target", rate: "$rate", params: { delay_ms: "$delay_ms", jitter_ms: 250 } }
+      backend-error-spike:
+        name: "Error Spike (5xx)"
+        description: "The chosen service answers a share of requests with HTTP 503 -- failure rate rises on the service and its callers."
+        category: application
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: rate, label: "Failing requests", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: http_error, target: "$target", rate: "$rate", params: { status: 503, message: "Service temporarily unavailable" } }
+      backend-exceptions:
+        name: "Code Exceptions"
+        description: "The chosen service throws a real exception in a share of requests -- failed requests with stack traces on the spans."
+        category: application
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: rate, label: "Failing requests", type: number, min: 5, max: 100, step: 5, default: 20, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: exception, target: "$target", rate: "$rate", params: { message: "Unhandled error processing request" } }
+      database-errors:
+        name: "Database Errors"
+        description: "Database calls from the chosen service fail with a real Postgres error -- failed DB calls point the root cause at the database."
+        category: database
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: rate, label: "Affected requests", type: number, min: 5, max: 100, step: 5, default: 40, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: "$target", rate: "$rate" }
+      database-outage:
+        name: "Database Outage"
+        description: "Connections to the database start timing out for the chosen service, then the pool is exhausted entirely after a minute."
+        category: database
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: timeout_ms, label: "Connection timeout", type: number, min: 500, max: 10000, step: 500, default: 3000, unit: "ms" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_unavailable, target: "$target", rate: 0.3, params: { timeout_ms: "$timeout_ms" } }
+          - at: 60
+            actions:
+              - { type: db_unavailable, target: "$target", rate: 1.0, params: { timeout_ms: "$timeout_ms" } }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: "$target"
+            title: "Database connection pool max size lowered"
+            properties: { "config.change": "spring.datasource.hikari.maximum-pool-size 10 -> 2" }
       business-exceptions:
         name: "Business Exceptions"
         description: "Swap the success step for its business-exception step in the chosen share of flows -- every exception in this industry's business flows."
@@ -252,6 +329,69 @@ industry:
               - type: business_exception
                 rate: "$rate"
                 params: { exceptions: "*" }
+      memory-leak:
+        name: "Memory Leak"
+        description: "The chosen service retains more and more memory up to a cap -- memory saturation, GC pressure, possibly an OOM kill."
+        category: infrastructure
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: analytics-service }
+          - { name: cap_mb, label: "Leak up to", type: number, min: 128, max: 1024, step: 64, default: 512, unit: "MB" }
+          - { name: ramp_seconds, label: "Over", type: number, min: 60, max: 900, step: 30, default: 180, unit: "s" }
+        clear: { mode: auto, minutes: 15, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: memory_leak, target: "$target", params: { cap_mb: "$cap_mb", ramp_seconds: "$ramp_seconds" } }
+      llm-latency:
+        name: "LLM Latency"
+        description: "The assistant's LLM calls slow down -- long gen_ai spans and a slow chat experience."
+        category: infrastructure
+        params:
+          - { name: delay_ms, label: "Added LLM latency", type: number, min: 1000, max: 30000, step: 1000, default: 10000, unit: "ms" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: llm_latency, target: ai-service, params: { delay_ms: "$delay_ms" } }
+      iot-sensor-anomaly:
+        name: "IoT Sensor Anomaly"
+        description: "Telemetry from one device type drifts out of its normal range -- metric anomaly detection fires on the device fleet."
+        category: iot
+        params:
+          - { name: device_type, label: "Device type", type: select, optionsFrom: iotDeviceTypes }
+          - { name: shift, label: "Reading shift", type: number, min: -90, max: 200, step: 10, default: -40, unit: "% shift" }
+          - { name: rate, label: "Affected readings", type: number, min: 10, max: 100, step: 10, default: 50, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - type: iot_anomaly
+                rate: "$rate"
+                params: { device_type: "$device_type", magnitude: { type: percent, value: "$shift" } }
+      # City-specific composite failure (overlays null it out: it targets city exceptions).
+      payment-processor-degradation:
+        name: "Payment Processor Degradation"
+        description: "Checkout and bill payment calls slow down, then the payment provider starts declining -- business impact follows the technical problem."
+        category: business
+        params:
+          - { name: rate, label: "Declined payments", type: number, min: 5, max: 100, step: 5, default: 25, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: customer-entity-service, match: { entity_type: cart }, params: { delay_ms: 1500, jitter_ms: 300 } }
+              - { type: latency, target: customer-entity-service, match: { entity_type: bill }, params: { delay_ms: 1500, jitter_ms: 300 } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [checkout-payment-declined, tax-payment-failed] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: customer-entity-service
+            title: "Payment gateway client v3.8.0 rollout"
+            properties: { "dt.event.deployment.version": "3.8.0", "dt.event.deployment.name": "payment-gateway-client" }
   # Config-driven entity/lifecycle definitions for the generic entity engine.
   # customer-entity-service owns: citizen, service_request, bill, cart
   # ops-entity-service owns: incident, work_order
@@ -1537,9 +1677,6 @@ aiService:
       memory: "1Gi"
       ephemeral-storage: "4Gi"
   # Fault injection: simulated LLM latency (seconds)
-  faultInjection:
-    llmLatencyEnabled: false
-    llmLatencySeconds: 0
   env: {}
 
 # ---------------------------------------------------------------------------
