@@ -203,8 +203,15 @@ jobs:
         working-directory: services/${{ matrix.service }}
         run: |
           pip install -r requirements.txt
-          # Fail on real test failures; exit code 5 just means "no tests collected".
-          pytest --tb=short -q || { rc=$?; [ "$rc" -eq 5 ] || exit "$rc"; }
+          # pytest isn't a runtime requirement, so install it only when the
+          # service actually has tests -- and then let real failures fail the job
+          # (the old `pytest || true` also hid "pytest: command not found").
+          if find . -path ./node_modules -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print | grep -q .; then
+            pip install pytest
+            pytest --tb=short -q
+          else
+            echo "No Python tests in ${{ matrix.service }} -- skipping pytest"
+          fi
 
       - name: Log in to Docker Hub
         # Authenticated base-image pulls (eclipse-temurin, maven, node, python,
