@@ -442,6 +442,18 @@ jobs:
           node validate-industry-config.mjs --entities-only ../helm/values.yaml
 
   # -------------------------------------------------------------------------
+  # Fault agent: every service vendors a copy of libs/fault-agent (Docker
+  # contexts are per service) -- fail if any copy drifted from the source.
+  # -------------------------------------------------------------------------
+  fault-agent-sync:
+    name: Fault agent copies in sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check vendored fault-agent copies
+        run: scripts/sync-fault-agent.sh --check
+
+  # -------------------------------------------------------------------------
   # Helm chart lint
   # -------------------------------------------------------------------------
   helm-lint:

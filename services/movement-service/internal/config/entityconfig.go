@@ -43,7 +43,7 @@ type entityDefinition struct {
 }
 
 type MovableEntity struct {
-	Paths map[string][]Waypoint
+	Paths     map[string][]Waypoint
 	NextState map[string]string
 }
 
@@ -106,7 +106,7 @@ func Load(path string) (map[string]MovableEntity, error) {
 			}
 		}
 		result[entityType] = MovableEntity{
-			Paths: paths,
+			Paths:     paths,
 			NextState: nextState,
 		}
 	}

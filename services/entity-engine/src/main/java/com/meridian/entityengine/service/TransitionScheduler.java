@@ -7,6 +7,7 @@ import com.meridian.entityengine.domain.EntityRecord;
 import com.meridian.entityengine.repository.EntityRecordRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import com.meridian.faultagent.FaultContext;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -57,18 +58,27 @@ public class TransitionScheduler {
             EntityDefinition.GeneratorDef gen = entry.getValue().getGenerator();
             if (gen != null && "periodicHistoryBackfill".equals(gen.getStrategy())) continue;
             try {
-                runGenerator(entry.getKey(), entry.getValue());
+                // One fault-agent unit of work per entity type, so DB faults scoped with
+                // match.entity_type hit this type's background work (and rate is rolled once).
+                FaultContext.runAs(entry.getKey(), () -> runGenerator(entry.getKey(), entry.getValue()));
             } catch (RuntimeException ex) {
                 log.warn("Generator failed for entityType={}: {}", entry.getKey(), ex.getMessage());
             }
         }
 
         Set<String> ownedTypes = owned.keySet();
-        List<EntityRecord> due = repository.findByEntityTypeInAndNextTransitionAtLessThanEqual(
-                ownedTypes, OffsetDateTime.now(), PageRequest.of(0, TICK_BATCH_SIZE));
+        List<EntityRecord> due;
+        try {
+            due = FaultContext.runAs(null, () -> repository.findByEntityTypeInAndNextTransitionAtLessThanEqual(
+                    ownedTypes, OffsetDateTime.now(), PageRequest.of(0, TICK_BATCH_SIZE)));
+        } catch (RuntimeException ex) {
+            log.warn("Due-entity query failed: {}", ex.getMessage());
+            return;
+        }
         for (EntityRecord record : due) {
             try {
-                service.advanceIfDue(record.getEntityType(), record);
+                // One unit of work per entity advanced (see FaultContext).
+                FaultContext.runAs(record.getEntityType(), () -> service.advanceIfDue(record.getEntityType(), record));
             } catch (RuntimeException ex) {
                 log.warn("Advance failed for id={}: {}", record.getId(), ex.getMessage());
             }

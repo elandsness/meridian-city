@@ -7,9 +7,11 @@ Import-time setup (BEFORE uvicorn serves the app):
   3. Instrument FastAPI with OTel (HTTP server spans)
 
 Startup hook:
-  1. Read initial fault injection config from env vars
-  2. Instantiate the LLM provider (driven by LLM_PROVIDER env var)
-  3. Wire up ChatService → FastAPI app
+  1. Instantiate the LLM provider (driven by LLM_PROVIDER env var)
+  2. Wire up ChatService → FastAPI app
+
+Fault injection: the uniform fault agent (fault_agent/, synced from libs/fault-agent)
+is installed on the app in api.py and driven by demo-control-api via /admin/faults.
 
 Shutdown:
   1. Close the httpx client in ChatService
@@ -28,7 +30,7 @@ from .api import app, set_chat_service
 from .chat import ChatService
 from .db import close as db_close, init_db
 from .otel import init_otel
-from .faults import fault_middleware, fault_agent
+from .fault_agent import agent as fault_agent
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +78,6 @@ try:
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
     FastAPIInstrumentor.instrument_app(app)
     logger.info("FastAPI OTel instrumentation applied")
-    app.middleware("http")(fault_middleware)
 except Exception as exc:
     logger.warning("FastAPI OTel instrumentation failed: %s", exc)
 
@@ -110,8 +111,6 @@ _chat_service: ChatService | None = None
 async def startup() -> None:
     global _chat_service
 
-    # Fault injection is now managed by the FaultAgent
-
     # LLM provider + chat service
     provider = _make_provider()
     _chat_service = ChatService(provider)
@@ -126,7 +125,7 @@ async def startup() -> None:
         extra={
             "llm_provider": os.getenv("LLM_PROVIDER", "openai"),
             "llm_model": os.getenv("LLM_MODEL", "gpt-4o"),
-            "faults_active": len(fault_agent.active_faults),
+            "faults_active": len(fault_agent.registry.active()),
         },
     )
 

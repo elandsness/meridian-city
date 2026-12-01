@@ -5,12 +5,14 @@ Startup sequence:
   1. Configure JSON-structured logging
   2. Initialise PostgreSQL connection pool
   3. Create analytics schema + tables (idempotent)
-  4. Seed fault state from env vars
-  5. Start background KPI snapshot task (every SNAPSHOT_INTERVAL_SECONDS)
+  4. Start background KPI snapshot task (every SNAPSHOT_INTERVAL_SECONDS)
 
 Shutdown:
   1. Cancel background task
   2. Close DB pool
+
+Fault injection: the uniform fault agent (fault_agent/, synced from libs/fault-agent)
+is installed on the app in api.py and driven by demo-control-api via /admin/faults.
 """
 from __future__ import annotations
 
@@ -26,7 +28,6 @@ from .api import app, set_snapshot_cache
 from .db import close as close_db, init_db
 from .kpis import compute_kpis
 from .otel import init_otel
-from .faults import fault_middleware
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,6 @@ def configure_logging() -> None:
 configure_logging()
 try:
     init_otel(app)
-    app.middleware("http")(fault_middleware)
 except Exception as exc:
     logger.warning("OTel init failed — tracing disabled: %s", exc)
 
@@ -104,8 +104,6 @@ async def startup() -> None:
         logger.info("DB initialised")
     except Exception as exc:
         logger.warning("DB init failed (non-fatal, retrying on first request): %s", exc)
-
-    # Fault injection is now managed by the FaultAgent
 
     # Initial snapshot (synchronous, so /kpis is ready immediately)
     try:

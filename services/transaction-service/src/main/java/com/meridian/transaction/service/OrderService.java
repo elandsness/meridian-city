@@ -1,6 +1,5 @@
 package com.meridian.transaction.service;
 
-import com.meridian.transaction.config.FaultState;
 import com.meridian.transaction.config.FulfillmentProperties;
 import com.meridian.transaction.domain.Cart;
 import com.meridian.transaction.domain.CartItem;
@@ -26,7 +25,6 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
 @Service
@@ -41,7 +39,6 @@ public class OrderService {
     private final ProductRepository productRepository;
     private final BusinessEventLogger businessEventLogger;
     private final TransactionEventPublisher transactionEventPublisher;
-    private final FaultState faultState;
     private final FulfillmentProperties fulfillment;
 
     @Transactional
@@ -56,21 +53,8 @@ public class OrderService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "cart is empty");
         }
 
-        applyDbSlowdown();
-
         int total = items.stream().mapToInt(it -> it.getUnitPriceCents() * it.getQuantity()).sum();
         int count = items.stream().mapToInt(CartItem::getQuantity).sum();
-
-        // Business-exception (gated, default off): fail a share of payments at the gateway.
-        // Emits transaction.payment_failed on the same cart.id and rejects with 402 — no order,
-        // cart left open for retry — so the purchase flow shows an error branch + conversion
-        // drop-off at the Checkout step.
-        if (faultState.isPaymentFailEnabled()
-                && ThreadLocalRandom.current().nextDouble() < faultState.getPaymentFailRate()) {
-            businessEventLogger.checkoutPaymentFailed(cart.getId(), identityId, total, count);
-            log.warn("Checkout payment failed (fault) cart={} identity={}", cart.getId(), identityId);
-            throw new ResponseStatusException(HttpStatus.PAYMENT_REQUIRED, "payment failed");
-        }
 
         Order order = Order.create(identityId, cart.getId(), total, count);
         order.setNextTransitionAt(OffsetDateTime.now().plusSeconds(fulfillment.nextPackedDelaySeconds()));
@@ -113,16 +97,6 @@ public class OrderService {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "order not found: " + id));
         return toOrderResponse(order);
-    }
-
-    private void applyDbSlowdown() {
-        if (faultState.isDbSlowdownEnabled() && faultState.getDbSlowdownDelayMs() > 0) {
-            try {
-                Thread.sleep(faultState.getDbSlowdownDelayMs());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
     }
 
     private OrderResponse toOrderResponse(Order order) {

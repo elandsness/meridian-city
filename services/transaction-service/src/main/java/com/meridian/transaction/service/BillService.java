@@ -1,6 +1,5 @@
 package com.meridian.transaction.service;
 
-import com.meridian.transaction.config.FaultState;
 import com.meridian.transaction.domain.Bill;
 import com.meridian.transaction.domain.Payment;
 import com.meridian.transaction.dto.BillResponse;
@@ -17,7 +16,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 @RequiredArgsConstructor
@@ -28,7 +26,6 @@ public class BillService {
     private final PaymentRepository paymentRepository;
     private final BusinessEventLogger businessEventLogger;
     private final TransactionEventPublisher transactionEventPublisher;
-    private final FaultState faultState;
 
     @Transactional(readOnly = true)
     public List<BillResponse> listBills(String identityId, String status) {
@@ -51,17 +48,6 @@ public class BillService {
         Bill bill = getOrThrow(id);
         if ("paid".equalsIgnoreCase(bill.getStatus())) {
             return toResponse(bill); // idempotent — already paid
-        }
-        // Business-exception (gated, default off): fail a share of payments at the gateway.
-        // Emits transaction.payment_failed on the same bill.id and rejects with 402 — the bill
-        // stays outstanding — so the payment flow shows an error branch + drop-off at the
-        // Payment step.
-        if (faultState.isPaymentFailEnabled()
-                && ThreadLocalRandom.current().nextDouble() < faultState.getPaymentFailRate()) {
-            businessEventLogger.billPaymentFailed(bill.getId(), bill.getIdentityId(), bill.getAmountCents());
-            transactionEventPublisher.publishBillEvent("bill.payment_failed", bill);
-            log.warn("Bill payment failed (fault) bill={} identity={}", bill.getId(), bill.getIdentityId());
-            throw new ResponseStatusException(HttpStatus.PAYMENT_REQUIRED, "payment failed");
         }
         bill.setStatus("paid");
         bill.setPaidAt(OffsetDateTime.now());

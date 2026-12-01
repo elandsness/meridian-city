@@ -20,14 +20,11 @@ const config  = require('./config')
 const runner  = require('./runner')
 
 const app = express()
-const { faultMiddleware, faultRoutes } = require("./faults")
 app.use(express.json())
-app.use(faultMiddleware)
 
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
- faultRoutes(app, "traffic-bot")
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', ...runner.getStatus() })

@@ -10,6 +10,7 @@ import (
 
 	"github.com/meridian/iot-simulator/internal/admin"
 	"github.com/meridian/iot-simulator/internal/config"
+	"github.com/meridian/iot-simulator/internal/faultagent"
 	"github.com/meridian/iot-simulator/internal/faultgate"
 	"github.com/meridian/iot-simulator/internal/fleet"
 	"github.com/meridian/iot-simulator/internal/telemetry"
@@ -51,12 +52,14 @@ func main() {
 	}
 	logEmitter := telemetry.NewLogEmitter()
 	gates := faultgate.NewRegistry()
+	// Uniform fault agent (libs/fault-agent): /admin/faults, HTTP faults, iot_anomaly.
+	faults := faultagent.New("iot-simulator", "iot_anomaly")
 
-	mgr := fleet.NewManager(cfg, gates, instruments, logEmitter)
+	mgr := fleet.NewManager(cfg, gates, faults, instruments, logEmitter)
 	mgr.Initialize(ctx)
 	defer mgr.StopAll()
 
-	adminSrv := admin.NewServer(mgr, gates, cfg, adminPort)
+	adminSrv := admin.NewServer(mgr, gates, faults, cfg, adminPort)
 	srvErr := make(chan error, 1)
 	go func() {
 		srvErr <- adminSrv.Start(ctx)

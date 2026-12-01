@@ -10,9 +10,9 @@ import (
 	"log"
 	"net/http"
 	"time"
-	"github.com/meridian/iot-simulator/internal/fault"
 
 	"github.com/meridian/iot-simulator/internal/config"
+	"github.com/meridian/iot-simulator/internal/faultagent"
 	"github.com/meridian/iot-simulator/internal/faultgate"
 	"github.com/meridian/iot-simulator/internal/fleet"
 )
@@ -23,17 +23,16 @@ type Server struct {
 	cfg       *config.Config
 	port      string
 	startTime time.Time
-	faultAgent *fault.Agent
+	faults    *faultagent.Agent
 }
 
-func NewServer(mgr *fleet.Manager, gates *faultgate.Registry, cfg *config.Config, port string) *Server {
-	return &Server{mgr: mgr, gates: gates, cfg: cfg, port: port, startTime: time.Now(), faultAgent: fault.NewAgent()}
+func NewServer(mgr *fleet.Manager, gates *faultgate.Registry, faults *faultagent.Agent, cfg *config.Config, port string) *Server {
+	return &Server{mgr: mgr, gates: gates, faults: faults, cfg: cfg, port: port, startTime: time.Now()}
 }
 
 func (s *Server) Start(ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.HandleFunc("/admin/faults", s.faultAgent.HandleFaults)
 	mux.HandleFunc("GET /api/v1/iot/device-types", s.handleDeviceTypes)
 	mux.HandleFunc("GET /api/v1/iot/devices", s.handleListDevices)
 	mux.HandleFunc("POST /api/v1/iot/devices", s.handleAddDevices)
@@ -42,7 +41,10 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("PUT /api/v1/iot/fault-gates/{type}", s.handleSetFaultGate)
 	mux.HandleFunc("DELETE /api/v1/iot/fault-gates/{type}", s.handleClearFaultGate)
 
-	srv := &http.Server{Addr: ":" + s.port, Handler: mux}
+	// The fault agent serves /admin/faults and applies HTTP faults to the admin API.
+	// The legacy /api/v1/iot/fault-gates routes stay until the ops-dashboard moves to
+	// /failures (iot_anomaly via /admin/faults is the replacement).
+	srv := &http.Server{Addr: ":" + s.port, Handler: s.faults.Middleware(mux)}
 
 	go func() {
 		<-ctx.Done()

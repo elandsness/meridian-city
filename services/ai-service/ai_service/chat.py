@@ -27,7 +27,7 @@ from typing import Dict, List, Optional
 import httpx
 from opentelemetry.trace import StatusCode
 
-from .fault import fault_state
+from .fault_agent import agent as fault_agent
 from .llm.base import LLMMessage, LLMProvider, LLMResponse
 from .otel import get_tracer
 
@@ -115,8 +115,8 @@ class ChatService:
             if request_id:
                 span.set_attribute("request.id", request_id)
 
-            # Fault injection — artificial LLM latency
-            await fault_state.maybe_delay()
+            # Fault injection (llm_latency) -- inside the meridian.chat span, before the LLM call
+            await fault_agent.llm_delay()
 
             try:
                 response = await self._provider.chat(messages)

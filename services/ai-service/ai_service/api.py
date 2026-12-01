@@ -7,22 +7,25 @@ Endpoints:
   POST /api/v1/chat                     — citizen chatbot message → LLM response
   GET  /api/v1/chat/history/{session_id}— conversation history for a session
   DELETE /api/v1/chat/history/{session_id} — clear a session's history
-  PUT   /admin/faults                   — replace desired fault set
-  GET   /admin/faults                   — current fault status
-  DELETE /admin/faults                   — clear all faults
+  PUT|GET|DELETE /admin/faults         — uniform fault agent (served by the
+                                          fault_agent middleware, not a route here)
 """
 from __future__ import annotations
 
 import os
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from .db import record_chat
-from .faults import fault_agent, FaultRequest
+from .fault_agent import agent as fault_agent
 
 app = FastAPI(title="Meridian City AI Service", version="1.0.0")
+
+# Uniform fault agent (libs/fault-agent): /admin/faults + HTTP/DB/LLM faults.
+# Added at import time -- middleware can't be added once the app has started.
+fault_agent.install(app, service_name="ai-service", database=True, extra_capabilities=["llm_latency"])
 
 # Injected by main.py after startup
 _chat_service = None
@@ -79,7 +82,7 @@ async def status():
         "provider": os.getenv("LLM_PROVIDER", "openai"),
         "model": os.getenv("LLM_MODEL", "gpt-4o"),
         "active_sessions": active_sessions,
-        "faults": fault_agent.active_faults,
+        "faults": [f.to_dict() for f in fault_agent.registry.active()],
     }
 
 
@@ -127,34 +130,3 @@ async def clear_history(session_id: str):
     if _chat_service is None:
         raise HTTPException(status_code=503, detail="chat service not initialised")
     _chat_service.clear_session(session_id)
-
-
-@app.get("/admin/faults")
-async def get_faults():
-    return {
-        "service": "ai-service",
-        "capabilities": fault_agent.get_capabilities(),
-        "lease_expires_at": fault_agent.lease_expires_at,
-        "faults": list(fault_agent.active_faults.values()),
-    }
-
-
-@app.put("/admin/faults")
-async def update_faults(request: FaultRequest):
-    applied = []
-    rejected = []
-    
-    for f in request.faults:
-        if f.type not in fault_agent.get_capabilities():
-            rejected.append({"id": f.id, "reason": f"Unsupported type: {f.type}"})
-            continue
-        applied.append(f.id)
-        
-    fault_agent.update_faults(request.lease_seconds, request.faults)
-    return {"applied": applied, "rejected": rejected}
-
-
-@app.delete("/admin/faults", status_code=204)
-async def clear_faults():
-    fault_agent.clear_faults()
-    return Response(status_code=204)

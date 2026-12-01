@@ -27,9 +27,14 @@ const messageRoutes = require('./routes/messages')
 const PORT = parseInt(process.env.PORT || '8087', 10)
 
 const app = express()
-const { faultMiddleware, faultRoutes } = require("./faults")
+const { createFaultAgent } = require('./faultAgent')
+const db = require('./db')
+
+// Uniform fault agent (libs/fault-agent): /admin/faults + HTTP and real pg DB faults.
+const faults = createFaultAgent({ serviceName: 'notification-service', database: true })
+faults.wrapPgPool(db.getPool())
 app.use(express.json())
-app.use(faultMiddleware)
+app.use(faults.express())
 
 // Structured JSON logging middleware
 app.use((req, _res, next) => {
@@ -43,7 +48,6 @@ app.use((req, _res, next) => {
 })
 
 // Routes
- faultRoutes(app, "notification-service")
 app.use("/health", healthRoutes)
 app.use('/api/v1/notifications', notificationRoutes)
 app.use('/api/v1/messages', messageRoutes)

@@ -7,9 +7,13 @@ from typing import List, Optional
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import PlainTextResponse
 
-from .faults import fault_agent, FaultRequest
+from .fault_agent import agent as fault_agent
 
 app = FastAPI(title="Meridian City Analytics Service", version="1.0.0")
+
+# Uniform fault agent (libs/fault-agent): /admin/faults + HTTP/DB/memory faults.
+# Added at import time -- middleware can't be added once the app has started.
+fault_agent.install(app, service_name="analytics-service", database=True)
 
 _snapshot_cache: Optional[dict] = None
 
@@ -60,29 +64,3 @@ async def prometheus_metrics():
     from .prometheus import render
     kpis = get_snapshot_cache() or await compute_kpis()
     return Response(content=render(kpis), media_type="text/plain", version="0.0.4")
-
-@app.get("/admin/faults")
-async def get_faults():
-    return {
-        "service": "analytics-service",
-        "capabilities": fault_agent.get_capabilities(),
-        "lease_expires_at": fault_agent.lease_expires_at,
-        "faults": list(fault_agent.active_faults.values()),
-    }
-
-@app.put("/admin/faults")
-async def update_faults(request: FaultRequest):
-    applied = []
-    rejected = []
-    for f in request.faults:
-        if f.type not in fault_agent.get_capabilities():
-            rejected.append({"id": f.id, "reason": f"Unsupported type: {f.type}"})
-            continue
-        applied.append(f.id)
-    fault_agent.update_faults(request.lease_seconds, request.faults)
-    return {"applied": applied, "rejected": rejected}
-
-@app.delete("/admin/faults", status_code=204)
-async def clear_faults():
-    fault_agent.clear_faults()
-    return Response(status_code=204)
