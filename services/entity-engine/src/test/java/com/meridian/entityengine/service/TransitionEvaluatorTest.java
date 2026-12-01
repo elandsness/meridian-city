@@ -3,7 +3,7 @@ package com.meridian.entityengine.service;
 import com.meridian.entityengine.config.EntityDefinition;
 import com.meridian.entityengine.domain.EntityRecord;
 import com.meridian.entityengine.repository.EntityRecordRepository;
-import com.meridian.entityengine.service.FaultGateRegistry;
+import com.meridian.entityengine.service.BusinessExceptionRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -23,12 +23,12 @@ import static org.mockito.Mockito.mock;
 class TransitionEvaluatorTest {
 
     private TransitionEvaluator evaluator;
-    private FaultGateRegistry registry;
+    private BusinessExceptionRegistry registry;
     private EntityRecordRepository repository;
 
     @BeforeEach
     void setUp() {
-        registry = mock(FaultGateRegistry.class);
+        registry = mock(BusinessExceptionRegistry.class);
         repository = mock(EntityRecordRepository.class);
         evaluator = new TransitionEvaluator(registry, repository);
     }
