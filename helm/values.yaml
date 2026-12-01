@@ -229,6 +229,29 @@ industry:
       account-creation: "Account Creation"
       purchase: "Purchase"
       tax-payment: "Tax Payment"
+  # Config-driven failure catalog for Demo Control (served by demo-control-api
+  # at /api/v1/failures). Keyed by failure id so overlays deep-merge: add your
+  # own entries, or set an id to null to drop an out-of-the-box one. A failure
+  # is a list of time-staged steps, each a list of fault actions:
+  #   { type, target, rate, match, params }  -- "$<param>" substitutes an
+  #   operator param; params with unit "%" substitute as a fraction.
+  # The rest of the OOTB set (slowdown, 5xx, DB errors/outage, memory leak,
+  # LLM latency, IoT anomaly) is added with the per-service fault agents.
+  failures:
+    catalog:
+      business-exceptions:
+        name: "Business Exceptions"
+        description: "Swap the success step for its business-exception step in the chosen share of flows -- every exception in this industry's business flows."
+        category: business
+        params:
+          - { name: rate, label: "Affected flows", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: manual, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: "*" }
   # Config-driven entity/lifecycle definitions for the generic entity engine.
   # customer-entity-service owns: citizen, service_request, bill, cart
   # ops-entity-service owns: incident, work_order

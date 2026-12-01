@@ -37,9 +37,7 @@ spec:
               value: {{ include "meridian.namespace" . | quote }}
             - name: INDUSTRY_CONFIG_PATH
               value: "/etc/meridian/industry-config/config.json"
-            # URLs for services that support fault injection
-            - name: CITIZEN_SERVICE_URL
-              value: "http://citizen-service:8081"
+            # Fault-agent targets (fallback until FAULT_TARGETS is rendered here)
             - name: AI_SERVICE_URL
               value: "http://ai-service:8085"
             - name: ANALYTICS_SERVICE_URL

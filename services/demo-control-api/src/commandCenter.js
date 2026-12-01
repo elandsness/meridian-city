@@ -13,13 +13,15 @@
  * EntityConfigLoader.require(), which reads allDefinitions, not the
  * ownership-filtered set), so customer-entity-service and ops-entity-service
  * return identical entity-type/record data today -- querying both would just
- * double every count. Fault-gate state is different: each is a separate pod
- * with its own in-memory FaultGateRegistry, so those two ARE queried separately.
+ * double every count.
+ *
+ * Failure state comes from the failure orchestrator (the single owner of what is
+ * active), not from querying each service.
  */
 
 const config = require('./config')
 const proxy = require('./proxy')
-const { getActiveScenario, getFaults } = require('./state')
+const { legacyActiveScenario } = require('./routes/health')
 
 /** One flow per configured entity type, with a volume + state-bucket breakdown.
  * entity-engine's REST API is snake_case (spring.jackson.property-naming-strategy:
@@ -79,36 +81,44 @@ async function trafficStatus () {
   return { running: false, source: 'unreachable' }
 }
 
-/** Named fault-gate state from every service that owns a FaultGateRegistry, plus the
- * local in-memory state for the infra-level scenarios (db-slowdown, llm-latency,
- * memory-pressure) that don't have one. */
-async function faultGateStatus () {
-  const [customer, ops, journey] = await Promise.all([
-    proxy.get(`${config.CUSTOMER_ENTITY_SERVICE_URL}/api/v1/admin/fault-gates`),
-    proxy.get(`${config.OPS_ENTITY_SERVICE_URL}/api/v1/admin/fault-gates`),
-    proxy.get(`${config.JOURNEY_SERVICE_URL}/api/v1/admin/fault-gates`),
-  ])
-  return {
-    'customer-entity-service': customer.ok ? customer.data : {},
-    'ops-entity-service': ops.ok ? ops.data : {},
-    'journey-service': journey.ok ? journey.data : {},
-    infra: getFaults(),
+/**
+ * Legacy `faultGates` shape the current Command Center renders
+ * ({ <service>: { <label>: { enabled, rate } } }), derived from the fired
+ * actions of every active failure. Kept until plan phase G5 moves the page
+ * onto `active_failures`.
+ */
+function legacyFaultGates (orchestrator) {
+  const bySource = {}
+  for (const target of Object.keys(orchestrator.targetUrls)) {
+    for (const spec of orchestrator.desiredFor(target)) {
+      const labels = spec.type === 'business_exception'
+        ? (spec.params?.exceptions === '*' ? ['all business exceptions'] : spec.params?.exceptions ?? [])
+        : [spec.type]
+      for (const label of labels) {
+        (bySource[target] ??= {})[`${spec.failure_id}: ${label}`] = { enabled: true, rate: spec.rate }
+      }
+    }
   }
+  return bySource
 }
 
-async function getCommandCenterStatus () {
-  const [entity, journey, traffic, gates] = await Promise.all([
+/**
+ * @param {import('./failures/orchestrator').FailureOrchestrator} orchestrator
+ */
+async function getCommandCenterStatus (orchestrator) {
+  const [entity, journey, traffic] = await Promise.all([
     entityFlows(),
     journeyFlows(),
     trafficStatus(),
-    faultGateStatus(),
   ])
+  const active = orchestrator.listActive()
 
   return {
     flows: [...entity, ...journey],
     traffic,
-    scenario: getActiveScenario(),
-    faultGates: gates,
+    active_failures: active,
+    scenario: legacyActiveScenario(active),
+    faultGates: legacyFaultGates(orchestrator),
   }
 }
 
