@@ -1,4 +1,4 @@
-package com.meridian.entityengine.controller;
+package com.meridian.entityengine.web;
 
 import com.meridian.entityengine.service.BusinessExceptionRegistry;
 import com.meridian.entityengine.service.FaultAgent;
