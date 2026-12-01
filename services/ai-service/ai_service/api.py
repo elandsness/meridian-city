@@ -7,18 +7,20 @@ Endpoints:
   POST /api/v1/chat                     — citizen chatbot message → LLM response
   GET  /api/v1/chat/history/{session_id}— conversation history for a session
   DELETE /api/v1/chat/history/{session_id} — clear a session's history
-  POST /admin/fault                     — runtime fault injection
+  PUT   /admin/faults                   — replace desired fault set
+  GET   /admin/faults                   — current fault status
+  DELETE /admin/faults                   — clear all faults
 """
 from __future__ import annotations
 
 import os
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from .db import record_chat
-from .fault import fault_state
+from .faults import fault_agent, FaultRequest
 
 app = FastAPI(title="Meridian City AI Service", version="1.0.0")
 
@@ -55,16 +57,6 @@ class HistoryMessage(BaseModel):
     content: str
 
 
-class FaultRequest(BaseModel):
-    llm_latency_enabled: Optional[bool] = None
-    llm_latency_seconds: Optional[float] = Field(default=None, ge=0, le=300)
-
-
-class FaultResponse(BaseModel):
-    llm_latency_enabled: bool
-    llm_latency_seconds: float
-
-
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -76,7 +68,6 @@ async def health():
         "service": "ai-service",
         "provider": os.getenv("LLM_PROVIDER", "openai"),
         "model": os.getenv("LLM_MODEL", "gpt-4o"),
-        "llm_latency_injected": fault_state.llm_latency_enabled,
     }
 
 
@@ -88,10 +79,7 @@ async def status():
         "provider": os.getenv("LLM_PROVIDER", "openai"),
         "model": os.getenv("LLM_MODEL", "gpt-4o"),
         "active_sessions": active_sessions,
-        "fault": {
-            "llm_latency_enabled": fault_state.llm_latency_enabled,
-            "llm_latency_seconds": fault_state.llm_latency_seconds,
-        },
+        "faults": fault_agent.active_faults,
     }
 
 
@@ -141,18 +129,32 @@ async def clear_history(session_id: str):
     _chat_service.clear_session(session_id)
 
 
-@app.post("/admin/fault", response_model=FaultResponse)
-async def inject_fault(request: FaultRequest):
-    if request.llm_latency_enabled is not None:
-        fault_state.llm_latency_enabled = request.llm_latency_enabled
-        # When enabling without an explicit seconds value, default to 10s
-        if request.llm_latency_enabled and fault_state.llm_latency_seconds == 0:
-            fault_state.llm_latency_seconds = 10.0
+@app.get("/admin/faults")
+async def get_faults():
+    return {
+        "service": "ai-service",
+        "capabilities": fault_agent.get_capabilities(),
+        "lease_expires_at": fault_agent.lease_expires_at,
+        "faults": list(fault_agent.active_faults.values()),
+    }
 
-    if request.llm_latency_seconds is not None:
-        fault_state.llm_latency_seconds = request.llm_latency_seconds
 
-    return FaultResponse(
-        llm_latency_enabled=fault_state.llm_latency_enabled,
-        llm_latency_seconds=fault_state.llm_latency_seconds,
-    )
+@app.put("/admin/faults")
+async def update_faults(request: FaultRequest):
+    applied = []
+    rejected = []
+    
+    for f in request.faults:
+        if f.type not in fault_agent.get_capabilities():
+            rejected.append({"id": f.id, "reason": f"Unsupported type: {f.type}"})
+            continue
+        applied.append(f.id)
+        
+    fault_agent.update_faults(request.lease_seconds, request.faults)
+    return {"applied": applied, "rejected": rejected}
+
+
+@app.delete("/admin/faults", status_code=204)
+async def clear_faults():
+    fault_agent.clear_faults()
+    return Response(status_code=204)

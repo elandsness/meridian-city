@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"time"
+	"github.com/meridian/movement-service/internal/fault"
 
 	"github.com/meridian/movement-service/internal/config"
 	"github.com/meridian/movement-service/internal/db"
@@ -58,6 +59,7 @@ func main() {
 	defer sqlDB.Close()
 
 	go startHealthServer(healthPort)
+	go startFaultServer()
 
 	ticker := time.NewTicker(time.Duration(tickMs) * time.Millisecond)
 	defer ticker.Stop()
@@ -114,6 +116,15 @@ func runTick(sqlDB *sql.DB, entities map[string]config.MovableEntity, entityType
 		if err := db.UpdatePosition(sqlDB, r.ID, wp.X, wp.Y, tx, ty, pathPoints); err != nil {
 			log.Printf("[tick] position update failed for id=%s: %v", r.ID, err)
 		}
+	}
+}
+
+func startFaultServer() {
+	agent := fault.NewAgent()
+	http.HandleFunc("/admin/faults", agent.HandleFaults)
+	log.Printf("[fault] listening on :8095")
+	if err := http.ListenAndServe(":8095", nil); err != nil {
+		log.Printf("[fault] server error: %v", err)
 	}
 }
 

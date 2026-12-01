@@ -2,8 +2,11 @@ const express = require('express')
 const cron = require('node-cron')
 
 const app = express()
+const { faultMiddleware, faultRoutes } = require("./faults")
 app.use(express.json())
+app.use(faultMiddleware)
 
+faultRoutes(app, "weather-service")
 const PORT = process.env.PORT || 8096
 
 // In-memory weather data (simulated)

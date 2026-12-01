@@ -2,11 +2,14 @@ const express = require('express')
 const { KafkaProducer } = require('./kafka-producer')
 
 const app = express()
+const { faultMiddleware, faultRoutes } = require("./faults")
 app.use(express.json())
+app.use(faultMiddleware)
 
 const PORT = process.env.PORT || 8095
 const KAFKA_BOOTSTRAP_SERVERS = process.env.KAFKA_BOOTSTRAP_SERVERS || 'meridian-kafka-bootstrap:9092'
 
+faultRoutes(app, "news-ticker-service")
 const producer = new KafkaProducer(KAFKA_BOOTSTRAP_SERVERS)
 
 // In-memory news ticker data

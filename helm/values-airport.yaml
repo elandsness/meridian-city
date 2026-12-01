@@ -225,6 +225,7 @@ industry:
         sorted: { label: "Sorted", tone: "blue", glyph: "📦" }
         transferred: { label: "Transferred to Plane", tone: "amber", glyph: "✈️" }
         claimed: { label: "Claimed", tone: "green", terminal: true, isKpi: true }
+        bag_lost: { label: "Bag Lost", tone: "red", terminal: true, isError: true }
       transitions:
         - from: "checked_in"
           to: "security_scan"
@@ -234,6 +235,16 @@ industry:
           to: "sorted"
           timer: { minSeconds: 60, maxSeconds: 300 }
           signal: { eventType: "luggage.sorted", correlationId: "luggage.id" }
+        - from: "sorted"
+          to: "bag_lost"
+          exception: bag-lost
+          timer: { minSeconds: 30, maxSeconds: 120 }
+          signal: { eventType: "luggage.lost", correlationId: "luggage.id" }
+        - from: "sorted"
+          to: "bag_lost"
+          exception: bag-lost
+          timer: { minSeconds: 30, maxSeconds: 120 }
+          signal: { eventType: "luggage.lost", correlationId: "luggage.id" }
         - from: "sorted"
           to: "transferred"
           timer: { minSeconds: 120, maxSeconds: 600 }
@@ -301,16 +312,27 @@ industry:
         gate: { type: "string" }
       initial: "at_gate"
       states:
-        at_gate: { label: "At Gate", tone: "blue", glyph: "✈️" }
+        at_gate: { label: "At Gate", tone: "blue", glyph: "🛫" }
         boarding: { label: "Boarding", tone: "amber", glyph: "🛫" }
         taxiing: { label: "Taxiing", tone: "amber", glyph: "✈️" }
         takeoff: { label: "Taking Off", tone: "blue", glyph: "🛫" }
         departed: { label: "Departed", tone: "green", terminal: true, isKpi: true }
+        flight_cancelled: { label: "Flight Cancelled", tone: "red", terminal: true, isError: true }
       transitions:
         - from: "at_gate"
           to: "boarding"
           timer: { minSeconds: 30, maxSeconds: 90 }
           signal: { eventType: "flight.boarding", correlationId: "flight_departure.id" }
+        - from: "boarding"
+          to: "flight_cancelled"
+          exception: flight-cancelled
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "flight.cancelled", correlationId: "flight_departure.id" }
+        - from: "boarding"
+          to: "flight_cancelled"
+          exception: flight-cancelled
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "flight.cancelled", correlationId: "flight_departure.id" }
         - from: "boarding"
           to: "taxiing"
           timer: { minSeconds: 60, maxSeconds: 180 }

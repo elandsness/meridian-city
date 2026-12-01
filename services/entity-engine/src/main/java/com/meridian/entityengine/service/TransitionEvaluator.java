@@ -9,31 +9,28 @@ import org.springframework.stereotype.Component;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.zip.CRC32;
 
 /**
  * Pure decision logic: given an entity's current state, which (if any) declared
- * transition fires next. Deliberately the whole condition vocabulary the Tier-2
- * engine supports — no scripting, no arbitrary branching. Transitions are
- * evaluated in declared order for the record's current `from` state; the first
- * one whose `when` condition passes wins (a direct data-driven mirror of every
- * hand-written scheduler's `switch (state) { case ... }` this replaces).
+ * transition fires next.
  */
 @Component
 @RequiredArgsConstructor
 public class TransitionEvaluator {
 
-    private final FaultGateRegistry faultGateRegistry;
+    private final BusinessExceptionRegistry exceptionRegistry;
     private final EntityRecordRepository repository;
 
-    /** Scheduler-driven advancement only -- a userTriggerable transition is reachable
-     * exclusively via {@link #findMatchingUserAction}, never picked up by the automatic
-     * tick sweep (it would otherwise fire the instant its `from` state is entered, since
-     * an unconditional userTriggerable transition has no other condition standing in the
-     * way). */
     public EntityDefinition.TransitionDef findMatchingTransition(EntityRecord record, EntityDefinition def) {
         for (EntityDefinition.TransitionDef t : def.getTransitions()) {
             if (t.isUserTriggerable()) continue;
             if (!Objects.equals(t.getFrom(), record.getState())) continue;
+            
+            if (t.getException() != null && shouldTakeException(record, t.getException())) {
+                return t;
+            }
+            
             if (conditionMatches(t.getWhen(), record)) {
                 return t;
             }
@@ -41,22 +38,33 @@ public class TransitionEvaluator {
         return null;
     }
 
-    /** POST .../actions/{action}-driven advancement. Matches by declared order same as
-     * the scheduler path -- this matters when one action name has multiple branches (e.g.
-     * "checkout" gated by a faultGate payment-decline check first, falling through to an
-     * unconditional success second): the first transition whose `when` condition currently
-     * passes wins, so a probability/faultGate roll only ever happens once per call, not
-     * repeatedly like the scheduler's due-entity sweep. */
     public EntityDefinition.TransitionDef findMatchingUserAction(EntityRecord record, EntityDefinition def, String action) {
         for (EntityDefinition.TransitionDef t : def.getTransitions()) {
             if (!t.isUserTriggerable()) continue;
             if (!Objects.equals(t.getFrom(), record.getState())) continue;
             if (!(Objects.equals(action, t.getTo()) || Objects.equals(action, t.getLabel()))) continue;
+            
+            if (t.getException() != null && shouldTakeException(record, t.getException())) {
+                return t;
+            }
+            
             if (conditionMatches(t.getWhen(), record)) {
                 return t;
             }
         }
         return null;
+    }
+
+    private boolean shouldTakeException(EntityRecord record, String exceptionName) {
+        BusinessExceptionRegistry.ExceptionState state = exceptionRegistry.get(exceptionName);
+        if (state == null) return false;
+        
+        // hash(entity_id + ":" + salt) / 2^32 < rate
+        CRC32 crc = new CRC32();
+        crc.update((record.getId() + ":" + state.salt()).getBytes());
+        double hashValue = (double) crc.getValue() / Math.pow(2, 32);
+        
+        return hashValue < state.rate();
     }
 
     private boolean conditionMatches(Map<String, Object> when, EntityRecord record) {
@@ -73,17 +81,10 @@ public class TransitionEvaluator {
             }
             return false;
         }
-        if (when.containsKey("faultGate")) {
-            String gateName = String.valueOf(when.get("faultGate"));
-            double configuredDefaultRate = numberOf(when.get("probability"), 0.0);
-            FaultGateRegistry.FaultGateState state = faultGateRegistry.get(gateName, configuredDefaultRate);
-            return state.enabled() && rollProbability(state.rate());
-        }
         if (when.containsKey("probability")) {
             return rollProbability(when.get("probability"));
         }
         if (when.containsKey("link")) {
-            // {link: "<refField>", field: "<fieldOnLinkedEntity>", equals: ...}
             String refField = String.valueOf(when.get("link"));
             String linkedId = record.getLink(refField);
             if (linkedId == null) return false;

@@ -272,11 +272,11 @@ industry:
           terminal: true
           isError: true
       transitions:
-        # Fault path evaluated first -- gate off by default (rate 0), so
-        # normal deploys never see it unless demo-control enables the gate.
+        # Exception path evaluated first -- 0% by default, so
+        # normal deploys never see it unless a failure is active.
         - from: verification_sent
           to: verification_failed
-          when: { faultGate: "account-verification-failed", probability: 0.05 }
+          exception: account-verification-failed
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: verification_sent
           to: verified
@@ -288,7 +288,7 @@ industry:
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: verified
           to: activation_failed
-          when: { faultGate: "account-activation-failed", probability: 0.05 }
+          exception: account-activation-failed
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: verified
           to: activated
@@ -363,7 +363,7 @@ industry:
         # Auto-advancement via scheduler
         - from: submitted
           to: rejected
-          when: { faultGate: "service-request-rejected", probability: 0.1 }
+          exception: service-request-rejected
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: submitted
           to: validated

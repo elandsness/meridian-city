@@ -27,8 +27,8 @@ from pythonjsonlogger import jsonlogger
 from .api import app, set_chat_service
 from .chat import ChatService
 from .db import close as db_close, init_db
-from .fault import fault_state
 from .otel import init_otel
+from .faults import fault_middleware, fault_agent
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,7 @@ try:
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
     FastAPIInstrumentor.instrument_app(app)
     logger.info("FastAPI OTel instrumentation applied")
+    app.middleware("http")(fault_middleware)
 except Exception as exc:
     logger.warning("FastAPI OTel instrumentation failed: %s", exc)
 
@@ -109,13 +110,7 @@ _chat_service: ChatService | None = None
 async def startup() -> None:
     global _chat_service
 
-    # Fault injection — seed from env vars (overridable at runtime via /admin/fault)
-    fault_state.llm_latency_enabled = (
-        os.getenv("FAULT_LLM_LATENCY_ENABLED", "false").lower() == "true"
-    )
-    fault_state.llm_latency_seconds = float(
-        os.getenv("FAULT_LLM_LATENCY_SECONDS", "0")
-    )
+    # Fault injection is now managed by the FaultAgent
 
     # LLM provider + chat service
     provider = _make_provider()
@@ -131,7 +126,7 @@ async def startup() -> None:
         extra={
             "llm_provider": os.getenv("LLM_PROVIDER", "openai"),
             "llm_model": os.getenv("LLM_MODEL", "gpt-4o"),
-            "llm_latency_enabled": fault_state.llm_latency_enabled,
+            "faults_active": len(fault_agent.active_faults),
         },
     )
 

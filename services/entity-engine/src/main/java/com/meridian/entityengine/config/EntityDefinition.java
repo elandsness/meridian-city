@@ -71,6 +71,7 @@ public class EntityDefinition {
         private String to;
         private String label;
         private boolean userTriggerable;
+        private String exception;
         private Map<String, Object> when;
         private TimerDef timer;
         private List<Map<String, Object>> effects = List.of();

@@ -50,6 +50,8 @@ public class EntityConfigLoader {
             throw new IllegalStateException("Failed to parse entity config at " + properties.getConfigPath(), e);
         }
 
+        validateDefinitions();
+
         String role = properties.getServiceRole();
         if (role == null || role.isBlank()) {
             log.info("No service role defined for this instance — owning ALL entity types.");
@@ -64,6 +66,25 @@ public class EntityConfigLoader {
                             LinkedHashMap::new));
             log.info("Service role '{}' detected. Loaded {}/{} entity types.", 
                     role, ownedDefinitions.size(), allDefinitions.size());
+        }
+    }
+
+    private void validateDefinitions() {
+        for (Map.Entry<String, EntityDefinition> entry : allDefinitions.entrySet()) {
+            String entityType = entry.getKey();
+            EntityDefinition def = entry.getValue();
+            if (def == null) continue;
+
+            for (EntityDefinition.TransitionDef t : def.getTransitions()) {
+                if (t.getException() != null) {
+                    EntityDefinition.StateDef targetState = def.getStates().get(t.getTo());
+                    if (targetState == null || !targetState.isError()) {
+                        throw new IllegalStateException(
+                            String.format("Config Error: entity [%s] transition to [%s] is an exception but target state is not isError:true", 
+                            entityType, t.getTo()));
+                    }
+                }
+            }
         }
     }
 

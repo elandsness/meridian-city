@@ -307,6 +307,11 @@
               "signal"
             ],
             "properties": {
+              "exception": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$",
+                "description": "The name of the business exception that triggers this transition."
+              },
               "from": {
                 "type": "string"
               },
@@ -319,10 +324,6 @@
               "when": {
                 "type": "object",
                 "properties": {
-                  "faultGate": {
-                    "type": "string",
-                    "description": "The name of the fault gate that triggers this transition when enabled."
-                  },
                   "probability": {
                     "type": "number",
                     "minimum": 0,

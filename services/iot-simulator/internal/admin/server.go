@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"time"
+	"github.com/meridian/iot-simulator/internal/fault"
 
 	"github.com/meridian/iot-simulator/internal/config"
 	"github.com/meridian/iot-simulator/internal/faultgate"
@@ -22,15 +23,17 @@ type Server struct {
 	cfg       *config.Config
 	port      string
 	startTime time.Time
+	faultAgent *fault.Agent
 }
 
 func NewServer(mgr *fleet.Manager, gates *faultgate.Registry, cfg *config.Config, port string) *Server {
-	return &Server{mgr: mgr, gates: gates, cfg: cfg, port: port, startTime: time.Now()}
+	return &Server{mgr: mgr, gates: gates, cfg: cfg, port: port, startTime: time.Now(), faultAgent: fault.NewAgent()}
 }
 
 func (s *Server) Start(ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("/admin/faults", s.faultAgent.HandleFaults)
 	mux.HandleFunc("GET /api/v1/iot/device-types", s.handleDeviceTypes)
 	mux.HandleFunc("GET /api/v1/iot/devices", s.handleListDevices)
 	mux.HandleFunc("POST /api/v1/iot/devices", s.handleAddDevices)

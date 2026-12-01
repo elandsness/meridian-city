@@ -6,18 +6,21 @@ import (
 )
 
 type transition struct {
-	From string                 `json:"from"`
-	To   string                 `json:"to"`
-	When map[string]interface{} `json:"when"`
+	From      string                 `json:"from"`
+	To        string                 `json:"to"`
+	Exception string                 `json:"exception"`
+	When      map[string]interface{} `json:"when"`
 }
 
-func isStochastic(when map[string]interface{}) bool {
-	if when == nil {
+func isStochastic(t transition) bool {
+	if t.Exception != "" {
+		return true
+	}
+	if t.When == nil {
 		return false
 	}
-	_, hasProbability := when["probability"]
-	_, hasFaultGate := when["faultGate"]
-	return hasProbability || hasFaultGate
+	_, hasProbability := t.When["probability"]
+	return hasProbability
 }
 
 type Waypoint struct {
@@ -93,7 +96,7 @@ func Load(path string) (map[string]MovableEntity, error) {
 			if _, exists := firstAny[t.From]; !exists {
 				firstAny[t.From] = t.To
 			}
-			if _, exists := nextState[t.From]; !exists && !isStochastic(t.When) {
+			if _, exists := nextState[t.From]; !exists && !isStochastic(t) {
 				nextState[t.From] = t.To
 			}
 		}

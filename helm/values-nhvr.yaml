@@ -132,7 +132,7 @@ industry:
           label: "Route Consent Granted"
           userTriggerable: false
           timer: { minSeconds: 30, maxSeconds: 60 }
-          when: { faultGate: "permit-consent-granted", probability: 0.75 }  # healthy-path baseline
+          when: { probability: 0.75 }  # healthy-path baseline
           signal:
             eventType: "permit.council_consented"
             correlationId: "permit_number"
@@ -141,7 +141,7 @@ industry:
           label: "Council Request for Extension (EOT)"
           userTriggerable: false
           timer: { minSeconds: 20, maxSeconds: 40 }
-          when: { faultGate: "council-delay-spike", probability: 0.15 }  # Demo Control lever: raise to show a delay spike
+          exception: council-delay-spike
           signal:
             eventType: "permit.council_eot_requested"
             correlationId: "permit_number"
@@ -150,7 +150,7 @@ industry:
           label: "Reject (HVNL Safety Standards)"
           userTriggerable: false
           timer: { minSeconds: 20, maxSeconds: 45 }
-          when: { faultGate: "permit-access-refused", probability: 0.05 }
+          exception: permit-access-refused
           signal:
             eventType: "permit.access_refused"
             correlationId: "permit_number"
@@ -285,7 +285,7 @@ industry:
           label: "Authorize Re-entry to Highway"
           userTriggerable: false
           timer: { minSeconds: 20, maxSeconds: 40 }
-          when: { faultGate: "intercept-cleared", probability: 0.85 }  # healthy-path baseline
+          when: { probability: 0.85 }  # healthy-path baseline
           signal:
             eventType: "intercept.vehicle_cleared"
             correlationId: "permit_number"
@@ -294,7 +294,7 @@ industry:
           label: "Record Major HVNL Breach"
           userTriggerable: false
           timer: { minSeconds: 15, maxSeconds: 30 }
-          when: { faultGate: "roadside-breach-surge", probability: 0.15 }  # Demo Control lever: raise to show a breach surge
+          exception: roadside-breach-surge
           signal:
             eventType: "intercept.breach_issued"
             correlationId: "permit_number"

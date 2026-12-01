@@ -7,7 +7,8 @@ const sensible = require('@fastify/sensible')
 const authPlugin = require('./plugins/auth')
 const healthRoutes = require('./routes/health')
 const authRoutes = require('./routes/auth')
-const proxyRoutes = require('./routes/proxy')
+const proxyRoutes = require("./routes/proxy")
+const { faultAgent, faultHook, faultRoutes } = require("./faults")
 
 // Load Industry Config for Semantic Routing
 let industryConfig = {}
@@ -73,10 +74,12 @@ async function build () {
 
   await app.register(healthRoutes, { config })
   await app.register(authRoutes, { config })
+  await app.register(faultRoutes, { config, serviceName: "api-gateway" })
   await app.register(proxyRoutes, { config })
 
-  app.addHook('onRequest', async (request) => {
-    request.log.info({ method: request.method, url: request.url }, 'incoming request')
+  app.addHook("onRequest", async (request, reply) => {
+    await faultHook(request, reply);
+    request.log.info({ method: request.method, url: request.url }, "incoming request")
   })
 
   return app

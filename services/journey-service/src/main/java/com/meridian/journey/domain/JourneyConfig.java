@@ -26,8 +26,7 @@ public class JourneyConfig {
     @Column(columnDefinition = "jsonb")
     private String transitions;
 
-    @Column(columnDefinition = "jsonb")
-    private String faultRules;
+
 
     @Column(name = "is_user_linked")
     private boolean isUserLinked = false;
@@ -53,8 +52,7 @@ public class JourneyConfig {
     public String getTransitions() { return transitions; }
     public void setTransitions(String transitions) { this.transitions = transitions; }
 
-    public String getFaultRules() { return faultRules; }
-    public void setFaultRules(String faultRules) { this.faultRules = faultRules; }
+
 
     public boolean isUserLinked() { return isUserLinked; }
     public void setUserLinked(boolean userLinked) { this.isUserLinked = userLinked; }
@@ -66,7 +64,7 @@ public class JourneyConfig {
     public void setCreatedAt(OffsetDateTime createdAt) { this.createdAt = createdAt; }
 
     public static JourneyConfig create(String entityType, String name, String stages,
-                                       String transitions, String faultRules) {
+                                       String transitions) {
         JourneyConfig cfg = new JourneyConfig();
         String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
         cfg.setId("jcfg-" + shortId);
@@ -74,7 +72,7 @@ public class JourneyConfig {
         cfg.setName(name);
         cfg.setStages(stages);
         cfg.setTransitions(transitions);
-        cfg.setFaultRules(faultRules);
+
         cfg.setCreatedAt(OffsetDateTime.now());
         return cfg;
     }
