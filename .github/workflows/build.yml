@@ -53,9 +53,12 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - name: Build ${{ matrix.service }}
+      - name: Build and test ${{ matrix.service }}
+        # `verify` (not `package -DskipTests`): unit tests must gate the image --
+        # e.g. entity-engine's TransitionEvaluatorTest guards the 0%-baseline
+        # business-exception contract that a compile-only build can't catch.
         working-directory: services/${{ matrix.service }}
-        run: mvn -B package -DskipTests
+        run: mvn -B verify
 
       - name: Log in to Docker Hub
         # Authenticated base-image pulls (eclipse-temurin, maven, node, python,
@@ -200,7 +203,8 @@ jobs:
         working-directory: services/${{ matrix.service }}
         run: |
           pip install -r requirements.txt
-          pytest --tb=short -q || true
+          # Fail on real test failures; exit code 5 just means "no tests collected".
+          pytest --tb=short -q || { rc=$?; [ "$rc" -eq 5 ] || exit "$rc"; }
 
       - name: Log in to Docker Hub
         # Authenticated base-image pulls (eclipse-temurin, maven, node, python,
@@ -419,6 +423,16 @@ jobs:
         working-directory: scripts
         run: |
           node validate-industry-config.mjs $(ls ../helm/values-*.yaml | grep -v synthetic-test)
+
+      - name: Validate base chart entities (business-exception rules)
+        # helm/values.yaml is the full chart values file (city defaults), not an
+        # authorable overlay, so it can't pass the overlay schema -- but its
+        # entities still ship to every install that doesn't null them out, so
+        # they must obey the exception rules (no faultGate, exception -> isError,
+        # declared before the success sibling, unique names).
+        working-directory: scripts
+        run: |
+          node validate-industry-config.mjs --entities-only ../helm/values.yaml
 
   # -------------------------------------------------------------------------
   # Helm chart lint
