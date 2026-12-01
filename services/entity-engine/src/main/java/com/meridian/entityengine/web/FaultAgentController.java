@@ -44,7 +44,7 @@ public class FaultAgentController {
                     rejected.add(Map.of("id", f.getId(), "reason", "Missing 'exception' parameter"));
                     continue;
                 }
-                exceptionRegistry.set(exceptionName, f.getRate(), f.getParams().getOrDefault("salt", UUID.randomUUID().toString()));
+                exceptionRegistry.set(exceptionName, f.getRate(), f.getParams().getOrDefault("salt", UUID.randomUUID().toString()), f.getId());
             }
             
             applied.add(f.getId());

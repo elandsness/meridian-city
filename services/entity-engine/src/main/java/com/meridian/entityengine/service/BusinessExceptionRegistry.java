@@ -6,7 +6,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Registry for active business exceptions.
- * Filled by the Fault Agent in Phase 2.
  */
 @Component
 public class BusinessExceptionRegistry {
@@ -19,7 +18,7 @@ public class BusinessExceptionRegistry {
         return exceptions.get(name);
     }
 
-    public void configure(String name, double rate, String salt, String faultId) {
+    public void set(String name, double rate, String salt, String faultId) {
         exceptions.put(name, new ExceptionState(rate, salt, faultId));
     }
 

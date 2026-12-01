@@ -1,4 +1,4 @@
-package com.meridian.journey.controller;
+package com.meridian.journey.web;
 
 import com.meridian.journey.service.BusinessExceptionRegistry;
 import com.meridian.journey.service.FaultAgent;
@@ -43,7 +43,7 @@ public class FaultAgentController {
                     rejected.add(Map.of("id", f.getId(), "reason", "Missing 'exception' parameter"));
                     continue;
                 }
-                exceptionRegistry.set(exceptionName, f.getRate(), f.getParams().getOrDefault("salt", UUID.randomUUID().toString()));
+                exceptionRegistry.set(exceptionName, f.getRate(), f.getParams().getOrDefault("salt", UUID.randomUUID().toString()), f.getId());
             }
             applied.add(f.getId());
         }
