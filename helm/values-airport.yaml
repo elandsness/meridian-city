@@ -235,11 +235,7 @@ industry:
           to: "sorted"
           timer: { minSeconds: 60, maxSeconds: 300 }
           signal: { eventType: "luggage.sorted", correlationId: "luggage.id" }
-        - from: "sorted"
-          to: "bag_lost"
-          exception: bag-lost
-          timer: { minSeconds: 30, maxSeconds: 120 }
-          signal: { eventType: "luggage.lost", correlationId: "luggage.id" }
+        # Business exception: 0% unless a failure targets it (listed before the success branch).
         - from: "sorted"
           to: "bag_lost"
           exception: bag-lost
@@ -312,7 +308,7 @@ industry:
         gate: { type: "string" }
       initial: "at_gate"
       states:
-        at_gate: { label: "At Gate", tone: "blue", glyph: "🛫" }
+        at_gate: { label: "At Gate", tone: "blue", glyph: "✈️" }
         boarding: { label: "Boarding", tone: "amber", glyph: "🛫" }
         taxiing: { label: "Taxiing", tone: "amber", glyph: "✈️" }
         takeoff: { label: "Taking Off", tone: "blue", glyph: "🛫" }
@@ -323,11 +319,7 @@ industry:
           to: "boarding"
           timer: { minSeconds: 30, maxSeconds: 90 }
           signal: { eventType: "flight.boarding", correlationId: "flight_departure.id" }
-        - from: "boarding"
-          to: "flight_cancelled"
-          exception: flight-cancelled
-          timer: { minSeconds: 30, maxSeconds: 90 }
-          signal: { eventType: "flight.cancelled", correlationId: "flight_departure.id" }
+        # Business exception: 0% unless a failure targets it (listed before the success branch).
         - from: "boarding"
           to: "flight_cancelled"
           exception: flight-cancelled

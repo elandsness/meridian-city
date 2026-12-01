@@ -1,5 +1,7 @@
 package com.meridian.entityengine.service;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -12,6 +14,11 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class FaultAgent {
 
+    /**
+     * One fault spec from {@code PUT /admin/faults}. Explicit {@link JsonCreator} +
+     * snake_case property names so deserialization never depends on Lombok/parameter-name
+     * heuristics (a silent 400 on every PUT otherwise).
+     */
     @Data
     public static class Fault {
         private final String id;
@@ -20,10 +27,25 @@ public class FaultAgent {
         private final double rate;
         private final Map<String, Object> match;
         private final Map<String, Object> params;
+
+        @JsonCreator
+        public Fault(@JsonProperty("id") String id,
+                     @JsonProperty("failure_id") String failureId,
+                     @JsonProperty("type") String type,
+                     @JsonProperty("rate") Double rate,
+                     @JsonProperty("match") Map<String, Object> match,
+                     @JsonProperty("params") Map<String, Object> params) {
+            this.id = id;
+            this.failureId = failureId;
+            this.type = type;
+            this.rate = rate == null ? 1.0 : rate;
+            this.match = match;
+            this.params = params == null ? Map.of() : params;
+        }
     }
 
     private final Map<String, Fault> activeFaults = new ConcurrentHashMap<>();
-    private Instant leaseExpiresAt = Instant.MIN;
+    private volatile Instant leaseExpiresAt = Instant.MIN;
 
     public void updateFaults(int leaseSeconds, List<Fault> faults) {
         this.leaseExpiresAt = Instant.now().plusSeconds(leaseSeconds);

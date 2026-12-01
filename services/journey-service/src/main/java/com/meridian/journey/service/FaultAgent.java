@@ -53,6 +53,6 @@ public class FaultAgent {
     }
 
     public List<String> getCapabilities() {
-        return List.of("latency", "http_error", "exception", "business_exception");
+        return List.of("latency", "http_error", "exception");
     }
 }

@@ -1,6 +1,5 @@
 package com.meridian.journey.web;
 
-import com.meridian.journey.service.BusinessExceptionRegistry;
 import com.meridian.journey.service.FaultAgent;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -14,7 +13,6 @@ import java.util.*;
 public class FaultAgentController {
 
     private final FaultAgent faultAgent;
-    private final BusinessExceptionRegistry exceptionRegistry;
 
     @GetMapping
     public ResponseEntity<?> getStatus() {
@@ -37,14 +35,6 @@ public class FaultAgentController {
                 continue;
             }
             
-            if ("business_exception".equals(f.getType())) {
-                String exceptionName = (String) f.getParams().get("exception");
-                if (exceptionName == null) {
-                    rejected.add(Map.of("id", f.getId(), "reason", "Missing 'exception' parameter"));
-                    continue;
-                }
-                exceptionRegistry.set(exceptionName, f.getRate(), (String) f.getParams().getOrDefault("salt", UUID.randomUUID().toString()), f.getId());
-            }
             applied.add(f.getId());
         }
 
@@ -59,7 +49,6 @@ public class FaultAgentController {
     @DeleteMapping
     public ResponseEntity<?> clear() {
         faultAgent.clearFaults();
-        exceptionRegistry.clear();
         return ResponseEntity.ok(Map.of("status", "cleared"));
     }
 

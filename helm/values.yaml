@@ -448,11 +448,12 @@ industry:
           terminal: true
           isError: true
       transitions:
-        # Fault path first -- user action "Pay Now" tries this gate first.
+        # Exception path first -- "Pay Now" takes payment_failed only while a
+        # failure targets tax-payment-failed (0% otherwise).
         - from: outstanding
           to: payment_failed
           userTriggerable: true
-          when: { faultGate: "tax-payment-failed", probability: 0.3 }
+          exception: tax-payment-failed
           label: "Pay Now"
         - from: outstanding
           to: paid
@@ -520,12 +521,12 @@ industry:
           terminal: true
           isError: true
       transitions:
-        # Fault path evaluated first -- when demo-control enables the gate,
-        # checkout calls hit payment_declined at the declared rate.
+        # Exception path first -- checkout hits payment_declined only while a
+        # failure targets checkout-payment-declined (0% otherwise).
         - from: open
           to: payment_declined
           userTriggerable: true
-          when: { faultGate: "checkout-payment-declined", probability: 0.25 }
+          exception: checkout-payment-declined
           label: Checkout
         - from: open
           to: placed
@@ -539,7 +540,7 @@ industry:
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: shipped
           to: delivery_failed
-          when: { faultGate: "order-delivery-failed", probability: 0.1 }
+          exception: order-delivery-failed
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: shipped
           to: delivered
@@ -679,7 +680,7 @@ industry:
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: acknowledged
           to: escalated
-          when: { faultGate: "work-order-escalated", probability: 0.1 }
+          exception: work-order-escalated
           timer: { minSeconds: 300, maxSeconds: 7200 }
           effects:
             - action: transition

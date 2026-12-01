@@ -26,8 +26,6 @@ public class JourneyConfig {
     @Column(columnDefinition = "jsonb")
     private String transitions;
 
-
-
     @Column(name = "is_user_linked")
     private boolean isUserLinked = false;
 
@@ -51,8 +49,6 @@ public class JourneyConfig {
 
     public String getTransitions() { return transitions; }
     public void setTransitions(String transitions) { this.transitions = transitions; }
-
-
 
     public boolean isUserLinked() { return isUserLinked; }
     public void setUserLinked(boolean userLinked) { this.isUserLinked = userLinked; }

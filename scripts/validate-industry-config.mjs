@@ -7,7 +7,12 @@ import Ajv2020 from 'ajv/dist/2020.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const schemaPath = join(__dirname, '..', 'docs', 'industry-config.schema.json')
-const files = process.argv.slice(2)
+// --entities-only: run just the entity/exception checks (no schema, routing,
+// screens...). Used for the BASE helm/values.yaml, which is a full chart values
+// file (city defaults) rather than an authorable overlay and predates the
+// overlay schema -- but its entities must still obey the exception rules.
+const entitiesOnly = process.argv.includes('--entities-only')
+const files = process.argv.slice(2).filter((a) => a !== '--entities-only')
 if (files.length === 0) { process.exit(2) }
 const schema = JSON.parse(readFileSync(schemaPath, 'utf8'))
 const ajv = new Ajv2020({ allErrors: true, strict: false })
@@ -18,6 +23,8 @@ function checkYamlBooleanKeys(rawText) {
   const errors = []
   const lines = rawText.split('\n')
   lines.forEach((line, i) => {
+    // Comment lines can't create keys (e.g. "# Default OFF: ..." in values.yaml).
+    if (line.trimStart().startsWith('#')) return
     YAML_1_1_BOOL_KEY_RE.lastIndex = 0
     let m; while ((m = YAML_1_1_BOOL_KEY_RE.exec(line))) {
       errors.push(`line ${i + 1}: bare key "${m[1]}:" is parsed as a boolean by Helm`);
@@ -39,33 +46,57 @@ function checkEntities(entities) {
     for (const [i, t] of (def.transitions || []).entries()) {
       if (t.from && !stateSet.has(t.from)) errors.push(`entities.${entityId}.transitions[${i}].from "${t.from}" is not a key in states`)
       if (t.to && !stateSet.has(t.to)) errors.push(`entities.${entityId}.transitions[${i}].to "${t.to}" is not a key in states`)
-      
-      // Exception checks
-      if (t.exception) {
-        if (t.when && t.when.faultGate) {
-          errors.push(`entities.${entityId}.transitions[${i}] uses both 'exception' and 'when.faultGate' (deprecated)`);
-        }
-        const targetState = def.states?.[t.to];
-        if (!targetState || !targetState.isError) {
-          errors.push(`entities.${entityId}.transitions[${i}] is an exception transition but targets state "${t.to}" which is not isError:true`);
-        }
-        
-        // Check ordering: exception should be before unconditional sibling
-        const siblings = def.transitions || [];
-        for (let j = i + 1; j < siblings.length; j++) {
-          const sibling = siblings[j];
-          if (sibling.from === t.from && sibling.to === t.to && (!sibling.when || Object.keys(sibling.when).length === 0)) {
-            // This is fine, exception is before unconditional.
-          }
-        }
-      }
-      
-      if (t.when && t.when.faultGate) {
-        errors.push(`entities.${entityId}.transitions[${i}] uses 'faultGate' (deprecated) — convert to 'exception'`);
-      }
     }
+    errors.push(...checkExceptionTransitions(entityId, def))
     for (const [fieldId, field] of Object.entries(def.fields || {})) {
       if (field.type === 'ref' && field.entity && !entityIds.has(field.entity)) errors.push(`entities.${entityId}.fields.${fieldId}.entity "${field.entity}" is not a key in entities`)
+    }
+  }
+  return errors
+}
+
+// Business exceptions (docs/plans: "Entity DSL change: business exceptions").
+// `when.faultGate` was removed: a gate's `probability` used to double as an
+// always-on baseline, so demos were never clean. An `exception: <name>`
+// transition fires ONLY while a failure targets it (0% otherwise), so it must
+// (a) lead into an isError state and (b) be declared before any unconditional
+// sibling with the same `from` -- the engine takes the first match in declared
+// order, so an exception listed after an unconditional branch can never fire.
+function checkExceptionTransitions(entityId, def) {
+  const errors = []
+  const transitions = def.transitions || []
+  for (const [i, t] of transitions.entries()) {
+    const where = `entities.${entityId}.transitions[${i}]`
+    if (t.when && Object.prototype.hasOwnProperty.call(t.when, 'faultGate')) {
+      errors.push(`${where} uses 'when.faultGate' (removed) -- replace with 'exception: ${t.when.faultGate}' if "${t.to}" is an isError state (it then fires only while a failure targets it), otherwise keep just 'when: { probability: ... }'`)
+    }
+    if (!t.exception) continue
+    if (!def.states?.[t.to]?.isError) {
+      errors.push(`${where} declares exception "${t.exception}" but its target state "${t.to}" is not isError: true`)
+    }
+    const shadow = transitions.findIndex((o, j) => j < i && o.from === t.from && !o.exception &&
+      !!o.userTriggerable === !!t.userTriggerable &&
+      (!t.userTriggerable || (o.label ?? o.to) === (t.label ?? t.to)) &&
+      (!o.when || Object.keys(o.when).length === 0))
+    if (shadow !== -1) {
+      errors.push(`${where} exception "${t.exception}" is declared after the unconditional transition [${shadow}] from "${t.from}" and can never fire -- move it before its success sibling`)
+    }
+  }
+  return errors
+}
+
+// Exception names are how a failure targets a step, so they must be unique
+// across the whole industry (not just per entity).
+function checkExceptionNameUniqueness(entities) {
+  const errors = []
+  const seen = new Map()
+  for (const [entityId, def] of Object.entries(entities || {})) {
+    if (!def) continue
+    for (const [i, t] of (def.transitions || []).entries()) {
+      if (!t.exception) continue
+      const here = `entities.${entityId}.transitions[${i}]`
+      if (seen.has(t.exception)) errors.push(`${here} reuses exception name "${t.exception}" (first declared at ${seen.get(t.exception)}) -- exception names must be unique across the industry`)
+      else seen.set(t.exception, here)
     }
   }
   return errors
@@ -85,6 +116,12 @@ function checkIot(iot) {
 }
 
 const VALID_SERVICE_NAME_KEYS = new Set(['customer-entity-service', 'ops-entity-service', 'identity-service', 'journey-service', 'movement-service', 'routing-service', 'workflow-service', 'api-gateway', 'notification-service', 'billing-service'])
+// The provisioner's hand-written legacy FLOW_SPECS (service-request,
+// account-creation, tax-payment, aircraft-turnaround, passenger-journey, ...)
+// were removed entirely (helm/files/provision-dynatrace-business-config.py:
+// `FLOW_SPECS = []`, `DEFAULT_FLOW_KEYS = []`). Every flow is now derived
+// from an industry.entities type with states/initial -- there is no more
+// hardcoded legacy-id allowlist to check against.
 const VALID_FLOW_IDS = new Set()
 
 function checkRouting(cfg) {
@@ -129,6 +166,11 @@ function checkJourneyService(parsed, cfg, isValuesOverlay) {
 function checkScreens(cfg) { return []; }
 function checkRuntimeOwnership(parsed, cfg) { return []; }
 
+// Confirmed live: a bare {x, "y"} object (no enclosing array) fails Jackson
+// deserialization on the backend (`List<Waypoint>` expected) and crashes the
+// service on startup. AUTHORING_PROMPT.md's own example used to show this
+// wrong shape -- fixed there too, but keep this check so a stale/cached
+// prompt copy can't reintroduce it silently.
 function checkWaypoints(entities) {
   const errors = []
   for (const [entityId, def] of Object.entries(entities || {})) {
@@ -136,12 +178,15 @@ function checkWaypoints(entities) {
     const waypoints = def.computed?.position?.waypoints
     if (!waypoints || typeof waypoints !== 'object') continue
     for (const [state, val] of Object.entries(waypoints)) {
-      if (!Array.isArray(val)) errors.push(`entities.${entityId}.computed.position.waypoints.${state} must be an array of points (e.g. [{x: 1, "y": 2}]), not a bare object -- the backend deserializes this as a List and crashes on startup otherwise`);
+      if (!Array.isArray(val)) errors.push(`entities.${entityId}.computed.position.waypoints.${state} must be an array of points (e.g. [{x: 1, "y": 2}]), not a bare object -- the backend deserializes this as a List and crashes on startup otherwise`)
     }
   }
   return errors
 }
 
+// Fields set by some transition's spawnLinked/set effect don't need a
+// generator.fields hint -- collect which (entityType, fieldName) pairs are
+// covered that way before flagging "will always be null".
 function collectEffectSetFields(entities) {
   const result = {}
   for (const def of Object.values(entities || {})) {
@@ -158,6 +203,11 @@ function collectEffectSetFields(entities) {
   return result
 }
 
+// Confirmed live: entities.permit had a complete `fields:` block (including
+// an `enum` field with its own `values:` list) but no `generator.fields` --
+// every single generated record, in every business event, carried nothing
+// but nulls for all of them. Scoped to `required: true` fields to avoid
+// flagging fields intentionally left to be filled in later via the API.
 function checkGeneratedFieldCoverage(entities) {
   const errors = []
   if (!entities || typeof entities !== 'object') return errors
@@ -178,16 +228,22 @@ function checkGeneratedFieldCoverage(entities) {
   return errors
 }
 
+// Confirmed live: `fields: { permit_number: "permit_number" }` on a
+// spawnLinked effect wrote the literal string "permit_number" into every
+// spawned entity -- a plain string is always a literal value, never a field
+// reference (use `{ from: "permit_number" }` to copy). Flagging the specific
+// case where the literal string equals its own key: that's never a
+// plausible intentional value, only ever a forgotten `{ from: ... }`.
 function checkEffectFieldRefs(entities) {
   const errors = []
-  for (const [entityId, def] of Object.entries(entities)) {
+  for (const [entityId, def] of Object.entries(entities || {})) {
     if (!def) continue
     for (const [ti, t] of (def.transitions || []).entries()) {
       for (const [ei, eff] of (t.effects || []).entries()) {
         if (eff?.action !== 'spawnLinked' || !eff.fields || typeof eff.fields !== 'object') continue
         for (const [key, val] of Object.entries(eff.fields)) {
           if (typeof val === 'string' && val === key) {
-            errors.push(`entities.${entityId}.transitions[${ti}].effects[${ei}].fields.${key} is the literal string "${key}" -- if you meant to copy entities.${entityId}'s own "${key}" field, use { from: "${key}" } instead (a plain string is always a literal, never a field reference)`);
+            errors.push(`entities.${entityId}.transitions[${ti}].effects[${ei}].fields.${key} is the literal string "${key}" -- if you meant to copy entities.${entityId}'s own "${key}" field, use { from: "${key}" } instead (a plain string is always a literal, never a field reference)`)
           }
         }
       }
@@ -196,10 +252,16 @@ function checkEffectFieldRefs(entities) {
   return errors
 }
 
+// `service_request` is the one base-chart entity industries are told to
+// "redefine" rather than null. Helm deep-merges maps key-by-key, so a
+// redefinition does NOT replace the city's own fields/states/generator --
+// it silently inherits whatever the overlay doesn't explicitly override.
+// Give every entity its own distinct key (and null service_request like the
+// other base entities) instead.
 function checkBaseEntityRedefinition(cfg) {
   const errors = []
   if (cfg.entities && Object.prototype.hasOwnProperty.call(cfg.entities, 'service_request') && cfg.entities.service_request !== null) {
-    errors.push('entities.service_request is redefined (non-null) -- this merges with the base city entity instead of replacing it (Helm deep-merges maps; only `null` deletes a key). Give your entity a new key and set `service_request: null` instead.');
+    errors.push('entities.service_request is redefined (non-null) -- this merges with the base city entity instead of replacing it (Helm deep-merges maps; only `null` deletes a key). Give your entity a new key and set `service_request: null` instead.')
   }
   return errors
 }
@@ -215,18 +277,25 @@ for (const path of files) {
     if (parsed && typeof parsed === 'object' && 'industry' in parsed) { cfg = parsed.industry; isValuesOverlay = true; }
     else if (parsed && typeof parsed === 'object' && ('company' in parsed || 'theme' in parsed || 'screens' in parsed)) { cfg = parsed; }
     else { continue; }
-  } catch (e) { failures++; continue; }
+  } catch (e) { console.error(`✗ ${path}: YAML parse error: ${e.message}`); failures++; continue; }
+
+  if (entitiesOnly) {
+    const entityErrors = [...checkEntities(cfg.entities), ...checkExceptionNameUniqueness(cfg.entities)]
+    if (entityErrors.length) { entityErrors.forEach(err => console.error(`✗ ${path}: ${err}`)); failures++; } else { console.log(`✓ ${path} entities valid`); }
+    continue
+  }
 
   const schemaErrors = []
   if (!validateSchema(cfg)) {
     for (const e of validateSchema.errors ?? []) {
-      schemaErrors.push(`${e.instancePath || '(root)'} ${e.message}${e.params ? ' ' + JSON.stringify(e.params) : ''}`);
+      schemaErrors.push(`${e.instancePath || '(root)'} ${e.message}${e.params ? ' ' + JSON.stringify(e.params) : ''}`)
     }
   }
 
   const semanticErrors = [
     ...schemaErrors,
     ...checkEntities(cfg.entities),
+    ...checkExceptionNameUniqueness(cfg.entities),
     ...checkIot(cfg.iot),
     ...checkRouting(cfg),
     ...checkDynatrace(cfg),
@@ -235,8 +304,8 @@ for (const path of files) {
     ...checkGeneratedFieldCoverage(cfg.entities),
     ...checkEffectFieldRefs(cfg.entities),
     ...checkScreens(cfg),
-    ...checkRuntimeOwnership(parsed, cfg),
     ...checkJourneyService(parsed, cfg, isValuesOverlay),
+    ...checkRuntimeOwnership(parsed, cfg),
   ]
   if (semanticErrors.length) { semanticErrors.forEach(err => console.error(`✗ ${path}: ${err}`)); failures++; } else { console.log(`✓ ${path} valid`); }
 }

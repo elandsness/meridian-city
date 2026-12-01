@@ -69,20 +69,46 @@ public class EntityConfigLoader {
         }
     }
 
+    /**
+     * Startup checks for business exceptions:
+     * <ul>
+     *   <li>Legacy {@code when.faultGate} (removed from the DSL) is migrated in memory with a WARN so an
+     *       un-migrated overlay can't silently keep a non-zero baseline: a gate guarding an
+     *       {@code isError} state becomes {@code exception: <gate>} (0% until a failure targets it);
+     *       any other gate (a happy-path "lever") keeps only its plain {@code probability}.</li>
+     *   <li>An {@code exception} transition must target an {@code isError: true} state -- fail fast.</li>
+     * </ul>
+     */
     private void validateDefinitions() {
         for (Map.Entry<String, EntityDefinition> entry : allDefinitions.entrySet()) {
             String entityType = entry.getKey();
             EntityDefinition def = entry.getValue();
-            if (def == null) continue;
+            if (def == null || def.getTransitions() == null) continue;
+            Map<String, EntityDefinition.StateDef> states = def.getStates() == null ? Map.of() : def.getStates();
 
             for (EntityDefinition.TransitionDef t : def.getTransitions()) {
-                if (t.getException() != null) {
-                    EntityDefinition.StateDef targetState = def.getStates().get(t.getTo());
-                    if (targetState == null || !targetState.isError()) {
-                        throw new IllegalStateException(
-                            String.format("Config Error: entity [%s] transition to [%s] is an exception but target state is not isError:true", 
-                            entityType, t.getTo()));
+                EntityDefinition.StateDef target = states.get(t.getTo());
+                boolean targetIsError = target != null && target.isError();
+
+                if (t.getWhen() != null && t.getWhen().containsKey("faultGate")) {
+                    Map<String, Object> when = new LinkedHashMap<>(t.getWhen());
+                    String gate = String.valueOf(when.remove("faultGate"));
+                    if (targetIsError && (t.getException() == null || t.getException().isBlank())) {
+                        when.remove("probability");
+                        t.setException(gate);
+                        log.warn("entity [{}] transition {} -> {}: 'when.faultGate: {}' is deprecated -- treated as 'exception: {}' (0% unless a failure targets it). Migrate the config.",
+                                entityType, t.getFrom(), t.getTo(), gate, gate);
+                    } else {
+                        log.warn("entity [{}] transition {} -> {}: 'when.faultGate: {}' is deprecated and ignored (target is not isError) -- only its plain probability is kept. Migrate the config.",
+                                entityType, t.getFrom(), t.getTo(), gate);
                     }
+                    t.setWhen(when.isEmpty() ? null : when);
+                }
+
+                if (t.getException() != null && !t.getException().isBlank() && !targetIsError) {
+                    throw new IllegalStateException(String.format(
+                            "Config Error: entity [%s] transition %s -> %s declares exception '%s' but target state is not isError:true",
+                            entityType, t.getFrom(), t.getTo(), t.getException()));
                 }
             }
         }

@@ -124,9 +124,10 @@ industry:
           signal:
             eventType: "permit.validation_completed"
             correlationId: "permit_number"
-        # Each outcome below gets its OWN faultGate name -- the engine stores one
-        # shared {enabled, rate} PER NAME, not per transition, so two transitions
-        # sharing a name silently collapse onto whichever one seeds it first.
+        # Exception outcomes (council-delay-spike, permit-access-refused) are listed
+        # before the success branches and fire only while a failure targets them
+        # (0% otherwise). Exception names are unique per industry -- a failure
+        # targets them by name.
         - from: under_review
           to: road_manager_consented
           label: "Route Consent Granted"
