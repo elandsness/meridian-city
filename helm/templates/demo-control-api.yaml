@@ -14,6 +14,11 @@ spec:
       app: demo-control-api
   template:
     metadata:
+      annotations:
+        # The failure catalog (industry-config) and capability matrix are read once at
+        # startup -- roll the pod whenever either changes.
+        checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}
+        checksum/fault-capabilities: {{ include (print $.Template.BasePath "/fault-capabilities-configmap.yaml") . | sha256sum }}
       labels:
         app: demo-control-api
         {{- include "meridian.labels" . | nindent 8 }}
