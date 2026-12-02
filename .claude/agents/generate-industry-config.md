@@ -23,11 +23,16 @@ Follow the steps below **in order**. Do not skip the validator loop.
 
 ## Step 0 — Load the authoritative source material
 
-Read these two files before writing a single line of YAML:
+Read these files before writing a single line of YAML:
 
-1. `docs/authoring-kit/AUTHORING_PROMPT.md` — the full spec: DSL reference, screen/module
-   catalog, validation checklist, and two worked examples.
+1. `docs/authoring-kit/AUTHORING_PROMPT.md` — the full spec: entity DSL reference
+   (including `exception:` and `linkOnCreate`), screen/module catalog, and validation
+   checklist.
 2. `docs/industry-config.schema.json` — the AJV schema the validator enforces.
+3. `docs/failures.md` — the `failures.catalog` DSL (params, staged actions, fault types,
+   `dtEvents`) and how business exceptions behave.
+4. `helm/values-airport.yaml` — the most complete worked example (entities with
+   business exceptions and `linkOnCreate`, a custom failure, screens and home modules).
 
 Everything in those files is authoritative. This skill adds **platform-specific rules that
 the authoring prompt does not cover** — things discovered in production that LLMs consistently
@@ -307,8 +312,9 @@ the authoring prompt but consistently fail the validator or break the live demo:
       This is bidirectional — a category with no routing entry causes a 500 on form submit.
 - [ ] `other` is both in `requestCategories` and in `routing`.
 - [ ] `version: 1` at the top of the `industry:` block.
-- [ ] No invented top-level keys inside `industry:` (valid: `version`, `id`, `company`,
-      `theme`, `terminology`, `screens`, `home`, `entities`, `data`, `routing`, `dynatrace`).
+- [ ] No invented top-level keys inside `industry:` (valid, per the schema: `version`, `id`,
+      `primaryFlow`, `company`, `theme`, `terminology`, `screens`, `home`, `entities`, `data`,
+      `routing`, `dynatrace`, `failures`, `iot`).
 
 ### Checklist B — Dynatrace
 
@@ -344,6 +350,17 @@ the authoring prompt but consistently fail the validator or break the live demo:
 - [ ] All state `tone` values are from: `slate`, `blue`, `amber`, `orange`, `green`, `red`.
 - [ ] Every state referenced in `transitions` and `steps` exists in `states`.
 - [ ] All states reachable from `initial` via at least one transition (or marked `externallyTriggered: true`).
+- [ ] No `when.faultGate` anywhere (removed). Every demoable error outcome is an
+      `exception: <kebab-name>` transition into an `isError: true` state, listed **before**
+      its success sibling from the same `from`, with a name unique across the industry.
+- [ ] At least one industry-specific `failures.catalog` entry ends in a `business_exception`
+      action naming those exceptions (see `docs/failures.md`) — an exception nothing
+      targets can never fire, so it never shows up in the demo.
+- [ ] Every `linkOnCreate.<ref_field>.query.entity` is an entity type you kept (not nulled
+      out), and every `filter.stateNotIn` entry is a real state of that target. Omitting
+      `filter` is fine — the engine links only to targets not yet in a terminal state.
+      With `required: true`, the target needs its own generator, or this entity is never
+      created.
 
 ### Checklist D' — Flavor ticker (Rule P7)
 
@@ -422,6 +439,19 @@ the authoring prompt but consistently fail the validator or break the live demo:
      → you meant `{ from: "<field>" }`, not a bare string
    - `entities.service_request is redefined (non-null)` → give your entity a new
      key instead and null `service_request` (Rule P8)
+   - `... uses 'when.faultGate' (removed)` → follow the message: `exception: <gate>` if
+     the target is an isError state, otherwise keep only `when: { probability }`
+   - `... declares exception "<x>" but its target state ... is not isError: true` → point
+     it at an `isError: true` state (add one if needed)
+   - `... exception "<x>" is declared after the unconditional transition ...` → move the
+     exception transition above its success sibling
+   - `... reuses exception name "<x>"` → exception names must be unique industry-wide
+   - `failures.catalog...: unknown business exception "<x>"` → declare it as
+     `exception: <x>` on a transition, or fix the name
+   - `entities.<type>.linkOnCreate.<field>.query.entity "<x>" is not a key in entities`
+     → link to an entity type you kept (you may have nulled the target)
+   - `...linkOnCreate.<field>.query.filter.stateNotIn "<s>" is not a state of "<x>"` →
+     use the target's own state names, or drop `filter` to use the terminal-state default
    - any `/<path> must ...` message (no leading entity/field name) is a raw
      AJV schema error — check it against `docs/industry-config.schema.json`
      directly if the message alone isn't clear
@@ -483,3 +513,6 @@ and Claude itself when generating industry configs. Read this list before writin
 | Fleet map defined with no top-level `journeyService.generator.routes` | Map renders empty (or shows flights/passengers) — the block is required, outside `industry:` |
 | Fleet map defined without `journeyService.enabled: true` | journey-service is OFF by default in the base chart — the pod never even runs |
 | `domain` set on `entities.journey` | Wrong — journey-service is a separate microservice, not the generic entity engine |
+| `when: { faultGate: ..., probability: ... }` for an error branch | Removed — use `exception: <name>` into an `isError` state, listed before its success sibling; it's 0% until a failure targets it |
+| Exceptions declared but no `failures.catalog` entry targets them | Add an industry-specific failure with a `business_exception` action naming them, or the exception can never be demoed |
+| `linkOnCreate` pointing at a nulled-out / renamed entity, or `stateNotIn` with the wrong entity's states | Target must be a kept entity type; `stateNotIn` lists the *target's* states (or omit `filter` for the terminal-state default) |

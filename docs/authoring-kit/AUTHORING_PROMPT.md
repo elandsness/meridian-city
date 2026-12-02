@@ -127,7 +127,12 @@ entities:
         label: "<Action label>"
         userTriggerable: true|false
         timer: { minSeconds: 30, maxSeconds: 120 } # MUST be present for auto-advance
-        when: { faultGate: "gate-name", probability: 0.15 } # probability of taking this branch if gate is enabled
+        when: { probability: 0.15 }      # OPTIONAL realistic branching (e.g. drop-offs) -- a filter, not a trigger
+        exception: "<kebab-name>"        # OPTIONAL: a business exception -- fires ONLY while a failure
+                                         # targets it (0% otherwise). `to` must be isError: true, the
+                                         # name unique across the industry, and the transition listed
+                                         # BEFORE its success sibling. (`when.faultGate` was removed --
+                                         # the validator rejects it.) See docs/failures.md.
         signal:                            # THE SEMANTIC BRIDGE
           eventType: "<event.type>"       # e.g. "passenger.boarded"
           correlationId: "<field_key>"    # e.g. "passenger.id"
@@ -271,6 +276,13 @@ Continue with the standard Meridian sections:
 - **routing**: Map request categories to departments (MUST include `other: "General Support"`,
   and MUST have one key for every entry in `terminology.requestCategories`).
 - **dynatrace**: Map fixed platform service keys to industry labels and list the flows to enable.
+- **failures**: The demoable problems Demo Control offers (`failures.catalog`).
+  The industry-neutral defaults are inherited from the base chart; add at
+  least one failure that tells this industry's story, staged in steps, ending
+  in a `business_exception` action that targets your `exception:` names, and
+  `null` out any default that doesn't fit. Full DSL (params, actions, fault
+  types, `dtEvents`) is in `docs/failures.md`; `values-airport.yaml`'s
+  `baggage-system-outage` is a worked example.
 
 ---
 
@@ -308,10 +320,15 @@ Before outputting, verify:
     `callService`'s `body`), does any value that should copy another field's
     data use `{ from: "<field_name>" }` — never a plain string, which is
     always a literal?
-13. **Fault Gate Mapping:** For every high-impact failure path, is the
-    transition gated behind a named `faultGate` rather than a bare
-    `probability`? (This allows the Demo Control panel to toggle the failure
-    at runtime.)
+13. **Business Exceptions:** Is every demoable error outcome a transition
+    with `exception: <name>` into an `isError: true` state, declared before its
+    success sibling, with a name unique across the industry — and no
+    `when.faultGate` anywhere (removed; the validator rejects it)? Does at
+    least one `failures.catalog` entry target those names with a
+    `business_exception` action, so Demo Control can actually trigger them?
+14. **Link Targets:** Does every `linkOnCreate` point `query.entity` at an
+    entity type that exists (not nulled out), and does every
+    `filter.stateNotIn` entry name a real state of that target?
 
 ---
 
