@@ -209,3 +209,12 @@ test('the reconcile loop runs on the configured interval and can be stopped', as
   orch.shutdown()
   assert.equal(orch.reconcileHandle, null)
 })
+
+test('inspectTargets keys by target name even when the agent reports a different service name', async () => {
+  const { client, orch } = setup()
+  client.get = async () => ({ ok: true, statusCode: 200, data: { service: 'ai-service-98zv', capabilities: ['latency'] } })
+  const items = await orch.inspectTargets()
+  const ai = items.find((t) => t.service === 'ai-service')
+  assert.ok(ai, 'listed under its target name')
+  assert.equal(ai.service_reported, 'ai-service-98zv')
+})

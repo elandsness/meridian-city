@@ -193,7 +193,7 @@ class FailureOrchestrator {
     return Promise.all(Object.entries(this.targetUrls).map(async ([service, url]) => {
       const r = await this.client.get(`${url}/admin/faults`)
       return r.ok
-        ? { service, reachable: true, ...r.data, service_reported: r.data?.service ?? null }
+        ? { ...r.data, service, reachable: true, service_reported: r.data?.service ?? null }
         : { service, reachable: false, error: r.error ?? `HTTP ${r.statusCode}` }
     }))
   }

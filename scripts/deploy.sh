@@ -186,13 +186,19 @@ restart_app_workloads() {
   kubectl rollout restart deployment -n "$NAMESPACE" \
     -l 'app.kubernetes.io/part-of=meridian-city-platform' \
     || warn "One or more deployments were already restarted moments ago by something else — continuing."
-  sleep 10  # let the rollout begin so we wait on the new pods, not the old ready ones
-  kubectl wait pods \
-    --for=condition=ready \
-    --selector='app.kubernetes.io/part-of=meridian-city-platform' \
-    -n "$NAMESPACE" \
-    --timeout=600s 2>/dev/null \
-    || warn "Pods still settling after restart — check: ./scripts/deploy.sh status"
+  # Wait on each Deployment's rollout, not on every labelled pod: a dead pod left
+  # behind by an old ReplicaSet (Evicted / Init:Error, phase Failed) carries the
+  # same labels but can never become ready, so `kubectl wait pods --for=ready`
+  # always burned its full timeout and then reported the upgrade as unsettled.
+  local deploys stuck=()
+  deploys=$(kubectl get deployments -n "$NAMESPACE" \
+    -l 'app.kubernetes.io/part-of=meridian-city-platform' -o name 2>/dev/null)
+  for d in $deploys; do
+    kubectl rollout status "$d" -n "$NAMESPACE" --timeout=600s >/dev/null 2>&1 || stuck+=("${d#deployment.apps/}")
+  done
+  if [[ ${#stuck[@]} -gt 0 ]]; then
+    warn "Still rolling out after 10m: ${stuck[*]} — check: ./scripts/deploy.sh status"
+  fi
 }
 
 # Clean up old ReplicaSets, failed Jobs, and orphaned pods from previous deployments.
@@ -245,17 +251,27 @@ cleanup_old_resources() {
   done
   [[ $job_deleted -gt 0 ]] && info "  Deleted $job_deleted failed Jobs."
 
-  # Delete orphaned pods that are no longer owned by any workload (Completed, Evicted, etc).
+  # Delete dead pods. Kubernetes only garbage-collects terminated pods past
+  # --terminated-pod-gc-threshold (12500), so Evicted / Init:Error pods otherwise
+  # pile up forever. (Comma-separated field selectors are ANDed, so the old
+  # `status.phase=Failed,status.phase=Succeeded` matched nothing.)
+  #   - Failed pods owned by a ReplicaSet/DaemonSet/StatefulSet: their controller
+  #     already replaced them -- safe to delete. Failed Job pods are left to the
+  #     failed-Job cleanup above.
+  #   - Succeeded pods: only unowned ones (Job pods belong to their Job's history).
   local pod_deleted=0
-  for pod in $(kubectl get pods -n "$NAMESPACE" --field-selector status.phase=Failed,status.phase=Succeeded -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
-    local owner
-    owner=$(kubectl get pod "$pod" -n "$NAMESPACE" -o jsonpath='{.metadata.ownerReferences[0].kind}' 2>/dev/null)
-    # Only delete if NOT owned by a Job or ReplicaSet (those are managed by their controller).
-    if [[ -z "$owner" ]]; then
-      kubectl delete pod "$pod" -n "$NAMESPACE" --ignore-not-found 2>/dev/null && ((pod_deleted++))
-    fi
-  done
-  [[ $pod_deleted -gt 0 ]] && info "  Deleted $pod_deleted orphaned pods."
+  while IFS=$'\t' read -r pod owner; do
+    [[ -n "$pod" ]] || continue
+    [[ "$owner" == "Job" ]] && continue
+    kubectl delete pod "$pod" -n "$NAMESPACE" --ignore-not-found 2>/dev/null && ((pod_deleted++))
+  done < <(kubectl get pods -n "$NAMESPACE" --field-selector status.phase=Failed \
+             -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.ownerReferences[0].kind}{"\n"}{end}' 2>/dev/null)
+  while IFS=$'\t' read -r pod owner; do
+    [[ -n "$pod" && -z "$owner" ]] || continue
+    kubectl delete pod "$pod" -n "$NAMESPACE" --ignore-not-found 2>/dev/null && ((pod_deleted++))
+  done < <(kubectl get pods -n "$NAMESPACE" --field-selector status.phase=Succeeded \
+             -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.ownerReferences[0].kind}{"\n"}{end}' 2>/dev/null)
+  [[ $pod_deleted -gt 0 ]] && info "  Deleted $pod_deleted dead pods."
 
   success "Cleanup complete."
 }
