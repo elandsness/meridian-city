@@ -266,7 +266,7 @@ industry:
         - from: "sorted"
           to: "bag_lost"
           exception: bag-lost
-          timer: { minSeconds: 30, maxSeconds: 120 }
+          timer: { minSeconds: 120, maxSeconds: 600 }   # = success sibling's (first-declared timer paces both)
           signal: { eventType: "luggage.lost", correlationId: "luggage.id" }
         - from: "sorted"
           to: "transferred"
@@ -350,7 +350,7 @@ industry:
         - from: "boarding"
           to: "flight_cancelled"
           exception: flight-cancelled
-          timer: { minSeconds: 30, maxSeconds: 90 }
+          timer: { minSeconds: 60, maxSeconds: 180 }   # = success sibling's (first-declared timer paces both)
           signal: { eventType: "flight.cancelled", correlationId: "flight_departure.id" }
         - from: "boarding"
           to: "taxiing"

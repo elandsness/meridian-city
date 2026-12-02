@@ -74,11 +74,15 @@ entities:
       - from: sorted
         to: bag_lost
         exception: bag-lost          # unique name across the industry
-        timer: { minSeconds: 30, maxSeconds: 120 }
+        timer: { minSeconds: 120, maxSeconds: 600 }
       - from: sorted
         to: claimed
-        timer: { minSeconds: 120, maxSeconds: 600 }
+        timer: { minSeconds: 120, maxSeconds: 600 }   # same timer as its exception sibling
 ```
+
+The engine schedules a state's next move from the **first** auto transition
+declared from it, so the exception's timer paces the success path as well.
+Give sibling transitions the same timer.
 
 How an exception behaves:
 - **With no failure active it never fires**, so the baseline is 0% and every

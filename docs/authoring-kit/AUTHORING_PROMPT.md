@@ -200,7 +200,10 @@ passenger):
 ```
 
 Omit `filter` to link only to targets still in flight (the engine excludes the
-target's `terminal: true` states). With `required: true`, creates of this
+target's `terminal: true` states). Set `stateNotIn` explicitly when the target
+you want is one that has *finished* — e.g. a card payment should link to an
+account that reached its terminal `funded` state, so exclude only the
+not-yet-open states instead (see `values-bank.yaml`). With `required: true`, creates of this
 entity wait (the generator retries each tick) until a candidate exists — so
 the target entity needs its own generator or other source of instances.
 
@@ -246,6 +249,15 @@ looks like it should copy the value, but actually writes the literal string
    or sees) → `customer`. Ops-facing (something the operations team manages)
    → `ops`.
 10. **IoT Fleet Leak:** the `iot.deviceTypes` block is a YAML list, not a map. Helm replaces lists wholesale. If you omit the `iot:` block, you inherit City's fleet (Vehicles, Buildings, Machines) verbatim. You MUST either define your own `iot.deviceTypes` or explicitly set `iot.enabled: false` to avoid leaking City assets into your industry.
+11. **ONE TIMER PER STATE:** when an entity enters a state, the engine schedules the
+    next move using the timer of the **first** auto (non-`userTriggerable`)
+    transition declared from that state; at that time it picks whichever sibling
+    matches. Since an `exception:` transition must be listed before its success
+    sibling, the exception's timer paces the success path too — give sibling
+    transitions from the same state the **same** timer, or the success branch's
+    timer is silently ignored.
+12. **FAILURE STEPS ARE CUMULATIVE:** every action from a fired `failures.catalog`
+    step stays active until the failure clears; later steps add to it.
 
 ---
 
@@ -261,8 +273,11 @@ Continue with the standard Meridian sections:
   object with a required `id` key plus `template` and whatever that template
   needs (`entityType`, `entities: [...]`, etc.) — see `values-airport.yaml`'s
   `screens:`/`home:` blocks for worked examples of the real template catalog
-  (`welcome-hero`, `ticker`, `entity-grid-list`, `entity-map`,
-  `entity-journey`, …). Do not invent your own module shape.
+  (`welcome-hero`, `ticker`, `entity-list`, `entity-map`,
+  `entity-journey`, …). The authoritative list of template ids is the registry in
+  `frontends/public-portal/src/config/componentRegistry.jsx` — an id that isn't a key
+  there renders "Unknown component". `values-bank.yaml` and `values-shipping.yaml`
+  are further worked examples. Do not invent your own module shape.
   ops-dashboard is a fixed Command Center + Demo Control app — there's no `screens.ops`/
   `home.ops` to compose.
 - **home**: Define the public portal's home layout (same `screenList` shape as
