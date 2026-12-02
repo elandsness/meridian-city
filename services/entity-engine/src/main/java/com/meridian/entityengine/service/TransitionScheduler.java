@@ -45,6 +45,9 @@ public class TransitionScheduler {
     private final EntityFactory entityFactory;
     private final EntityKafkaPublisher kafkaPublisher;
 
+    /** entityType -> message of its generator's current failure; absent while healthy. */
+    private final Map<String, String> generatorFailures = new java.util.concurrent.ConcurrentHashMap<>();
+
     private static final int TICK_BATCH_SIZE = 200;
     private static final int BACKFILL_OWNER_BATCH = 300;
     private static final int BACKFILL_RECORD_BATCH = 2000;
@@ -61,8 +64,15 @@ public class TransitionScheduler {
                 // One fault-agent unit of work per entity type, so DB faults scoped with
                 // match.entity_type hit this type's background work (and rate is rolled once).
                 FaultContext.runAs(entry.getKey(), () -> runGenerator(entry.getKey(), entry.getValue()));
+                String previous = generatorFailures.remove(entry.getKey());
+                if (previous != null) {
+                    log.info("Generator recovered for entityType={} (was failing: {})", entry.getKey(), previous);
+                }
+            } catch (LinkTargetUnavailableException ex) {
+                // Transient (nothing to link to yet); retried on the next tick anyway.
+                reportGeneratorFailure(entry.getKey(), ex.getMessage(), false);
             } catch (RuntimeException ex) {
-                log.warn("Generator failed for entityType={}: {}", entry.getKey(), ex.getMessage());
+                reportGeneratorFailure(entry.getKey(), ex.getMessage(), true);
             }
         }
 
@@ -96,6 +106,23 @@ public class TransitionScheduler {
             } catch (RuntimeException ex) {
                 log.warn("Backfill failed for entityType={}: {}", entry.getKey(), ex.getMessage());
             }
+        }
+    }
+
+    /**
+     * A generator that keeps failing used to WARN on every tick (every 5s, per type) --
+     * noise that buried the one line that mattered. Log when a failure starts or
+     * changes, stay quiet while it repeats, and log once more on recovery (tick()).
+     */
+    private void reportGeneratorFailure(String entityType, String message, boolean error) {
+        String msg = String.valueOf(message);
+        String previous = generatorFailures.put(entityType, msg);
+        if (msg.equals(previous)) {
+            log.debug("Generator still failing for entityType={}: {}", entityType, msg);
+        } else if (error) {
+            log.warn("Generator failed for entityType={} (repeats suppressed until it changes or recovers): {}", entityType, msg);
+        } else {
+            log.info("Generator waiting for entityType={} (retrying every tick): {}", entityType, msg);
         }
     }
 

@@ -80,6 +80,7 @@ public class EntityConfigLoader {
      * </ul>
      */
     private void validateDefinitions() {
+        validateLinkOnCreate();
         for (Map.Entry<String, EntityDefinition> entry : allDefinitions.entrySet()) {
             String entityType = entry.getKey();
             EntityDefinition def = entry.getValue();
@@ -111,6 +112,50 @@ public class EntityConfigLoader {
                             entityType, t.getFrom(), t.getTo(), t.getException()));
                 }
             }
+        }
+    }
+
+    /**
+     * Fail fast on a {@code linkOnCreate} that can never resolve: a missing {@code query.entity},
+     * a target that isn't a configured entity type (e.g. nulled out by an industry overlay), or a
+     * {@code filter.stateNotIn} that isn't a list of state names. Left unchecked, each of these
+     * surfaces only at runtime as every create of that type failing -- an empty flow on the
+     * Command Center with nothing in the config pointing at why.
+     */
+    private void validateLinkOnCreate() {
+        for (Map.Entry<String, EntityDefinition> entry : allDefinitions.entrySet()) {
+            String entityType = entry.getKey();
+            EntityDefinition def = entry.getValue();
+            if (def == null || def.getLinkOnCreate() == null) continue;
+
+            def.getLinkOnCreate().forEach((refField, link) -> {
+                Object target = link == null || link.getQuery() == null ? null : link.getQuery().get("entity");
+                if (target == null || String.valueOf(target).isBlank()) {
+                    throw new IllegalStateException(String.format(
+                            "Config Error: entity [%s] linkOnCreate.%s has no query.entity", entityType, refField));
+                }
+                EntityDefinition targetDef = allDefinitions.get(String.valueOf(target));
+                if (targetDef == null) {
+                    throw new IllegalStateException(String.format(
+                            "Config Error: entity [%s] linkOnCreate.%s targets unknown entity type '%s' (configured: %s)",
+                            entityType, refField, target, allDefinitions.keySet()));
+                }
+                Object filter = link.getQuery().get("filter");
+                Object stateNotIn = filter instanceof Map<?, ?> f ? f.get("stateNotIn") : null;
+                if (stateNotIn == null) return; // engine default: exclude the target's terminal states
+                if (!(stateNotIn instanceof java.util.List<?> states)) {
+                    throw new IllegalStateException(String.format(
+                            "Config Error: entity [%s] linkOnCreate.%s filter.stateNotIn must be a list of states",
+                            entityType, refField));
+                }
+                Set<String> known = targetDef.getStates() == null ? Set.of() : targetDef.getStates().keySet();
+                for (Object s : states) {
+                    if (!known.contains(String.valueOf(s))) {
+                        log.warn("entity [{}] linkOnCreate.{} filter.stateNotIn lists '{}', which is not a state of '{}' -- it has no effect",
+                                entityType, refField, s, target);
+                    }
+                }
+            });
         }
     }
 

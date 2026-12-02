@@ -25,8 +25,16 @@ public interface EntityRecordRepository extends JpaRepository<EntityRecord, Stri
 
     List<EntityRecord> findByEntityTypeAndStateOrderByCreatedAtAsc(String entityType, String state);
 
-    @Query(value = "SELECT * FROM entity_records WHERE entity_type = :entityType AND state NOT IN :states ORDER BY random() LIMIT 1", nativeQuery = true)
+    // Native SQL ignores hibernate.default_schema, so the table is schema-qualified
+    // (see db/migration/V1__init_entities.sql). This used to read `entity_records`, a
+    // table that never existed -- every linkOnCreate lookup failed with a 500.
+    @Query(value = "SELECT * FROM entities.entity WHERE entity_type = :entityType AND state NOT IN :states ORDER BY random() LIMIT 1", nativeQuery = true)
     Optional<EntityRecord> findRandomByEntityTypeAndStateNotIn(@Param("entityType") String entityType, @Param("states") Collection<String> states);
+
+    // `NOT IN :states` with an empty collection is invalid/never matches in Postgres,
+    // so an unfiltered random pick needs its own query.
+    @Query(value = "SELECT * FROM entities.entity WHERE entity_type = :entityType ORDER BY random() LIMIT 1", nativeQuery = true)
+    Optional<EntityRecord> findRandomByEntityType(@Param("entityType") String entityType);
 
     Optional<EntityRecord> findByIdAndEntityType(String id, String entityType);
 

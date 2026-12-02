@@ -181,6 +181,24 @@ confirm every field in its `fields:` block has a `default`, a
 `generator.fields` entry, or is genuinely meant to stay empty until some
 transition's `effects` sets it.
 
+**`linkOnCreate` fills a `ref` field when an instance is created** by picking
+a random existing instance of another entity type (e.g. each new bag links to a
+passenger):
+
+```yaml
+    linkOnCreate:
+      passenger_id:                          # a `ref` field declared under fields:
+        query:
+          entity: "passenger"                # must be a key under entities (not nulled out)
+          filter: { stateNotIn: ["departed"] }   # OPTIONAL -- states of the TARGET to skip
+        required: true                       # true: don't create without a link
+```
+
+Omit `filter` to link only to targets still in flight (the engine excludes the
+target's `terminal: true` states). With `required: true`, creates of this
+entity wait (the generator retries each tick) until a candidate exists — so
+the target entity needs its own generator or other source of instances.
+
 **`effects[].fields` values are literals unless you explicitly say
 otherwise.** `{ action: "spawnLinked", entityType: "...", fields: { x: "y" } }`
 sets the new entity's field `x` to the literal string `"y"` — it does **not**
