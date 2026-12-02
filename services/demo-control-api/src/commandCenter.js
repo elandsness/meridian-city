@@ -23,36 +23,79 @@ const config = require('./config')
 const proxy = require('./proxy')
 const { legacyActiveScenario } = require('./routes/health')
 
-/** One flow per configured entity type, with a volume + state-bucket breakdown.
+/** Finished flows (terminal state) only count if they ended this recently, so
+ * "errors" reflects what is going wrong NOW and decays once a failure stops. */
+const RECENT_WINDOW_MINUTES = Math.max(1, parseInt(process.env.FLOW_RECENT_WINDOW_MINUTES || '15', 10) || 15)
+/** Per-state page size. entity-engine has no count endpoint; lists are newest-first. */
+const IN_FLIGHT_LIMIT = 1000
+const FINISHED_LIMIT = 500
+
+/**
+ * One flow per configured entity type. A flow is IN FLIGHT only while its entity
+ * sits in a non-terminal state; reaching the last step (terminal) or an exception
+ * that ends the flow (terminal + is_error) takes it out of flight. Finished flows
+ * are reported separately, limited to the recent window: completedCount (terminal,
+ * not an error) and errorCount (terminal error, or any is_error state).
+ *
+ * Counted per state via `?state=` rather than from one unfiltered list: that list
+ * is the newest 100 records of any state, so it mixed finished flows into "in
+ * flight" and kept stale errors (e.g. from a rollout) counted indefinitely.
+ *
  * entity-engine's REST API is snake_case (spring.jackson.property-naming-strategy:
  * SNAKE_CASE, per docs/API_CONVENTIONS.md) -- EntityTypeSummary's fields are
- * entity_type/display_name/display_name_plural/states[].is_error. */
+ * entity_type/display_name/display_name_plural/states{}.terminal/is_error.
+ */
 async function entityFlows () {
-  const typesResult = await proxy.get(`${config.CUSTOMER_ENTITY_SERVICE_URL}/api/v1/entity-types`)
+  const base = config.CUSTOMER_ENTITY_SERVICE_URL
+  const typesResult = await proxy.get(`${base}/api/v1/entity-types`)
   if (!typesResult.ok) return []
   const types = Array.isArray(typesResult.data) ? typesResult.data : []
+  const since = Date.now() - RECENT_WINDOW_MINUTES * 60_000
 
-  const perType = await Promise.all(types.map(async (type) => {
+  const listState = async (entityType, state, limit) => {
+    const url = `${base}/api/v1/entities/${encodeURIComponent(entityType)}` +
+      `?state=${encodeURIComponent(state)}&limit=${limit}`
+    const r = await proxy.get(url)
+    return r.ok && Array.isArray(r.data) ? r.data : []
+  }
+  const endedRecently = (record) => {
+    const t = Date.parse(record.state_entered_at || record.updated_at || record.created_at || '')
+    return Number.isFinite(t) && t >= since
+  }
+
+  return Promise.all(types.map(async (type) => {
     const entityType = type.entity_type
-    const listResult = await proxy.get(`${config.CUSTOMER_ENTITY_SERVICE_URL}/api/v1/entities/${encodeURIComponent(entityType)}`)
-    const records = listResult.ok && Array.isArray(listResult.data) ? listResult.data : []
+    const states = Object.entries(type.states ?? {})
+
+    const counted = await Promise.all(states.map(async ([state, def]) => {
+      if (!def?.terminal) {
+        const n = (await listState(entityType, state, IN_FLIGHT_LIMIT)).length
+        return { state, inFlight: n, errors: def?.is_error ? n : 0, completed: 0 }
+      }
+      const n = (await listState(entityType, state, FINISHED_LIMIT)).filter(endedRecently).length
+      return { state, inFlight: 0, errors: def.is_error ? n : 0, completed: def.is_error ? 0 : n }
+    }))
+
     const byState = {}
+    let total = 0
     let errorCount = 0
-    for (const record of records) {
-      const state = record.state || 'unknown'
-      byState[state] = (byState[state] || 0) + 1
-      if (type.states?.[state]?.is_error) errorCount += 1
+    let completedCount = 0
+    for (const c of counted) {
+      if (c.inFlight > 0) byState[c.state] = c.inFlight
+      total += c.inFlight
+      errorCount += c.errors
+      completedCount += c.completed
     }
     return {
       entityType,
       label: type.display_name_plural || type.display_name || entityType,
-      total: records.length,
+      total,
       byState,
       errorCount,
+      completedCount,
+      windowMinutes: RECENT_WINDOW_MINUTES,
     }
   }))
-
-  return perType
 }
 
 /** Journey-shaped flows (passenger/flight "My Journey" data) from journey-service. */
@@ -61,16 +104,24 @@ async function journeyFlows () {
   if (!result.ok) return []
   const journeys = Array.isArray(result.data) ? result.data : result.data?.journeys ?? []
 
+  // journey-service statuses are config-defined (and often UPPERCASE) with no
+  // terminal flag, so "finished" is recognized by name. Finished journeys are
+  // not in flight; ended-in-error ones count as errors.
+  const ERROR_STATUSES = new Set(['cancelled', 'canceled', 'offloaded', 'failed', 'lost'])
+  const DONE_STATUSES = new Set(['completed', 'complete', 'arrived', 'departed', 'delivered', 'closed', 'resolved', 'done'])
+
   const byType = {}
   for (const j of journeys) {
     const entityType = j.entityType || j.entity_type || 'journey'
     const bucket = byType[entityType] ??= {
-      entityType, label: entityType, total: 0, byState: {}, errorCount: 0,
+      entityType, label: entityType, total: 0, byState: {}, errorCount: 0, completedCount: 0,
     }
-    bucket.total += 1
     const state = j.status || 'unknown'
+    const key = String(state).toLowerCase()
+    if (ERROR_STATUSES.has(key)) { bucket.errorCount += 1; continue }
+    if (DONE_STATUSES.has(key)) { bucket.completedCount += 1; continue }
+    bucket.total += 1
     bucket.byState[state] = (bucket.byState[state] || 0) + 1
-    if (state === 'cancelled' || state === 'offloaded' || state === 'failed') bucket.errorCount += 1
   }
   return Object.values(byType)
 }
