@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -183,9 +184,17 @@ public class EntityEngineService {
             if (query == null) return;
             String targetEntityType = String.valueOf(query.get("entity"));
             Map<String, Object> filter = castMap(query.get("filter"));
-            List<String> excludeStates = filter == null ? List.of() : castStringList(filter.get("stateNotIn"));
+            // No explicit stateNotIn -> link only to a target still in flight (e.g. a bag
+            // to a passenger who hasn't departed), i.e. exclude its terminal states.
+            Collection<String> excludeStates = filter != null && filter.containsKey("stateNotIn")
+                    ? castStringList(filter.get("stateNotIn"))
+                    : terminalStates(configLoader.require(targetEntityType));
 
-            Optional<EntityRecord> pickedOpt = repository.findRandomByEntityTypeAndStateNotIn(targetEntityType, excludeStates);
+            // Never bind an empty list to `NOT IN :states`: Postgres matches nothing,
+            // so a required link would always throw and every create would 500.
+            Optional<EntityRecord> pickedOpt = excludeStates.isEmpty()
+                    ? repository.findRandomByEntityType(targetEntityType)
+                    : repository.findRandomByEntityTypeAndStateNotIn(targetEntityType, excludeStates);
             if (pickedOpt.isEmpty()) {
                 if (linkDef.isRequired()) {
                     throw new IllegalStateException("linkOnCreate for " + refField + " found no candidate " + targetEntityType + " and is required");

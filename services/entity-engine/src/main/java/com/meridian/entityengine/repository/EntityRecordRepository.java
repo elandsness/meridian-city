@@ -28,6 +28,11 @@ public interface EntityRecordRepository extends JpaRepository<EntityRecord, Stri
     @Query(value = "SELECT * FROM entity_records WHERE entity_type = :entityType AND state NOT IN :states ORDER BY random() LIMIT 1", nativeQuery = true)
     Optional<EntityRecord> findRandomByEntityTypeAndStateNotIn(@Param("entityType") String entityType, @Param("states") Collection<String> states);
 
+    // `NOT IN :states` with an empty collection never matches in Postgres, so an
+    // unfiltered random pick needs its own query.
+    @Query(value = "SELECT * FROM entity_records WHERE entity_type = :entityType ORDER BY random() LIMIT 1", nativeQuery = true)
+    Optional<EntityRecord> findRandomByEntityType(@Param("entityType") String entityType);
+
     Optional<EntityRecord> findByIdAndEntityType(String id, String entityType);
 
     List<EntityRecord> findByEntityTypeInAndNextTransitionAtLessThanEqual(
