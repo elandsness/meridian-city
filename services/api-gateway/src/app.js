@@ -8,6 +8,7 @@ const authPlugin = require('./plugins/auth')
 const healthRoutes = require('./routes/health')
 const authRoutes = require('./routes/auth')
 const proxyRoutes = require('./routes/proxy')
+const { createFaultAgent } = require('./faultAgent')
 
 // Load Industry Config for Semantic Routing
 let industryConfig = {}
@@ -71,13 +72,17 @@ async function build () {
 
   await app.register(authPlugin, { config })
 
-  await app.register(healthRoutes, { config })
-  await app.register(authRoutes, { config })
-  await app.register(proxyRoutes, { config })
-
+  // Root hooks/routes must be added before the route plugins are registered, or
+  // Fastify's encapsulation leaves those routes without them.
   app.addHook('onRequest', async (request) => {
     request.log.info({ method: request.method, url: request.url }, 'incoming request')
   })
+  // Uniform fault agent (libs/fault-agent): /admin/faults + HTTP faults on the gateway's own span.
+  createFaultAgent({ serviceName: 'api-gateway' }).installFastify(app)
+
+  await app.register(healthRoutes, { config })
+  await app.register(authRoutes, { config })
+  await app.register(proxyRoutes, { config })
 
   return app
 }

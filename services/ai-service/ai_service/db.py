@@ -19,6 +19,8 @@ from typing import Optional
 
 import asyncpg
 
+from .fault_agent import agent as fault_agent
+
 logger = logging.getLogger(__name__)
 
 _pool: Optional[asyncpg.Pool] = None
@@ -44,7 +46,7 @@ async def init_db() -> None:
     """Create the `ai` schema + chat_messages table if absent. Non-fatal."""
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
+        async with fault_agent.db_acquire(pool) as conn:
             await conn.execute("CREATE SCHEMA IF NOT EXISTS ai")
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS ai.chat_messages (
@@ -70,7 +72,7 @@ async def record_chat(session_id: str, model: str,
     """Persist one chat interaction. Best-effort — never raises."""
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
+        async with fault_agent.db_acquire(pool) as conn:
             await conn.execute(
                 """
                 INSERT INTO ai.chat_messages (session_id, model, input_tokens, output_tokens)

@@ -14,6 +14,11 @@ spec:
       app: demo-control-api
   template:
     metadata:
+      annotations:
+        # The failure catalog (industry-config) and capability matrix are read once at
+        # startup -- roll the pod whenever either changes.
+        checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}
+        checksum/fault-capabilities: {{ include (print $.Template.BasePath "/fault-capabilities-configmap.yaml") . | sha256sum }}
       labels:
         app: demo-control-api
         {{- include "meridian.labels" . | nindent 8 }}
@@ -30,6 +35,8 @@ spec:
           volumeMounts:
             - name: industry-config
               mountPath: /etc/meridian/industry-config
+            - name: fault-capabilities
+              mountPath: /etc/meridian/fault-capabilities
           env:
             - name: OTEL_SERVICE_NAME
               value: "demo-control-api"
@@ -37,9 +44,13 @@ spec:
               value: {{ include "meridian.namespace" . | quote }}
             - name: INDUSTRY_CONFIG_PATH
               value: "/etc/meridian/industry-config/config.json"
-            # URLs for services that support fault injection
-            - name: CITIZEN_SERVICE_URL
-              value: "http://citizen-service:8081"
+            # Failure orchestrator: fault-agent targets (enabled services only) and
+            # the capability matrix. The per-service *_URL vars below are fallbacks
+            # and serve the non-fault routes (fleet, traffic, command center).
+            - name: FAULT_TARGETS
+              value: {{ include "meridian.faultTargets" . | quote }}
+            - name: FAULT_CAPABILITIES_PATH
+              value: "/etc/meridian/fault-capabilities/fault-capabilities.json"
             - name: AI_SERVICE_URL
               value: "http://ai-service:8085"
             - name: ANALYTICS_SERVICE_URL
@@ -73,6 +84,9 @@ spec:
         - name: industry-config
           configMap:
             name: industry-config
+        - name: fault-capabilities
+          configMap:
+            name: fault-capabilities
 ---
 # ServiceAccount with permissions to patch ConfigMaps and Deployments
 # (needed for fault injection that modifies runtime config)

@@ -15,14 +15,20 @@ import java.util.concurrent.ThreadLocalRandom;
  * transition fires next. Deliberately the whole condition vocabulary the Tier-2
  * engine supports — no scripting, no arbitrary branching. Transitions are
  * evaluated in declared order for the record's current `from` state; the first
- * one whose `when` condition passes wins (a direct data-driven mirror of every
+ * one whose condition passes wins (a direct data-driven mirror of every
  * hand-written scheduler's `switch (state) { case ... }` this replaces).
+ *
+ * <p>A transition declaring {@code exception: <name>} is a business exception: it is
+ * only eligible while {@link BusinessExceptionRegistry} selects this flow instance for
+ * that exception (any {@code when} on it must ALSO pass). Otherwise it is skipped
+ * outright -- never treated as unconditional -- so with no failure active every flow
+ * falls through to its success sibling.
  */
 @Component
 @RequiredArgsConstructor
 public class TransitionEvaluator {
 
-    private final FaultGateRegistry faultGateRegistry;
+    private final BusinessExceptionRegistry exceptionRegistry;
     private final EntityRecordRepository repository;
 
     /** Scheduler-driven advancement only -- a userTriggerable transition is reachable
@@ -34,29 +40,34 @@ public class TransitionEvaluator {
         for (EntityDefinition.TransitionDef t : def.getTransitions()) {
             if (t.isUserTriggerable()) continue;
             if (!Objects.equals(t.getFrom(), record.getState())) continue;
-            if (conditionMatches(t.getWhen(), record)) {
-                return t;
-            }
+            if (matches(t, record)) return t;
         }
         return null;
     }
 
     /** POST .../actions/{action}-driven advancement. Matches by declared order same as
      * the scheduler path -- this matters when one action name has multiple branches (e.g.
-     * "checkout" gated by a faultGate payment-decline check first, falling through to an
-     * unconditional success second): the first transition whose `when` condition currently
-     * passes wins, so a probability/faultGate roll only ever happens once per call, not
-     * repeatedly like the scheduler's due-entity sweep. */
+     * "checkout" with a payment-declined exception first, falling through to an
+     * unconditional success second): the first transition whose condition currently
+     * passes wins. */
     public EntityDefinition.TransitionDef findMatchingUserAction(EntityRecord record, EntityDefinition def, String action) {
         for (EntityDefinition.TransitionDef t : def.getTransitions()) {
             if (!t.isUserTriggerable()) continue;
             if (!Objects.equals(t.getFrom(), record.getState())) continue;
             if (!(Objects.equals(action, t.getTo()) || Objects.equals(action, t.getLabel()))) continue;
-            if (conditionMatches(t.getWhen(), record)) {
-                return t;
-            }
+            if (matches(t, record)) return t;
         }
         return null;
+    }
+
+    private boolean matches(EntityDefinition.TransitionDef t, EntityRecord record) {
+        String exception = t.getException();
+        if (exception != null && !exception.isBlank()) {
+            // Exception transitions are opt-in only: never eligible unless selected.
+            return exceptionRegistry.shouldTake(exception, record.getId())
+                    && conditionMatches(t.getWhen(), record);
+        }
+        return conditionMatches(t.getWhen(), record);
     }
 
     private boolean conditionMatches(Map<String, Object> when, EntityRecord record) {
@@ -72,12 +83,6 @@ public class TransitionEvaluator {
                 return !Objects.equals(stringify(actual), stringify(when.get("notEquals")));
             }
             return false;
-        }
-        if (when.containsKey("faultGate")) {
-            String gateName = String.valueOf(when.get("faultGate"));
-            double configuredDefaultRate = numberOf(when.get("probability"), 0.0);
-            FaultGateRegistry.FaultGateState state = faultGateRegistry.get(gateName, configuredDefaultRate);
-            return state.enabled() && rollProbability(state.rate());
         }
         if (when.containsKey("probability")) {
             return rollProbability(when.get("probability"));

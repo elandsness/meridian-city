@@ -142,6 +142,33 @@ industry:
       - "flight_arrival"
       - "passenger_request"
 
+  # Failure catalog: the industry-neutral defaults come from helm/values.yaml;
+  # this adds the airport's own story and drops the city-only composite.
+  failures:
+    catalog:
+      payment-processor-degradation: null
+      baggage-system-outage:
+        name: "Baggage System Outage"
+        description: "The baggage-handling database starts failing, then bags start going missing in the passenger journey."
+        category: database
+        params:
+          - { name: rate, label: "Lost bags", type: number, min: 5, max: 100, step: 5, default: 20, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: ops-entity-service, rate: 0.5, match: { entity_type: luggage } }
+          - at: 90
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [bag-lost] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: ops-entity-service
+            title: "Baggage handling DB schema migration v4.2"
+            properties: { "dt.event.deployment.version": "4.2.0", "dt.event.deployment.name": "baggage-schema" }
   entities:
     # Helm deep-merges `industry.entities` across -f files with the chart's own
     # values.yaml (the chart's default is the CITY industry, not an empty base) --
@@ -225,6 +252,7 @@ industry:
         sorted: { label: "Sorted", tone: "blue", glyph: "📦" }
         transferred: { label: "Transferred to Plane", tone: "amber", glyph: "✈️" }
         claimed: { label: "Claimed", tone: "green", terminal: true, isKpi: true }
+        bag_lost: { label: "Bag Lost", tone: "red", terminal: true, isError: true }
       transitions:
         - from: "checked_in"
           to: "security_scan"
@@ -234,6 +262,12 @@ industry:
           to: "sorted"
           timer: { minSeconds: 60, maxSeconds: 300 }
           signal: { eventType: "luggage.sorted", correlationId: "luggage.id" }
+        # Business exception: 0% unless a failure targets it (listed before the success branch).
+        - from: "sorted"
+          to: "bag_lost"
+          exception: bag-lost
+          timer: { minSeconds: 30, maxSeconds: 120 }
+          signal: { eventType: "luggage.lost", correlationId: "luggage.id" }
         - from: "sorted"
           to: "transferred"
           timer: { minSeconds: 120, maxSeconds: 600 }
@@ -306,11 +340,18 @@ industry:
         taxiing: { label: "Taxiing", tone: "amber", glyph: "✈️" }
         takeoff: { label: "Taking Off", tone: "blue", glyph: "🛫" }
         departed: { label: "Departed", tone: "green", terminal: true, isKpi: true }
+        flight_cancelled: { label: "Flight Cancelled", tone: "red", terminal: true, isError: true }
       transitions:
         - from: "at_gate"
           to: "boarding"
           timer: { minSeconds: 30, maxSeconds: 90 }
           signal: { eventType: "flight.boarding", correlationId: "flight_departure.id" }
+        # Business exception: 0% unless a failure targets it (listed before the success branch).
+        - from: "boarding"
+          to: "flight_cancelled"
+          exception: flight-cancelled
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "flight.cancelled", correlationId: "flight_departure.id" }
         - from: "boarding"
           to: "taxiing"
           timer: { minSeconds: 60, maxSeconds: 180 }

@@ -76,16 +76,6 @@ billing:
     max-amount-cents: ${BILLING_QUARTERLY_MAX_AMOUNT_CENTS:45000}
     due-days: ${BILLING_QUARTERLY_DUE_DAYS:45}
 
-# Fault injection flags — set by demo-control-api at runtime (db-slowdown on checkout,
-# payment_fail on bill pay).
-fault:
-  db-slowdown:
-    enabled: ${FAULT_DB_SLOWDOWN_ENABLED:false}
-    delay-ms: ${FAULT_DB_SLOWDOWN_DELAY_MS:0}
-  payment-fail:
-    enabled: ${FAULT_PAYMENT_FAIL_ENABLED:false}
-    rate: ${FAULT_PAYMENT_FAIL_RATE:0.0}
-
 meridian:
   observability:
     entity-types:

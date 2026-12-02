@@ -33,6 +33,27 @@ industry:
   # ----------------------------------------------------------------------------
   # ENTITY STATE MACHINES & CORRELATION ENVELOPE
   # ----------------------------------------------------------------------------
+  # Failure catalog: the industry-neutral defaults come from helm/values.yaml;
+  # this adds the NHVR story and drops the city-only composite.
+  failures:
+    catalog:
+      payment-processor-degradation: null
+      council-portal-outage:
+        name: "Council Portal Outage"
+        description: "The council consent integration starts failing, then permit applications start being refused."
+        category: business
+        params:
+          - { name: rate, label: "Refused permits", type: number, min: 5, max: 100, step: 5, default: 25, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: http_error, target: customer-entity-service, rate: 0.5, match: { entity_type: permit }, params: { status: 503, message: "Council consent service unavailable" } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [permit-access-refused] }
   entities:
     # Clean up and completely disable City default assets to prevent data leak
     citizen: null
@@ -124,15 +145,16 @@ industry:
           signal:
             eventType: "permit.validation_completed"
             correlationId: "permit_number"
-        # Each outcome below gets its OWN faultGate name -- the engine stores one
-        # shared {enabled, rate} PER NAME, not per transition, so two transitions
-        # sharing a name silently collapse onto whichever one seeds it first.
+        # Exception outcomes (council-delay-spike, permit-access-refused) are listed
+        # before the success branches and fire only while a failure targets them
+        # (0% otherwise). Exception names are unique per industry -- a failure
+        # targets them by name.
         - from: under_review
           to: road_manager_consented
           label: "Route Consent Granted"
           userTriggerable: false
           timer: { minSeconds: 30, maxSeconds: 60 }
-          when: { faultGate: "permit-consent-granted", probability: 0.75 }  # healthy-path baseline
+          when: { probability: 0.75 }  # healthy-path baseline
           signal:
             eventType: "permit.council_consented"
             correlationId: "permit_number"
@@ -141,7 +163,7 @@ industry:
           label: "Council Request for Extension (EOT)"
           userTriggerable: false
           timer: { minSeconds: 20, maxSeconds: 40 }
-          when: { faultGate: "council-delay-spike", probability: 0.15 }  # Demo Control lever: raise to show a delay spike
+          exception: council-delay-spike
           signal:
             eventType: "permit.council_eot_requested"
             correlationId: "permit_number"
@@ -150,7 +172,7 @@ industry:
           label: "Reject (HVNL Safety Standards)"
           userTriggerable: false
           timer: { minSeconds: 20, maxSeconds: 45 }
-          when: { faultGate: "permit-access-refused", probability: 0.05 }
+          exception: permit-access-refused
           signal:
             eventType: "permit.access_refused"
             correlationId: "permit_number"
@@ -285,7 +307,7 @@ industry:
           label: "Authorize Re-entry to Highway"
           userTriggerable: false
           timer: { minSeconds: 20, maxSeconds: 40 }
-          when: { faultGate: "intercept-cleared", probability: 0.85 }  # healthy-path baseline
+          when: { probability: 0.85 }  # healthy-path baseline
           signal:
             eventType: "intercept.vehicle_cleared"
             correlationId: "permit_number"
@@ -294,7 +316,7 @@ industry:
           label: "Record Major HVNL Breach"
           userTriggerable: false
           timer: { minSeconds: 15, maxSeconds: 30 }
-          when: { faultGate: "roadside-breach-surge", probability: 0.15 }  # Demo Control lever: raise to show a breach surge
+          exception: roadside-breach-surge
           signal:
             eventType: "intercept.breach_issued"
             correlationId: "permit_number"

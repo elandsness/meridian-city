@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/meridian/iot-simulator/internal/config"
+	"github.com/meridian/iot-simulator/internal/faultagent"
 	"github.com/meridian/iot-simulator/internal/faultgate"
 	"github.com/meridian/iot-simulator/internal/pattern"
 	"github.com/meridian/iot-simulator/internal/telemetry"
@@ -31,6 +32,7 @@ type Manager struct {
 	defaultTickMs int
 
 	gates       *faultgate.Registry
+	faults      *faultagent.Agent // iot_anomaly specs pushed by demo-control-api (may be nil)
 	instruments *telemetry.Instruments
 	logs        *telemetry.LogEmitter
 
@@ -39,12 +41,13 @@ type Manager struct {
 	childrenOf map[string][]string // parentID -> []childID
 }
 
-func NewManager(cfg *config.Config, gates *faultgate.Registry, instruments *telemetry.Instruments, logs *telemetry.LogEmitter) *Manager {
+func NewManager(cfg *config.Config, gates *faultgate.Registry, faults *faultagent.Agent, instruments *telemetry.Instruments, logs *telemetry.LogEmitter) *Manager {
 	m := &Manager{
 		topTypes:      make(map[string]config.DeviceType),
 		childTypes:    make(map[string]map[string]config.ChildDeviceType),
 		defaultTickMs: cfg.EffectiveTickIntervalMs(0),
 		gates:         gates,
+		faults:        faults,
 		instruments:   instruments,
 		logs:          logs,
 		seq:           make(map[string]int),
@@ -171,6 +174,10 @@ func (m *Manager) tick(ctx context.Context, tracer trace.Tracer, d *Device) {
 
 	elapsed := time.Since(d.CreatedAt).Seconds()
 	gate, hasGate := m.gates.Get(d.Type)
+	var anomalies []faultagent.Spec
+	if m.faults != nil {
+		anomalies = m.faults.IotAnomalies(d.Type)
+	}
 
 	attrs := otelmetric.WithAttributes(
 		attribute.String("device.id", d.ID),
@@ -182,6 +189,12 @@ func (m *Manager) tick(ctx context.Context, tracer trace.Tracer, d *Device) {
 		next := pattern.Next(metricDef.Pattern, current, metricDef.Min, metricDef.Max, metricDef.PeriodSeconds, elapsed)
 		if hasGate && gate.Applies(metricDef.Name, rand.Float64()) {
 			next = gate.Apply(next)
+		}
+		// iot_anomaly faults (uniform fault agent): per device, per metric, per tick.
+		for _, a := range anomalies {
+			if faultagent.AppliesToMetric(a, metricDef.Name) {
+				next = faultagent.ApplyMagnitude(a, next)
+			}
 		}
 		d.setValue(metricDef.Name, next)
 

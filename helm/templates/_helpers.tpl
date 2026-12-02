@@ -276,3 +276,39 @@ Usage (inside a pod spec, before containers:):
       done
       echo "Kafka ready."
 {{- end }}
+
+{{/*
+Fault-agent targets for demo-control-api's failure orchestrator: JSON
+{"<service>": "http://<service>:<port>"} for every ENABLED service that embeds
+the uniform fault agent (libs/fault-agent). Workload/Service names are plain
+(namespace-isolated). Keep in sync with helm/files/fault-capabilities.json.
+*/}}
+{{- define "meridian.faultTargets" -}}
+{{- $v := .Values -}}
+{{- $targets := dict -}}
+{{- $map := list
+      (list "api-gateway" $v.apiGateway)
+      (list "identity-service" $v.identityService)
+      (list "workflow-service" $v.workflowService)
+      (list "transaction-service" $v.transactionService)
+      (list "journey-service" $v.journeyService)
+      (list "news-ticker-service" $v.newsTickerService)
+      (list "weather-service" $v.weatherService)
+      (list "customer-entity-service" $v.customerEntityService)
+      (list "ops-entity-service" $v.opsEntityService)
+      (list "routing-service" $v.routingService)
+      (list "movement-service" $v.movementService)
+      (list "analytics-service" $v.analyticsService)
+      (list "ai-service" $v.aiService)
+      (list "notification-service" $v.notificationService)
+      (list "iot-simulator" $v.iotSimulator)
+-}}
+{{- range $map -}}
+{{- $name := index . 0 -}}
+{{- $svc := index . 1 -}}
+{{- if and $svc $svc.enabled -}}
+{{- $_ := set $targets $name (printf "http://%s:%v" $name $svc.service.port) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $targets -}}
+{{- end -}}

@@ -2,7 +2,10 @@ const express = require('express')
 const { KafkaProducer } = require('./kafka-producer')
 
 const app = express()
+const { createFaultAgent } = require('./faultAgent')
 app.use(express.json())
+// Uniform fault agent (libs/fault-agent): /admin/faults + HTTP faults.
+app.use(createFaultAgent({ serviceName: 'news-ticker-service' }).express())
 
 const PORT = process.env.PORT || 8095
 const KAFKA_BOOTSTRAP_SERVERS = process.env.KAFKA_BOOTSTRAP_SERVERS || 'meridian-kafka-bootstrap:9092'

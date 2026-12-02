@@ -11,7 +11,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 from .db import get_pool, safe_fetchval
-from .fault import fault_state
+from .fault_agent import agent as fault_agent
 
 logger = logging.getLogger(__name__)
 CONFIG_PATH = os.getenv("INDUSTRY_CONFIG_PATH", "/etc/config/config.json")
@@ -36,7 +36,6 @@ def get_states_by_property(entity_type: str, property_name: str, value: Any = Tr
 
 async def compute_kpis() -> dict:
     """Return a fresh KPI snapshot dict, driven by industry configuration."""
-    await fault_state.maybe_delay()
     
     # Derive the state lists from the config
     config = load_industry_config()
@@ -51,7 +50,7 @@ async def compute_kpis() -> dict:
     incident_resolved_states = get_states_by_property(inc_type, "terminal")
     
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with fault_agent.db_acquire(pool) as conn:
         # 1. Requests Today
         requests_today = await safe_fetchval(conn, f"""
             SELECT COUNT(*) FROM entities.entity

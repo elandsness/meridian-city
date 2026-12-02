@@ -1,11 +1,12 @@
 {
   "name": "meridian-demo-control-api",
   "version": "1.0.0",
-  "description": "Demo Control API for Meridian City Platform fault injection and fleet management",
+  "description": "Demo Control API for Meridian: config-driven failure injection, fleet and traffic control",
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",
-    "dev": "node --watch src/app.js"
+    "dev": "node --watch src/app.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",

@@ -53,9 +53,12 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - name: Build ${{ matrix.service }}
+      - name: Build and test ${{ matrix.service }}
+        # `verify` (not `package -DskipTests`): unit tests must gate the image --
+        # e.g. entity-engine's TransitionEvaluatorTest guards the 0%-baseline
+        # business-exception contract that a compile-only build can't catch.
         working-directory: services/${{ matrix.service }}
-        run: mvn -B package -DskipTests
+        run: mvn -B verify
 
       - name: Log in to Docker Hub
         # Authenticated base-image pulls (eclipse-temurin, maven, node, python,
@@ -200,7 +203,15 @@ jobs:
         working-directory: services/${{ matrix.service }}
         run: |
           pip install -r requirements.txt
-          pytest --tb=short -q || true
+          # pytest isn't a runtime requirement, so install it only when the
+          # service actually has tests -- and then let real failures fail the job
+          # (the old `pytest || true` also hid "pytest: command not found").
+          if find . -path ./node_modules -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print | grep -q .; then
+            pip install pytest
+            pytest --tb=short -q
+          else
+            echo "No Python tests in ${{ matrix.service }} -- skipping pytest"
+          fi
 
       - name: Log in to Docker Hub
         # Authenticated base-image pulls (eclipse-temurin, maven, node, python,
@@ -419,6 +430,28 @@ jobs:
         working-directory: scripts
         run: |
           node validate-industry-config.mjs $(ls ../helm/values-*.yaml | grep -v synthetic-test)
+
+      - name: Validate base chart entities (business-exception rules)
+        # helm/values.yaml is the full chart values file (city defaults), not an
+        # authorable overlay, so it can't pass the overlay schema -- but its
+        # entities still ship to every install that doesn't null them out, so
+        # they must obey the exception rules (no faultGate, exception -> isError,
+        # declared before the success sibling, unique names).
+        working-directory: scripts
+        run: |
+          node validate-industry-config.mjs --entities-only ../helm/values.yaml
+
+  # -------------------------------------------------------------------------
+  # Fault agent: every service vendors a copy of libs/fault-agent (Docker
+  # contexts are per service) -- fail if any copy drifted from the source.
+  # -------------------------------------------------------------------------
+  fault-agent-sync:
+    name: Fault agent copies in sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check vendored fault-agent copies
+        run: scripts/sync-fault-agent.sh --check
 
   # -------------------------------------------------------------------------
   # Helm chart lint

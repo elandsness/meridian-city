@@ -1,6 +1,5 @@
 'use strict'
 
-const config = require('../config')
 const { JOURNEY_DEFINITIONS } = require('../journeyDefinitions')
 const { runGenericJourney } = require('../genericJourney')
 
@@ -13,10 +12,10 @@ const REGISTRY = Object.entries(JOURNEY_DEFINITIONS).map(([key, def]) => ({
 
 const _overrides = {}
 
+// Every resolved definition comes from the active industry's flow list, so it is
+// on by default; Demo Control can toggle individual journeys off/on.
 function isEnabled(entry) {
-  return entry.key in _overrides
-    ? _overrides[entry.key]
-    : Boolean(config.SCENARIOS[entry.key])
+  return entry.key in _overrides ? _overrides[entry.key] : true
 }
 
 function buildPool() {

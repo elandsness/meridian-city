@@ -20,6 +20,8 @@ from typing import Optional
 
 import asyncpg
 
+from .fault_agent import agent as fault_agent
+
 logger = logging.getLogger(__name__)
 
 _pool: Optional[asyncpg.Pool] = None
@@ -43,7 +45,7 @@ async def get_pool() -> asyncpg.Pool:
 async def init_db() -> None:
     """Create the analytics schema and tables if they don't exist."""
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with fault_agent.db_acquire(pool) as conn:
         await conn.execute("CREATE SCHEMA IF NOT EXISTS analytics")
 
         await conn.execute("""
@@ -81,7 +83,7 @@ async def save_kpi_snapshot(snapshot: dict) -> None:
     """Persist a KPI snapshot row. Non-fatal if it fails."""
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
+        async with fault_agent.db_acquire(pool) as conn:
             await conn.execute("""
                 INSERT INTO analytics.kpi_snapshots
                     (requests_today, requests_open, requests_resolved_today,
@@ -103,7 +105,7 @@ async def load_kpi_history(hours: int = 24) -> list[dict]:
     """Return recent KPI snapshots from the DB (most recent first)."""
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
+        async with fault_agent.db_acquire(pool) as conn:
             rows = await conn.fetch("""
                 SELECT snapshot_at, requests_today, requests_open, requests_resolved_today,
                        incidents_open, iot_anomalies_24h, avg_resolution_hours

@@ -3,7 +3,7 @@ package com.meridian.entityengine.service;
 import com.meridian.entityengine.config.EntityDefinition;
 import com.meridian.entityengine.domain.EntityRecord;
 import com.meridian.entityengine.repository.EntityRecordRepository;
-import com.meridian.entityengine.service.FaultGateRegistry;
+import com.meridian.entityengine.service.BusinessExceptionRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -23,12 +23,12 @@ import static org.mockito.Mockito.mock;
 class TransitionEvaluatorTest {
 
     private TransitionEvaluator evaluator;
-    private FaultGateRegistry registry;
+    private BusinessExceptionRegistry registry;
     private EntityRecordRepository repository;
 
     @BeforeEach
     void setUp() {
-        registry = mock(FaultGateRegistry.class);
+        registry = mock(BusinessExceptionRegistry.class);
         repository = mock(EntityRecordRepository.class);
         evaluator = new TransitionEvaluator(registry, repository);
     }
@@ -92,36 +92,143 @@ class TransitionEvaluatorTest {
         assertEquals("fault_detected", result.getTo());
     }
 
-    @Test
-    void faultGateZeroDefaultRate_neverMatches_soDeclaredOrderFallsThrough() {
-        // A faultGate's default rate of 0.0 seeds the named gate as disabled (matching
-        // every hand-written FaultState's own off-by-default convention) -- it must
-        // never fire until something explicitly enables it via FaultGateAdminController.
+    private static EntityDefinition.TransitionDef exception(String from, String to, String name) {
+        EntityDefinition.TransitionDef t = transition(from, to, null);
+        t.setException(name);
+        return t;
+    }
+
+    private static EntityRecord recordWithId(String id, String state) {
+        EntityRecord r = recordIn(state, Map.of());
+        r.setId(id);
+        return r;
+    }
+
+    private static EntityDefinition exceptionThenSuccess() {
         EntityDefinition def = new EntityDefinition();
         def.setTransitions(List.of(
-                transition("scanning", "fault_detected", Map.of("faultGate", "test-fault", "probability", 0.0)),
-                transition("scanning", "validating", null)
+                exception("at_carousel", "bag_lost", "lost-bag"),
+                transition("at_carousel", "bag_claimed", null)
         ));
+        return def;
+    }
 
-        EntityDefinition.TransitionDef result = evaluator.findMatchingTransition(recordIn("scanning", Map.of()), def);
-
-        assertEquals("validating", result.getTo());
+    private void useRealRegistry(BusinessExceptionRegistry real) {
+        registry = real;
+        evaluator = new TransitionEvaluator(real, repository);
     }
 
     @Test
-    void faultGatePositiveDefaultRate_isEnabledOutOfTheBox() {
-        // A positive default rate seeds the gate as enabled (e.g. a demo-authored fault
-        // meant to fire out of the box, like the synthetic probe's fault_detected branch)
-        // -- probability 1.0 always rolls true once enabled.
+    void exceptionTransition_isNeverTaken_whenNoFailureIsActive() {
+        // Regression: an exception transition has no `when`, so it must NOT be treated as
+        // unconditional -- with nothing active every flow takes the success sibling (0%).
+        useRealRegistry(new BusinessExceptionRegistry());
+        EntityDefinition def = exceptionThenSuccess();
+
+        for (int i = 0; i < 10_000; i++) {
+            EntityDefinition.TransitionDef result = evaluator.findMatchingTransition(recordWithId("LUG-" + i, "at_carousel"), def);
+            assertEquals("bag_claimed", result.getTo());
+        }
+    }
+
+    @Test
+    void exceptionTransition_selectsRoughlyRatePercentOfFlows() {
+        BusinessExceptionRegistry real = new BusinessExceptionRegistry();
+        real.replaceAll(Map.of("lost-bag", new BusinessExceptionRegistry.ExceptionState(0.3, "baggage-outage", "f1")), 60);
+        useRealRegistry(real);
+        EntityDefinition def = exceptionThenSuccess();
+
+        int lost = 0;
+        int n = 10_000;
+        for (int i = 0; i < n; i++) {
+            if ("bag_lost".equals(evaluator.findMatchingTransition(recordWithId("LUG-" + i, "at_carousel"), def).getTo())) lost++;
+        }
+        double share = (double) lost / n;
+        assertTrue(share > 0.27 && share < 0.33, "expected ~30% exceptions, got " + share);
+    }
+
+    @Test
+    void exceptionSelection_isDeterministicPerFlowInstance() {
+        BusinessExceptionRegistry real = new BusinessExceptionRegistry();
+        real.replaceAll(Map.of("lost-bag", new BusinessExceptionRegistry.ExceptionState(0.5, "salt-a", "f1")), 60);
+        useRealRegistry(real);
+        EntityDefinition def = exceptionThenSuccess();
+
+        for (int i = 0; i < 500; i++) {
+            String first = evaluator.findMatchingTransition(recordWithId("LUG-" + i, "at_carousel"), def).getTo();
+            for (int k = 0; k < 5; k++) {
+                assertEquals(first, evaluator.findMatchingTransition(recordWithId("LUG-" + i, "at_carousel"), def).getTo());
+            }
+        }
+    }
+
+    @Test
+    void wildcardException_appliesToEveryNamedException() {
+        BusinessExceptionRegistry real = new BusinessExceptionRegistry();
+        real.replaceAll(Map.of(BusinessExceptionRegistry.WILDCARD, new BusinessExceptionRegistry.ExceptionState(1.0, "s", "f1")), 60);
+        useRealRegistry(real);
+
+        assertEquals("bag_lost", evaluator.findMatchingTransition(recordWithId("LUG-1", "at_carousel"), exceptionThenSuccess()).getTo());
+    }
+
+    @Test
+    void replacingTheSet_switchesPreviousExceptionsOff() {
+        BusinessExceptionRegistry real = new BusinessExceptionRegistry();
+        real.replaceAll(Map.of("lost-bag", new BusinessExceptionRegistry.ExceptionState(1.0, "s", "f1")), 60);
+        useRealRegistry(real);
+        EntityDefinition def = exceptionThenSuccess();
+        assertEquals("bag_lost", evaluator.findMatchingTransition(recordWithId("LUG-1", "at_carousel"), def).getTo());
+
+        real.replaceAll(Map.of(), 60);
+        assertEquals("bag_claimed", evaluator.findMatchingTransition(recordWithId("LUG-1", "at_carousel"), def).getTo());
+    }
+
+    @Test
+    void expiredLease_switchesExceptionsOff() {
+        BusinessExceptionRegistry real = new BusinessExceptionRegistry();
+        real.replaceAll(Map.of("lost-bag", new BusinessExceptionRegistry.ExceptionState(1.0, "s", "f1")), 0);
+        useRealRegistry(real);
+
+        assertEquals("bag_claimed", evaluator.findMatchingTransition(recordWithId("LUG-1", "at_carousel"), exceptionThenSuccess()).getTo());
+    }
+
+    @Test
+    void exceptionWithWhenCondition_requiresBothToPass() {
+        BusinessExceptionRegistry real = new BusinessExceptionRegistry();
+        real.replaceAll(Map.of("declined", new BusinessExceptionRegistry.ExceptionState(1.0, "s", "f1")), 60);
+        useRealRegistry(real);
+        EntityDefinition.TransitionDef ex = exception("pending", "declined", "declined");
+        ex.setWhen(Map.of("field", "method", "equals", "card"));
         EntityDefinition def = new EntityDefinition();
-        def.setTransitions(List.of(
-                transition("scanning", "fault_detected", Map.of("faultGate", "always-on-fault", "probability", 1.0)),
-                transition("scanning", "validating", null)
-        ));
+        def.setTransitions(List.of(ex, transition("pending", "paid", null)));
 
-        EntityDefinition.TransitionDef result = evaluator.findMatchingTransition(recordIn("scanning", Map.of()), def);
+        EntityRecord card = recordIn("pending", Map.of("method", "card"));
+        card.setId("C-1");
+        EntityRecord cash = recordIn("pending", Map.of("method", "cash"));
+        cash.setId("C-2");
 
-        assertEquals("fault_detected", result.getTo());
+        assertEquals("declined", evaluator.findMatchingTransition(card, def).getTo());
+        assertEquals("paid", evaluator.findMatchingTransition(cash, def).getTo());
+    }
+
+    @Test
+    void userTriggerableException_followsTheSameRules() {
+        BusinessExceptionRegistry real = new BusinessExceptionRegistry();
+        useRealRegistry(real);
+        EntityDefinition.TransitionDef declined = exception("cart_open", "payment_declined", "checkout-payment-declined");
+        declined.setUserTriggerable(true);
+        declined.setLabel("checkout");
+        EntityDefinition.TransitionDef ok = transition("cart_open", "paid", null);
+        ok.setUserTriggerable(true);
+        ok.setLabel("checkout");
+        EntityDefinition def = new EntityDefinition();
+        def.setTransitions(List.of(declined, ok));
+
+        EntityRecord cart = recordWithId("CART-1", "cart_open");
+        assertEquals("paid", evaluator.findMatchingUserAction(cart, def, "checkout").getTo());
+
+        real.replaceAll(Map.of("checkout-payment-declined", new BusinessExceptionRegistry.ExceptionState(1.0, "s", "f1")), 60);
+        assertEquals("payment_declined", evaluator.findMatchingUserAction(cart, def, "checkout").getTo());
     }
 
     @Test

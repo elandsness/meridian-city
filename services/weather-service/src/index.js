@@ -2,7 +2,10 @@ const express = require('express')
 const cron = require('node-cron')
 
 const app = express()
+const { createFaultAgent } = require('./faultAgent')
 app.use(express.json())
+// Uniform fault agent (libs/fault-agent): /admin/faults + HTTP faults.
+app.use(createFaultAgent({ serviceName: 'weather-service' }).express())
 
 const PORT = process.env.PORT || 8096
 

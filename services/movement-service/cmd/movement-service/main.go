@@ -17,6 +17,7 @@ import (
 
 	"github.com/meridian/movement-service/internal/config"
 	"github.com/meridian/movement-service/internal/db"
+	"github.com/meridian/movement-service/internal/faultagent"
 	"github.com/meridian/movement-service/internal/position"
 )
 
@@ -102,7 +103,7 @@ func runTick(sqlDB *sql.DB, entities map[string]config.MovableEntity, entityType
 			if totalSeconds > 0 {
 				frac := (float64(time.Now().Sub(r.StateEnteredAt).Seconds()) / totalSeconds)
 				segIdx := int(frac * float64(len(path)-1))
-				if segIdx < len(path) - 1 {
+				if segIdx < len(path)-1 {
 					nextPt := path[segIdx+1]
 					tx, ty = nextPt.X, nextPt.Y
 				} else {
@@ -118,12 +119,15 @@ func runTick(sqlDB *sql.DB, entities map[string]config.MovableEntity, entityType
 }
 
 func startHealthServer(port string) {
-	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
+	// Uniform fault agent (libs/fault-agent): /admin/faults on the existing port.
+	agent := faultagent.New("movement-service")
 	log.Printf("[health] listening on :%s", port)
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	if err := http.ListenAndServe(":"+port, agent.Middleware(mux)); err != nil {
 		log.Printf("[health] server error: %v", err)
 	}
 }

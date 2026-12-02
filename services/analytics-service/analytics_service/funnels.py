@@ -7,6 +7,7 @@ import os
 import json
 from typing import List, Any
 from .db import get_pool, safe_fetchval
+from .fault_agent import agent as fault_agent
 
 logger = logging.getLogger(__name__)
 WINDOW_HOURS = os.getenv("FUNNEL_WINDOW_HOURS", "24")
@@ -80,7 +81,7 @@ async def get_funnel(funnel_name: str) -> List[dict]:
 
 async def _query_entity_event_funnel(pool, entity_type: str, stages: list[str]) -> list[dict]:
     result = []
-    async with pool.acquire() as conn:
+    async with fault_agent.db_acquire(pool) as conn:
         for stage in stages:
             count = await safe_fetchval(conn, 
                 "SELECT COUNT(DISTINCT entity_id) FROM entities.entity_event "

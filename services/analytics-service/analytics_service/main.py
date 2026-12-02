@@ -5,12 +5,14 @@ Startup sequence:
   1. Configure JSON-structured logging
   2. Initialise PostgreSQL connection pool
   3. Create analytics schema + tables (idempotent)
-  4. Seed fault state from env vars
-  5. Start background KPI snapshot task (every SNAPSHOT_INTERVAL_SECONDS)
+  4. Start background KPI snapshot task (every SNAPSHOT_INTERVAL_SECONDS)
 
 Shutdown:
   1. Cancel background task
   2. Close DB pool
+
+Fault injection: the uniform fault agent (fault_agent/, synced from libs/fault-agent)
+is installed on the app in api.py and driven by demo-control-api via /admin/faults.
 """
 from __future__ import annotations
 
@@ -24,7 +26,6 @@ from pythonjsonlogger import jsonlogger
 
 from .api import app, set_snapshot_cache
 from .db import close as close_db, init_db
-from .fault import fault_state
 from .kpis import compute_kpis
 from .otel import init_otel
 
@@ -104,21 +105,6 @@ async def startup() -> None:
     except Exception as exc:
         logger.warning("DB init failed (non-fatal, retrying on first request): %s", exc)
 
-    # Fault state from env
-    fault_state.db_slowdown_enabled = (
-        os.getenv("FAULT_DB_SLOWDOWN_ENABLED", "false").lower() == "true"
-    )
-    fault_state.db_slowdown_seconds = float(
-        os.getenv("FAULT_DB_SLOWDOWN_SECONDS", "0")
-    )
-    fault_state.memory_pressure_enabled = (
-        os.getenv("FAULT_MEMORY_PRESSURE_ENABLED", "false").lower() == "true"
-    )
-    # If seeded on at startup, kick off the background growth loop now (we're
-    # inside the running event loop here, so create_task is safe).
-    if fault_state.memory_pressure_enabled:
-        fault_state.start_memory_leak()
-
     # Initial snapshot (synchronous, so /kpis is ready immediately)
     try:
         snapshot = await compute_kpis()
@@ -135,8 +121,7 @@ async def startup() -> None:
 @app.on_event("shutdown")
 async def shutdown() -> None:
     logger.info("analytics-service shutting down")
-    # Stop the memory-leak loop so it doesn't outlive the app / log a pending-task warning.
-    fault_state.stop_memory_leak()
+    # FaultAgent is lease-based and clears automatically
     if _snapshot_task is not None:
         _snapshot_task.cancel()
         try:
