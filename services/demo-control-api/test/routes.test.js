@@ -76,6 +76,7 @@ test('legacy /api/v1/scenarios shim drives the same orchestrator', { skip }, asy
   const { server, client } = await app()
   const list = await server.inject({ method: 'GET', url: '/api/v1/scenarios' })
   assert.deepEqual(list.json().scenarios.map((s) => s.id), ['business-exceptions', 'llm-latency'], 'unavailable ones hidden')
+  assert.deepEqual(list.json().scenarios.find((s) => s.id === 'llm-latency').fixed_targets, ['ai-service'])
 
   const start = await server.inject({ method: 'POST', url: '/api/v1/scenarios/business-exceptions/start', payload: { rate: 20, clear_mode: 'auto', clear_minutes: 5 } })
   assert.equal(start.statusCode, 200)

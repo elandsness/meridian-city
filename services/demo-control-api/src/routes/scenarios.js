@@ -8,7 +8,7 @@
  * Remove once the ops-dashboard moves to /api/v1/failures/* (plan phase G5).
  *
  * Legacy shape differences handled here:
- *   - list:  { scenarios: [{ id, name, description, params (number sliders only), clear }] }
+ *   - list:  { scenarios: [{ id, name, description, params (number + select), fixed_targets, clear }] }
  *   - start: flat body { ...params, clear_mode, clear_minutes }
  *   - "the active scenario" = the most recently started failure (the old UI
  *     showed one at a time); DELETE /active stops ALL active failures.
@@ -42,7 +42,8 @@ async function scenarioRoutes (fastify) {
         id: f.id,
         name: f.name,
         description: f.description,
-        params: f.params.filter((p) => p.type !== 'select'),
+        params: f.params,
+        fixed_targets: f.fixed_targets,
         clear: f.clear,
       })),
   }))

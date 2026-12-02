@@ -170,6 +170,7 @@ function filterParams(params, active) {
 
 function ScenarioRow({ sc, isActive, blocked, loading, result, activeParams, onStart, onStop }) {
   const params = Array.isArray(sc.params) ? sc.params : [];
+  const fixedTargets = Array.isArray(sc.fixed_targets) ? sc.fixed_targets : [];
   const clearCfg = sc.clear || { mode: 'manual', minutes: 5, min: 1, max: 30 };
 
   // Local control values; seeded from the active run's applied values (when this
@@ -244,24 +245,52 @@ function ScenarioRow({ sc, isActive, blocked, loading, result, activeParams, onS
       </div>
 
       <div className="mt-3 pt-3 border-t border-gray-800 space-y-2.5">
-        {params.map((p) => (
-          <div key={p.name} className="flex items-center gap-2">
-            <label className="text-xs text-gray-500 w-20">{p.label}</label>
-            <input
-              type="range"
-              min={p.min}
-              max={p.max}
-              step={p.step ?? 1}
-              value={values[p.name] ?? p.default}
-              disabled={disabled}
-              onChange={(e) => setValues((v) => ({ ...v, [p.name]: Number(e.target.value) }))}
-              className="w-36 accent-cyan-400 disabled:opacity-50"
-            />
-            <span className="text-xs text-gray-400 tabular-nums">
-              {values[p.name] ?? p.default}{p.unit}
-            </span>
+        {/* Services this failure always hits (hard-wired in config or auto-routed,
+            e.g. business exceptions -> the entity service that owns them). */}
+        {fixedTargets.length > 0 && (
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-gray-500 w-20">Targets</label>
+            <span className="text-xs font-mono text-gray-300">{fixedTargets.join(', ')}</span>
           </div>
-        ))}
+        )}
+        {params.map((p) =>
+          p.type === 'select' ? (
+            <div key={p.name} className="flex items-center gap-2">
+              <label className="text-xs text-gray-500 w-20">{p.label}</label>
+              {(p.options ?? []).length > 1 ? (
+                <select
+                  value={values[p.name] ?? p.default ?? ''}
+                  disabled={disabled}
+                  onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))}
+                  className="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs font-mono text-gray-200 disabled:opacity-50"
+                >
+                  {p.options.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-mono text-gray-300">{values[p.name] ?? p.default ?? '—'}</span>
+              )}
+            </div>
+          ) : (
+            <div key={p.name} className="flex items-center gap-2">
+              <label className="text-xs text-gray-500 w-20">{p.label}</label>
+              <input
+                type="range"
+                min={p.min}
+                max={p.max}
+                step={p.step ?? 1}
+                value={values[p.name] ?? p.default}
+                disabled={disabled}
+                onChange={(e) => setValues((v) => ({ ...v, [p.name]: Number(e.target.value) }))}
+                className="w-36 accent-cyan-400 disabled:opacity-50"
+              />
+              <span className="text-xs text-gray-400 tabular-nums">
+                {values[p.name] ?? p.default}{p.unit ? ` ${p.unit}`.replace(' %', '%') : ''}
+              </span>
+            </div>
+          )
+        )}
 
         <div className="flex items-center gap-2 flex-wrap">
           <label className="text-xs text-gray-500 w-20">Clear</label>

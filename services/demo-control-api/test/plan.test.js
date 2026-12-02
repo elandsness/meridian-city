@@ -144,3 +144,27 @@ test('conflict keys: business "*" conflicts with any named exception on the same
   assert.equal(clash('all', 'bag'), true)
   assert.equal(clash('bag', 'pax'), false)
 })
+
+test('catalog: fixed_targets lists hard-wired and auto-routed services, not operator-chosen ones', () => {
+  const c = catalog({
+    pick: {
+      params: [{ name: 'target', type: 'select', optionsFrom: 'services', default: 'ai-service' }],
+      steps: [{ actions: [{ type: 'latency', target: '$target' }] }],
+    },
+    fixed: { steps: [{ actions: [{ type: 'llm_latency', target: 'ai-service' }] }] },
+    staged: {
+      steps: [
+        { actions: [{ type: 'db_error', target: 'ops-entity-service' }] },
+        { at: 60, actions: [{ type: 'business_exception', params: { exceptions: '*' } }] },
+      ],
+    },
+    broken: { steps: [{ actions: [{ type: 'latency', target: 'weather-service' }] }] },
+  })
+  assert.deepEqual(c.describe('pick').fixed_targets, [])
+  assert.deepEqual(c.describe('fixed').fixed_targets, ['ai-service'])
+  assert.deepEqual(c.describe('staged').fixed_targets.sort(), ['customer-entity-service', 'ops-entity-service'])
+  assert.deepEqual(c.describe('broken').fixed_targets, [])
+  const pick = c.describe('pick').params[0]
+  assert.equal(pick.type, 'select')
+  assert.ok(pick.options.length > 1 && pick.options.includes('ai-service'))
+})

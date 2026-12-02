@@ -118,6 +118,30 @@ class Catalog {
     return { mode: c.mode === 'auto' ? 'auto' : 'manual', minutes, min, max }
   }
 
+  /**
+   * Services a failure always hits regardless of operator input: literal targets in
+   * config plus auto-routed ones (business_exception -> the entity service owning the
+   * exception, iot_anomaly -> iot-simulator). Param-driven targets ("$target") are
+   * excluded -- the operator picks those. Empty when the failure is unavailable.
+   */
+  fixedTargets (id) {
+    let plan
+    try {
+      plan = this.plan(id, {}).plan
+    } catch {
+      return []
+    }
+    const raw = normalizeSteps(this.get(id))
+    const out = new Set()
+    plan.steps.forEach((step, si) => {
+      for (const a of step.actions) {
+        const ai = Number(a.id.split(':')[2])
+        if (!paramRef(raw[si]?.actions?.[ai]?.target)) out.add(a.target)
+      }
+    })
+    return [...out]
+  }
+
   /** Catalog entry as returned by GET /api/v1/failures. */
   describe (id) {
     const def = this.get(id)
@@ -130,6 +154,7 @@ class Catalog {
       params: this.resolveDecls(id),
       clear: this.clearConfig(id),
       ...this.availability(id),
+      fixed_targets: this.fixedTargets(id),
       steps_summary: steps.map((s) => ({ at: s.at, actions: s.actions.map((a) => ({ type: a?.type, target: a?.target ?? null })) })),
     }
   }
