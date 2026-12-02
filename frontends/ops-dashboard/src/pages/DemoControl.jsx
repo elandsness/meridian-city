@@ -789,7 +789,10 @@ function LiveCounters() {
   // aggregator already computes per entity/journey flow, rather than hardcoding
   // a specific "incident" entity type that only city/airport-style industries have.
   const flows = Array.isArray(commandCenter?.flows) ? commandCenter.flows : [];
+  // errorCount is flows that ENDED in an error within the aggregator's recent
+  // window (windowMinutes), so it decays back to 0 after a failure stops.
   const errorCount = flows.reduce((sum, f) => sum + (f.errorCount ?? 0), 0);
+  const errorWindow = flows.find((f) => f.windowMinutes)?.windowMinutes;
   const running = traffic?.running ?? traffic?.status === 'running';
   const rpm = traffic?.rpm_current ?? traffic?.rate_rpm ?? traffic?.rpm ?? 0;
   const completed = traffic?.journeys_completed ?? null;
@@ -800,7 +803,7 @@ function LiveCounters() {
     { label: 'Traffic', value: running ? 'Running' : 'Stopped', cls: running ? 'text-green-400' : 'text-gray-400' },
     { label: 'Requests / min', value: Math.round(rpm), cls: 'text-cyan-400' },
     { label: 'Journeys run', value: completed != null ? Number(completed).toLocaleString() : '—', cls: 'text-cyan-400' },
-    { label: 'Flow errors', value: errorCount, cls: errorCount > 0 ? 'text-rose-400' : 'text-gray-300' },
+    { label: errorWindow ? `Flow errors (last ${errorWindow}m)` : 'Flow errors', value: errorCount, cls: errorCount > 0 ? 'text-rose-400' : 'text-gray-300' },
   ];
 
   return (

@@ -26,11 +26,18 @@ function FlowCard({ flow }) {
         {hasErrors && (
           <span className="text-xs px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30 flex-shrink-0">
             {flow.errorCount} error{flow.errorCount === 1 ? '' : 's'}
+            {flow.windowMinutes ? ` (${flow.windowMinutes}m)` : ''}
           </span>
         )}
       </div>
       <p className="text-3xl font-bold text-cyan-400 mt-2">{flow.total}</p>
       <p className="text-xs text-gray-500">in flight</p>
+      {typeof flow.completedCount === 'number' && (
+        <p className="text-xs text-gray-500 mt-1">
+          <span className="text-gray-300 tabular-nums">{flow.completedCount}</span> completed
+          {flow.windowMinutes ? ` · last ${flow.windowMinutes}m` : ''}
+        </p>
+      )}
       {states.length > 0 && (
         <div className="mt-3 pt-3 border-t border-gray-700 flex flex-wrap gap-x-3 gap-y-1">
           {states.map(([state, count]) => (
