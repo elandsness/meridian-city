@@ -1,5 +1,6 @@
 package com.meridian.entityengine.web;
 
+import com.meridian.entityengine.service.LinkTargetUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -20,6 +21,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NoSuchElementException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(NoSuchElementException ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(404, ex.getMessage()));
+    }
+
+    // Registered before the IllegalStateException handler it subclasses: a required link
+    // with nothing to link to yet is transient, not the caller's fault -- retry later.
+    @ExceptionHandler(LinkTargetUnavailableException.class)
+    public ResponseEntity<Map<String, Object>> handleLinkTargetUnavailable(LinkTargetUnavailableException ex) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header("Retry-After", "5")
+                .body(errorBody(503, ex.getMessage()));
     }
 
     @ExceptionHandler({ IllegalArgumentException.class, IllegalStateException.class })

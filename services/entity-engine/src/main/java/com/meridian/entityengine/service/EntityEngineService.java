@@ -197,7 +197,7 @@ public class EntityEngineService {
                     : repository.findRandomByEntityTypeAndStateNotIn(targetEntityType, excludeStates);
             if (pickedOpt.isEmpty()) {
                 if (linkDef.isRequired()) {
-                    throw new IllegalStateException("linkOnCreate for " + refField + " found no candidate " + targetEntityType + " and is required");
+                    throw new LinkTargetUnavailableException(record.getEntityType(), refField, targetEntityType);
                 }
                 return;
             }

@@ -51,6 +51,29 @@ function checkEntities(entities) {
     for (const [fieldId, field] of Object.entries(def.fields || {})) {
       if (field.type === 'ref' && field.entity && !entityIds.has(field.entity)) errors.push(`entities.${entityId}.fields.${fieldId}.entity "${field.entity}" is not a key in entities`)
     }
+    errors.push(...checkLinkOnCreate(entityId, def, entities, entityIds))
+  }
+  return errors
+}
+
+// linkOnCreate: a link that can never resolve makes every create of that type
+// fail at runtime (an empty flow, no hint why), so catch it here. Omitting
+// filter.stateNotIn is fine -- the engine then excludes the target's terminal
+// states (link only to something still in flight).
+function checkLinkOnCreate(entityId, def, entities, entityIds) {
+  const errors = []
+  for (const [refField, link] of Object.entries(def.linkOnCreate || {})) {
+    const where = `entities.${entityId}.linkOnCreate.${refField}`
+    const target = link?.query?.entity
+    if (!target) { errors.push(`${where} needs query.entity (the entity type to link to)`); continue }
+    if (!entityIds.has(target)) { errors.push(`${where}.query.entity "${target}" is not a key in entities (nulled out or never defined?)`); continue }
+    const stateNotIn = link.query.filter?.stateNotIn
+    if (stateNotIn === undefined) continue
+    if (!Array.isArray(stateNotIn)) { errors.push(`${where}.query.filter.stateNotIn must be a list of state names`); continue }
+    const targetStates = new Set(Object.keys(entities[target]?.states || {}))
+    for (const s of stateNotIn) {
+      if (!targetStates.has(s)) errors.push(`${where}.query.filter.stateNotIn "${s}" is not a state of "${target}"`)
+    }
   }
   return errors
 }
