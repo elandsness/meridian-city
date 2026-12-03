@@ -135,6 +135,9 @@ entities:
         unique: true               # OPTIONAL: no two active instances share a value
                                    # (only with the list hint form, see below)
     initial: <state_key>           # must be a key in states
+    sequence: [<state_key>, ...]   # OPTIONAL: the Business Analytics funnel stages. Omit it and
+                                   # analytics-service walks transitions breadth-first from
+                                   # `initial`, skipping isError and terminal non-isKpi states
     states:
       <state_key>:                 # snake_case
         label: "<Human-readable label>"
@@ -156,9 +159,11 @@ entities:
         userTriggerable: true|false
         timer: { minSeconds: 30, maxSeconds: 120 } # MUST be present for auto-advance
         when: { probability: 0.15 }      # OPTIONAL realistic branching (e.g. drop-offs) -- a filter, not a trigger
-                                         # or { field: <f>, equals|notEquals: <v> } on this entity.
-                                         # One condition per `when`. ({link, field, equals} is
-                                         # broken: it reads THIS entity's field -- don't use it.)
+                                         # or { field: <f>, equals|notEquals: <v> } on this entity,
+                                         # or { link: <ref_field>, field: <f>, equals|notEquals: <v> }
+                                         # on the LINKED entity, e.g. a payment waits on its alert:
+                                         # { link: fraud_alert_id, field: verdict, equals: cleared }.
+                                         # One condition per `when`.
         exception: "<kebab-name>"        # OPTIONAL: a business exception -- fires ONLY while a failure
                                          # targets it (0% otherwise). `to` must be isError: true, the
                                          # name unique across the industry, and the transition listed
@@ -174,9 +179,9 @@ entities:
           - { action: "transition", target: "link.<ref_field>", to: "<state>" }  # force a linked entity's state
           - { action: "callService", url: "...", method: POST, body: { ... } }   # best-effort HTTP
     computed:
-      position: { type: point2d, waypoints: { <state>: [{x: 1, "y": 2}] } }
-      # movement-service always eases in/out along a state's path over that state's
-      # timer (an `interpolation` key is ignored).
+      position: { type: point2d, interpolation: easeInOut, waypoints: { <state>: [{x: 1, "y": 2}] } }
+      # movement-service moves each instance along its state's path over that state's
+      # timer: `interpolation: linear` at constant speed, or `easeInOut` (the default).
       # Each state's value is a LIST of points, even for a single-point state --
       # the backend deserializes this as a List, and a bare {x, "y"} object
       # (no enclosing []) fails to parse and crashes the service on startup.
@@ -207,9 +212,9 @@ Hint rules the engine actually applies (`EntityFactory`):
 - There is no `date` hint. A `date` field gets a value only from `default:`, a fixed
   list, or a `set` effect with `value: "${now}"`.
 
-**`generator.ownerField`** names the field on this entity (must be one of the
-keys under `fields:` above) that holds whoever "owns" each instance — e.g.
-`citizen_id`, `passenger_id`, `operator_id`. Set it whenever either is true:
+**`generator.ownerField`** names the field on this entity (one of the keys under
+`fields:` above, or the built-in `owner_id`) that holds whoever "owns" each instance —
+e.g. `citizen_id`, `passenger_id`, `operator_id`. Set it whenever either is true:
 - any state above sets `notify: true` (without it, those notifications
   publish with a null owner and are silently dropped), or
 - you want a personalized "my `<entity>`" portal screen for this entity type
@@ -222,9 +227,9 @@ and its Start button creates one with `{ <ownerField>: <user id>, name: <user na
 So declare a `name` field, and give the entity no other `required: true` field (a client
 create missing one is rejected), or set the screen's `startPath` so Start opens a
 route instead of creating the entity. `ownerField: "owner_id"` is a built-in owner column that
-needs no field (`values-airport.yaml` uses it), but notifications can't read it. If any
-state sets `notify: true`, declare a real field instead and use it in both places.
-Generated instances have no owner, so they never show on this screen.
+needs no field (`values-airport.yaml` uses it), and notifications fall back to it when
+`generator.ownerField`'s field is empty. Generated instances have no owner, so they never
+show on this screen.
 
 If an entity genuinely has no per-user owner (e.g. a vehicle, a shipment with
 no individual account behind it), omit `ownerField` and don't set

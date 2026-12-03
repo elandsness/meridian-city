@@ -275,8 +275,8 @@ interpolates position. Until that is rebuilt, **don't use `entityType: journey` 
 `journeyService` block for a fleet.**
 
 What works: an ordinary entity-engine entity (with a `domain`, Rule P1) whose states are
-legs/stops, plus `computed.position` waypoints. movement-service eases each instance
-along the state's waypoint *path* over that state's duration, so a multi-point list per
+legs/stops, plus `computed.position` waypoints. movement-service moves each instance
+along the state's waypoint *path* (`linear` or the default `easeInOut`) over that state's duration, so a multi-point list per
 state is a moving route, not a fixed spot:
 
 ```yaml
@@ -290,7 +290,7 @@ state is a moving route, not a fixed spot:
       computed:
         position:
           type: point2d
-          interpolation: linear
+          interpolation: linear        # constant speed; omit for easeInOut (the default)
           waypoints:
             at_rotterdam:  [{ "x": 412, "y": 118 }]
             north_sea_leg: [{ "x": 412, "y": 118 }, { "x": 398, "y": 160 }, { "x": 430, "y": 230 }]
@@ -512,7 +512,7 @@ and Claude itself when generating industry configs. Read this list before writin
 | Fabricated image URLs | Unsplash URLs or omit — never invent GitHub raw paths |
 | Mirroring `dynatrace.flows` into `analytics.flows`/`flowLabels` | Not needed — `analytics` is legacy, read only by traffic-bot as a fallback when `dynatrace.flows` is empty |
 | Setting only `brand`/`accent`, or omitting `company.assistant` / some `terminology` nouns | Those maps deep-merge too: the city's other shades, "Meri", and city nouns show through. Set them all (authoring prompt, "THE BASE CONFIG") |
-| `when: { link: ..., field: ..., equals: ... }` | Broken — it reads the field on *this* entity, not the linked one. Use `field`/`probability` on this entity |
+| `when: { field: ..., equals: ... }` meant to test a *linked* entity | Add `link: <ref_field>` — `{ link, field, equals\|notEquals }` reads `field` on the linked entity; without `link` it reads this one |
 | `generator.fields.<f>: { values: [...] }` on an `enum`/`number` field, or expecting `unique` from it | Map `values` work only on `string` fields, without `unique`. Use `[{ values: [...] }]` for `unique`, `{}` for an enum's own `values:`, `{ min, max }` for numbers |
 | Claiming validator passes without running it | Always run and show the output |
 | `computed.position.waypoints.<state>` as a bare `{x, "y"}` object | Must be a list, even for one point: `[{x, "y"}]` — a bare object crashes the backend on startup |
