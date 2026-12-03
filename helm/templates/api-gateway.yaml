@@ -15,6 +15,7 @@ spec:
   template:
     metadata:
       annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
         # Semantic routing reads industry-config once at startup -- roll on change.
         checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}
       labels:

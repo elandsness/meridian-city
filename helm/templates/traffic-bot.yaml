@@ -14,6 +14,8 @@ spec:
       app: traffic-bot
   template:
     metadata:
+      annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
       labels:
         app: traffic-bot
         {{- include "meridian.labels" . | nindent 8 }}

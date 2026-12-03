@@ -15,6 +15,7 @@ spec:
   template:
     metadata:
       annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
         checksum/config: {{ include (print $.Template.BasePath "/frontend-nginx-configmap.yaml") . | sha256sum }}
         checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}
         # Forces a pod restart whenever the generated logo's inputs change --

@@ -15,6 +15,7 @@ spec:
   template:
     metadata:
       annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
         # KPIs/funnels are derived from the industry config -- roll on change.
         checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}
       labels:

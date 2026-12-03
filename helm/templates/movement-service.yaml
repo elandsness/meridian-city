@@ -20,6 +20,7 @@ spec:
   template:
     metadata:
       annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
         checksum/entity-config: {{ include (print $.Template.BasePath "/entity-config-configmap.yaml") . | sha256sum }}
       labels:
         app: movement-service
