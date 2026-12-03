@@ -74,19 +74,9 @@ public class TransitionEvaluator {
         if (when == null || when.isEmpty()) {
             return true; // unconditional transition
         }
-        if (when.containsKey("field")) {
-            Object actual = record.getField(String.valueOf(when.get("field")));
-            if (when.containsKey("equals")) {
-                return Objects.equals(stringify(actual), stringify(when.get("equals")));
-            }
-            if (when.containsKey("notEquals")) {
-                return !Objects.equals(stringify(actual), stringify(when.get("notEquals")));
-            }
-            return false;
-        }
-        if (when.containsKey("probability")) {
-            return rollProbability(when.get("probability"));
-        }
+        // `link` must be checked before `field`: a link condition also carries `field`
+        // (the field to read on the LINKED entity), so checking `field` first would
+        // silently evaluate it against this entity instead.
         if (when.containsKey("link")) {
             // {link: "<refField>", field: "<fieldOnLinkedEntity>", equals: ...}
             String refField = String.valueOf(when.get("link"));
@@ -96,18 +86,26 @@ public class TransitionEvaluator {
             EntityRecord linkedRecord = repository.findById(linkedId).orElse(null);
             if (linkedRecord == null) return false;
 
-            String linkedField = String.valueOf(when.get("field"));
-            Object actual = linkedRecord.getField(linkedField);
-
-            if (when.containsKey("equals")) {
-                return Objects.equals(stringify(actual), stringify(when.get("equals")));
-            }
-            if (when.containsKey("notEquals")) {
-                return !Objects.equals(stringify(actual), stringify(when.get("notEquals")));
-            }
-            return false;
+            return fieldMatches(when, linkedRecord);
+        }
+        if (when.containsKey("field")) {
+            return fieldMatches(when, record);
+        }
+        if (when.containsKey("probability")) {
+            return rollProbability(when.get("probability"));
         }
         return true;
+    }
+
+    private static boolean fieldMatches(Map<String, Object> when, EntityRecord target) {
+        Object actual = target.getField(String.valueOf(when.get("field")));
+        if (when.containsKey("equals")) {
+            return Objects.equals(stringify(actual), stringify(when.get("equals")));
+        }
+        if (when.containsKey("notEquals")) {
+            return !Objects.equals(stringify(actual), stringify(when.get("notEquals")));
+        }
+        return false;
     }
 
     private boolean rollProbability(Object probability) {
