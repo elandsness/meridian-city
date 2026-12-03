@@ -25,7 +25,10 @@ const _overrides = {}
 // on by default; Demo Control can toggle individual journeys off/on.
 function isEnabled(entry) {
   if (entry.key in _overrides) return _overrides[entry.key]
-  if (entry.key === 'chatbot') return process.env.SCENARIO_CHATBOT !== 'false'
+  // Chat traffic calls a real, paid LLM API: OFF unless explicitly opted in
+  // (trafficBot.config.scenarios.chatbot -> SCENARIO_CHATBOT=true) or switched on
+  // from Demo Control. Runtime toggles are in-memory, so a restart is OFF again.
+  if (entry.key === 'chatbot') return process.env.SCENARIO_CHATBOT === 'true'
   return true
 }
 
