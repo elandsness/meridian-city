@@ -31,7 +31,14 @@ type Waypoint struct {
 type position struct {
 	// Use interface{} to capture either a single Waypoint or a slice of Waypoints
 	Waypoints map[string]interface{} `json:"waypoints"`
+	// "linear" | "easeInOut" (default when absent or unrecognised).
+	Interpolation string `json:"interpolation"`
 }
+
+const (
+	InterpolationLinear    = "linear"
+	InterpolationEaseInOut = "easeInOut"
+)
 
 type computed struct {
 	Position *position `json:"position"`
@@ -45,6 +52,8 @@ type entityDefinition struct {
 type MovableEntity struct {
 	Paths     map[string][]Waypoint
 	NextState map[string]string
+	// Interpolation is computed.position.interpolation; see the Interpolation* constants.
+	Interpolation string
 }
 
 func Load(path string) (map[string]MovableEntity, error) {
@@ -105,9 +114,14 @@ func Load(path string) (map[string]MovableEntity, error) {
 				nextState[from] = to
 			}
 		}
+		interpolation := def.Computed.Position.Interpolation
+		if interpolation != InterpolationLinear {
+			interpolation = InterpolationEaseInOut
+		}
 		result[entityType] = MovableEntity{
-			Paths:     paths,
-			NextState: nextState,
+			Paths:         paths,
+			NextState:     nextState,
+			Interpolation: interpolation,
 		}
 	}
 	return result, nil

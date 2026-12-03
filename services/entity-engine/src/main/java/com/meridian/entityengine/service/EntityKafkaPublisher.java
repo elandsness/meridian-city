@@ -68,7 +68,7 @@ public class EntityKafkaPublisher {
 
         Map<String, Object> payload = new HashMap<>();
         payload.put("event_type", eventType);
-        payload.put("owner_id", record.getField(ownerField("bill")));
+        payload.put("owner_id", ownerId(record));
         payload.put("period", record.getField("period"));
         payload.put("amount_cents", record.getField("amount_cents"));
         payload.put("bill_id", record.getId());
@@ -82,7 +82,7 @@ public class EntityKafkaPublisher {
         String entityType = record.getEntityType();
         Map<String, Object> payload = new HashMap<>();
         payload.put("event_type", entityType + "." + state);
-        payload.put("owner_id", record.getField(ownerField(entityType)));
+        payload.put("owner_id", ownerId(record));
         payload.put("status", state);
         payload.put("request_id", record.getId());
         kafkaTemplate.send("requests.events", record.getId(), payload);
@@ -101,12 +101,24 @@ public class EntityKafkaPublisher {
     private String ownerField(String entityType) {
         var def = configLoader.getAllDefinitions().get(entityType);
         var gen = def != null ? def.getGenerator() : null;
-        String field = gen != null ? gen.getOwnerField() : null;
-        if (field == null) {
-            log.warn("entityType={} has no generator.ownerField configured — published events "
-                    + "for it will carry a null owner id and be dropped by notification-service",
-                    entityType);
-        }
-        return field;
+        return gen != null ? gen.getOwnerField() : null;
+    }
+
+    /**
+     * The owner id for the payload: the declared ownerField's value in `data` when
+     * present, otherwise the record's built-in `owner_id` column. That column is
+     * what portal-created entities carry (EntityFactory sets it from the
+     * `owner_id` override), and `ownerField: owner_id` names the column, not a
+     * `data` key -- reading only `data` dropped every notification for such configs.
+     */
+    private Object ownerId(EntityRecord record) {
+        String field = ownerField(record.getEntityType());
+        Object fromData = field != null ? record.getField(field) : null;
+        if (fromData != null) return fromData;
+        if (record.getOwnerId() != null) return record.getOwnerId();
+        log.warn("entityType={} id={} has no owner (generator.ownerField={}, owner_id column empty) "
+                        + "— notification-service will drop this event",
+                record.getEntityType(), record.getId(), field);
+        return null;
     }
 }
