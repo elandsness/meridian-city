@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useConfig } from '../../config/ConfigContext.jsx'
-import { getDevices } from '../../api/devices.js'
+import { getDevices, unwrapDevices, deviceId } from '../../api/devices.js'
 import { getEntities, unwrapEntities } from '../../api/entities.js'
 import EntityMap from '../entitymap/EntityMap.jsx'
 import Card from '../../ui/Card.jsx'
@@ -63,6 +63,17 @@ function scatterFull(deviceId, vbW = 1000, vbH = 580, margin = 30) {
 // from config, real-time status colors from the devices API or entity engine.
 // Works for ATM locators, seating charts, parking lots — anything where items
 // have fixed locations and only their status changes.
+//
+// Device source (default when no entityType): GET /api/v1/iot/devices on
+// iot-simulator. Each device carries `status` (ok | warning | alert, derived from
+// its readings vs the metric ranges) and, when its iot deviceType declares
+// `zones`, a `zone`.
+//   - locations: [{ id, x, y, label }]   pin specific device/entity ids
+//   - clusterBy: 'zone' (or any device field, e.g. 'type', 'parent_id') with
+//     zonePositions: { <value>: { x, y } } on the screen, falling back to
+//     terminology.iotZonePositions. Devices whose value has no position are
+//     scattered across the canvas rather than dropped.
+//   - deviceType: only show devices of this iot type.
 export default function StatusMapPage({
   viewBox,
   background,
@@ -74,6 +85,8 @@ export default function StatusMapPage({
   labelField,
   label,
   title,
+  zonePositions: zonePositionsProp,
+  deviceType,
 }) {
   const config = useConfig()
   const term = config?.terminology ?? {}
@@ -82,8 +95,8 @@ export default function StatusMapPage({
   const isDevices = source === 'devices' || (!entityType && !source)
 
   const { data: devicesData, isLoading: devicesLoading } = useQuery({
-    queryKey: ['devices'],
-    queryFn: getDevices,
+    queryKey: ['devices', deviceType ?? null],
+    queryFn: () => getDevices(deviceType),
     refetchInterval: 15_000,
     enabled: isDevices,
   })
@@ -97,18 +110,16 @@ export default function StatusMapPage({
 
   const isLoading = isDevices ? devicesLoading : entitiesLoading
 
+  const devices = isDevices ? unwrapDevices(devicesData) : []
+  const [,, vbW, vbH] = (viewBox ?? '0 0 1000 580').split(' ').map(Number)
   let sprites = []
 
   if (locations && locations.length > 0) {
     const statusById = {}
     if (isDevices) {
-      for (const d of Array.isArray(devicesData?.items) ? devicesData.items : []) {
-        statusById[d.device_id] = d.status
-      }
+      for (const d of devices) statusById[deviceId(d)] = d.status
     } else {
-      for (const e of unwrapEntities(entitiesData)) {
-        statusById[e.id] = e.state
-      }
+      for (const e of unwrapEntities(entitiesData)) statusById[e.id] = e.state
     }
     sprites = locations.map((loc) => ({
       id: loc.id,
@@ -116,36 +127,19 @@ export default function StatusMapPage({
       color: colorMap[statusById[loc.id]] ?? colorMap.slate,
       label: loc.label,
     }))
-  } else if (clusterBy === 'zone' && isDevices) {
-    const zonePositions = term.iotZonePositions ?? {}
-    const devices = Array.isArray(devicesData?.items) ? devicesData.items : []
-
-    const byZone = {}
-    for (const d of devices) {
-      const z = d.zone ?? 'unknown'
-      if (!byZone[z]) byZone[z] = []
-      byZone[z].push(d)
-    }
-
-    for (const [zone, devs] of Object.entries(byZone)) {
-      const center = zonePositions[zone]
-      if (!center) continue
-      for (const d of devs) {
-        sprites.push({
-          id: d.device_id,
-          coordinate: scatterPosition(center, d.device_id),
-          color: colorMap[d.status] ?? colorMap.slate,
-        })
-      }
-    }
   } else if (isDevices) {
-    const devices = Array.isArray(devicesData?.items) ? devicesData.items : []
-    const [,, vbW, vbH] = (viewBox ?? '0 0 1000 580').split(' ').map(Number)
+    const field = clusterBy || null
+    const centers = (field && (zonePositionsProp ?? term.iotZonePositions)) || {}
     for (const d of devices) {
+      const id = deviceId(d)
+      if (!id) continue
+      const center = field ? centers[d?.[field]] : undefined
+      const hasCenter = center && Number.isFinite(center.x) && Number.isFinite(center.y)
       sprites.push({
-        id: d.device_id,
-        coordinate: scatterFull(d.device_id, vbW, vbH),
+        id,
+        coordinate: hasCenter ? scatterPosition(center, id) : scatterFull(id, vbW || 1000, vbH || 580),
         color: colorMap[d.status] ?? colorMap.slate,
+        label: labelField ? d?.[labelField] : undefined,
       })
     }
   }
@@ -165,7 +159,7 @@ export default function StatusMapPage({
         background={background}
         sprites={sprites}
         legend={legend}
-        emptyMessage={isLoading ? 'Loading…' : 'No locations configured.'}
+        emptyMessage={isLoading ? 'Loading…' : isDevices ? 'No devices reporting.' : 'No locations configured.'}
       />
     </Card>
   )

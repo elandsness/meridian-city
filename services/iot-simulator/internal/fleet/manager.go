@@ -76,19 +76,23 @@ func (m *Manager) Initialize(ctx context.Context) {
 
 func (m *Manager) spawnTop(ctx context.Context, dt config.DeviceType) *Device {
 	d := m.newDevice(dt.Type, "", dt.Metrics, dt.Logs, dt.TickIntervalMs)
+	if len(dt.Zones) > 0 {
+		d.Zone = dt.Zones[(d.seq-1)%len(dt.Zones)]
+	}
 	m.register(d)
 	m.startTicking(ctx, d)
 
 	for _, child := range dt.Children {
 		for i := 0; i < child.CountPerParent; i++ {
-			m.spawnChild(ctx, child, d.ID)
+			m.spawnChild(ctx, child, d.ID, d.Zone)
 		}
 	}
 	return d
 }
 
-func (m *Manager) spawnChild(ctx context.Context, ct config.ChildDeviceType, parentID string) *Device {
+func (m *Manager) spawnChild(ctx context.Context, ct config.ChildDeviceType, parentID, zone string) *Device {
 	d := m.newDevice(ct.Type, parentID, ct.Metrics, ct.Logs, ct.TickIntervalMs)
+	d.Zone = zone
 	m.register(d)
 	m.startTicking(ctx, d)
 	return d
@@ -109,6 +113,7 @@ func (m *Manager) newDevice(deviceType, parentID string, metrics []config.Metric
 		ID:             fmt.Sprintf("%s-%03d", deviceType, n),
 		Type:           deviceType,
 		ParentID:       parentID,
+		seq:            n,
 		CreatedAt:      time.Now(),
 		metrics:        metrics,
 		logCfg:         logCfg,
@@ -236,7 +241,7 @@ func (m *Manager) AddDevices(ctx context.Context, deviceType string, count int, 
 
 		out := make([]Snapshot, 0, count)
 		for i := 0; i < count; i++ {
-			out = append(out, m.spawnChild(ctx, ct, parentID).Snapshot())
+			out = append(out, m.spawnChild(ctx, ct, parentID, parent.Zone).Snapshot())
 		}
 		return out, nil
 	}

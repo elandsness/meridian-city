@@ -99,7 +99,7 @@
         },
         "icon": {
           "type": "string",
-          "description": "Optional single emoji representing the industry (e.g. \"\ud83d\ude9a\" for trucking). Rendered centered in a brand-colored, accent-ringed circle by the branding-provisioner Job and used as the default logo/favicon. Omit for the generic chevron mark."
+          "description": "Optional single emoji representing the industry (e.g. \"🚚\" for trucking). Rendered centered in a brand-colored, accent-ringed circle by the branding-provisioner Job and used as the default logo/favicon. Omit for the generic chevron mark."
         }
       }
     },
@@ -113,6 +113,25 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "iotZonePositions": {
+          "type": "object",
+          "description": "Cluster centers for a `status-map` screen with `clusterBy: zone` (Rule P3): maps each zone id (the `zones` declared on an iot deviceType) to an {x, y} point in the map's viewBox. A status-map screen may instead carry its own `zonePositions` prop, which takes precedence.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            }
           }
         }
       }
@@ -414,6 +433,13 @@
           "items": {
             "$ref": "#/definitions/childDeviceType"
           }
+        },
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional zone ids assigned to instances round-robin (children inherit the parent's zone). Exposed as `zone` on GET /api/v1/iot/devices so a status-map can cluster with `clusterBy: zone`."
         }
       }
     },

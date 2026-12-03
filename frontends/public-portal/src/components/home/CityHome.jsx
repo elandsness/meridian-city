@@ -21,7 +21,8 @@ function unwrap(d, ...keys) {
 }
 
 // Meridian City home — stats tiles row + messages/join card.
-// The transit map is the separate `transit-map` home module (TransitMapCard.jsx)
+// The transit map is the separate `transit-map` home module (TransitMapCard.jsx,
+// resolved via config/componentRegistry.jsx)
 // so it can be independently positioned and reused across industries.
 export default function CityHome() {
   const { isAuthenticated, user } = useAuth()

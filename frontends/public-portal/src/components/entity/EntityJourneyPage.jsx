@@ -9,7 +9,7 @@ import Button from '../../ui/Button.jsx'
 import { getEntityDef } from './entityConfig.js'
 import EntityCard from './EntityCard.jsx'
 
-function PersonalJourney({ entityType, userId, userName, ownerField, label, stepsProp, description, cfg, def }) {
+function PersonalJourney({ entityType, userId, userName, ownerField, label, stepsProp, description, cfg, def, empty }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const queryKey = ['entity-journey-mine', entityType, userId]
@@ -26,13 +26,18 @@ function PersonalJourney({ entityType, userId, userName, ownerField, label, step
     onSuccess: () => queryClient.invalidateQueries({ queryKey }),
   })
 
+  // `startPath` (screen config) sends the user to an existing form instead of
+  // creating a bare entity in place -- e.g. NHVR permits start from the
+  // service-request form.
   const handleStart = () => {
-    if (entityType === 'permit') {
-      navigate('/service-requests/new')
+    if (empty.startPath) {
+      navigate(empty.startPath)
     } else {
       create()
     }
   }
+
+  const noun = def?.displayName ?? 'journey'
 
   const noEntity = !isLoading && !isError && entities.length === 0 && !isCreating
 
@@ -56,17 +61,17 @@ function PersonalJourney({ entityType, userId, userName, ownerField, label, step
       {noEntity && (
         <Card className="bg-slate-50/50 border-dashed border-2 border-slate-200">
           <div className="text-center py-12 space-y-4">
-            <div className="text-4xl">🚛</div>
+            {empty.icon && <div className="text-4xl">{empty.icon}</div>}
             <div className="space-y-2">
-              <h3 className="text-lg font-semibold text-slate-900">Ready to hit the road?</h3>
+              <h3 className="text-lg font-semibold text-slate-900">
+                {empty.title ?? `No ${def?.displayNamePlural?.toLowerCase() ?? `${noun.toLowerCase()}s`} yet`}
+              </h3>
               <p className="text-slate-500 max-w-sm mx-auto text-sm">
-                {entityType === 'permit' 
-                  ? 'An active Access Permit allows you to operate oversized or high-productivity vehicles on the national network. Apply now to get your journey started.'
-                  : `You don't have any active ${def?.displayName?.toLowerCase()} yet.`}
+                {empty.message ?? `You don't have any active ${def?.displayNamePlural?.toLowerCase() ?? noun.toLowerCase()} with ${cfg.company?.name ?? 'us'} yet.`}
               </p>
             </div>
             <Button variant="primary" size="md" onClick={handleStart} className="px-8">
-              {entityType === 'permit' ? 'Apply for your first permit' : `Start a ${def?.displayName ?? 'journey'}`}
+              {empty.startLabel ?? `Start a ${noun}`}
             </Button>
           </div>
         </Card>
@@ -121,7 +126,14 @@ function LiveBoard({ entityType, label, description, cfg, def, stepsProp, isAuth
   )
 }
 
-export default function EntityJourneyPage({ entityType, label, ownerField, steps: stepsProp, description }) {
+// Screen props for the personal empty state (all optional, all industry copy):
+//   emptyIcon, emptyTitle, emptyMessage, startLabel -- text/emoji shown when the
+//   user has none of this entity yet; startPath -- route to navigate to instead
+//   of creating the entity in place.
+export default function EntityJourneyPage({
+  entityType, label, ownerField, steps: stepsProp, description,
+  emptyIcon, emptyTitle, emptyMessage, startLabel, startPath,
+}) {
   const cfg = useConfig()
   const { isAuthenticated, user } = useAuth()
   const def = getEntityDef(cfg, entityType)
@@ -142,6 +154,7 @@ export default function EntityJourneyPage({ entityType, label, ownerField, steps
         description={description} 
         cfg={cfg} 
         def={def} 
+        empty={{ icon: emptyIcon, title: emptyTitle, message: emptyMessage, startLabel, startPath }}
       />
     )
   }

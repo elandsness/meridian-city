@@ -14,7 +14,10 @@ type Device struct {
 	ID        string
 	Type      string
 	ParentID  string
+	Zone      string
 	CreatedAt time.Time
+
+	seq int // 1-based instance number within its type; drives zone round-robin
 
 	metrics        []config.Metric
 	logCfg         *config.LogConfig
@@ -27,10 +30,16 @@ type Device struct {
 
 // Snapshot is the JSON-serializable view of a device returned by the admin API.
 type Snapshot struct {
-	ID       string             `json:"id"`
-	Type     string             `json:"type"`
-	ParentID string             `json:"parent_id,omitempty"`
-	Values   map[string]float64 `json:"values"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	ParentID string `json:"parent_id,omitempty"`
+	Zone     string `json:"zone,omitempty"`
+	// Status is derived from the current readings against each metric's
+	// configured normal [min,max]: "ok" when all are in range, "warning" when
+	// any is out of range, "alert" when any is out by more than a quarter of
+	// that metric's span (what fault gates / iot_anomaly faults produce).
+	Status string             `json:"status"`
+	Values map[string]float64 `json:"values"`
 }
 
 func (d *Device) Snapshot() Snapshot {
@@ -40,7 +49,49 @@ func (d *Device) Snapshot() Snapshot {
 	for k, v := range d.values {
 		values[k] = v
 	}
-	return Snapshot{ID: d.ID, Type: d.Type, ParentID: d.ParentID, Values: values}
+	return Snapshot{
+		ID:       d.ID,
+		Type:     d.Type,
+		ParentID: d.ParentID,
+		Zone:     d.Zone,
+		Status:   deriveStatus(d.metrics, values),
+		Values:   values,
+	}
+}
+
+const (
+	StatusOK      = "ok"
+	StatusWarning = "warning"
+	StatusAlert   = "alert"
+)
+
+// alertSpanFraction: how far outside [min,max], as a fraction of the span,
+// a reading must be before the device reads as "alert" rather than "warning".
+const alertSpanFraction = 0.25
+
+func deriveStatus(metrics []config.Metric, values map[string]float64) string {
+	status := StatusOK
+	for _, m := range metrics {
+		v, ok := values[m.Name]
+		if !ok {
+			continue
+		}
+		var over float64
+		switch {
+		case v > m.Max:
+			over = v - m.Max
+		case v < m.Min:
+			over = m.Min - v
+		default:
+			continue
+		}
+		span := m.Max - m.Min
+		if span <= 0 || over > span*alertSpanFraction {
+			return StatusAlert
+		}
+		status = StatusWarning
+	}
+	return status
 }
 
 func (d *Device) getValue(metric string) float64 {

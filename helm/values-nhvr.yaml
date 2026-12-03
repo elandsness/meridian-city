@@ -364,6 +364,12 @@ industry:
         entityType: "permit"
         ownerField: "operator_id"
         label: "My Active Permit Applications"
+        # Personal empty state + "start" action (EntityJourneyPage props).
+        emptyIcon: "🚛"
+        emptyTitle: "Ready to hit the road?"
+        emptyMessage: "An active Access Permit allows you to operate oversized or high-productivity vehicles on the national network. Apply now to get your journey started."
+        startLabel: "Apply for your first permit"
+        startPath: "/service-requests/new"
       - id: "permit-tracker-grid"
         template: "entity-list"
         entityType: "permit"

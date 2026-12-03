@@ -12,11 +12,14 @@ function LiveBadge() {
   )
 }
 
-export default function TransitMapCard() {
+// Home `transit-map` module without an entityType: the schematic transit
+// panel (live transit API, or the module's own `routes`). With an entityType,
+// the registry renders NetworkMapWidget instead -- see componentRegistry.jsx.
+export default function TransitMapCard({ routes, title, label }) {
   const cfg = useConfig()
   return (
-    <Card title={`${cfg.company.name} transit`} action={<LiveBadge />}>
-      <TransitPanel />
+    <Card title={title ?? label ?? `${cfg.company?.name ?? ''} transit`.trim()} action={<LiveBadge />}>
+      <TransitPanel routes={routes} />
     </Card>
   )
 }
