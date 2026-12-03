@@ -35,10 +35,10 @@ export default function EntityMap({
           <circle key={w.id} cx={w.x} cy={w.y} r={4} fill={w.color || '#94a3b8'} />
         ))}
         {sprites.map((s) => (
-          <>
+          <g key={s.id}>
             <PathTrace sprite={s} transitionMs={transitionMs} />
-            <Sprite key={s.id} sprite={s} transitionMs={transitionMs} />
-          </>
+            <Sprite sprite={s} transitionMs={transitionMs} />
+          </g>
         ))}
       </svg>
       {!hasContent && emptyMessage && (
@@ -64,17 +64,46 @@ export default function EntityMap({
   )
 }
 
-function PathTrace({ sprite, transitionMs }) {
-  const { coordinate, path } = sprite
-  if (!path || path.length < 2) return null
-  
+// The route still AHEAD of a sprite in its current state: from where it is now
+// through the remaining waypoints. `path` is the state's whole waypoint list
+// (flat [x0,y0,x1,y1,...] from movement-service), so drawing all of it ran a line
+// back to the leg's start -- every ship crossing the Pacific trailed a line back
+// to Shanghai. Points already passed are dropped, and a sprite at the end of its
+// leg (or on a single-point state) draws nothing.
+export function remainingPath(coordinate, path) {
+  if (!coordinate || !Array.isArray(path) || path.length < 4) return []
   const pts = []
-  for (let i = 0; i < path.length; i += 2) {
-    pts.push(`${path[i]} ${path[i+1]}`)
+  for (let i = 0; i + 1 < path.length; i += 2) pts.push({ x: path[i], y: path[i + 1] })
+
+  // Which segment is the sprite on? The one whose closest point is nearest it
+  // (it is interpolated along the polyline, so that's the one it sits on).
+  let best = 0
+  let bestDist = Infinity
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = distToSegment(coordinate, pts[i], pts[i + 1])
+    if (d < bestDist) { bestDist = d; best = i }
   }
-  
-  const d = `M ${coordinate.x} ${coordinate.y} L ${pts.join(' L ')}`
-  
+  const ahead = pts.slice(best + 1)
+  const end = ahead[ahead.length - 1]
+  if (!end || (ahead.length === 1 && Math.hypot(end.x - coordinate.x, end.y - coordinate.y) < 1)) return []
+  return ahead
+}
+
+function distToSegment(p, a, b) {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const len2 = dx * dx + dy * dy
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+}
+
+function PathTrace({ sprite, transitionMs }) {
+  const { coordinate } = sprite
+  const ahead = remainingPath(coordinate, sprite.path)
+  if (ahead.length === 0) return null
+
+  const d = `M ${coordinate.x} ${coordinate.y} ` + ahead.map((p) => `L ${p.x} ${p.y}`).join(' ')
+
   return (
     <path
       d={d}
