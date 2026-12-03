@@ -131,21 +131,21 @@ backward compatibility but is disabled by default (`entityEngine.enabled: false`
 - **Port**: 8083
 - **Role**: Generic workflow domain — service requests, work orders, incidents, and asset registry. Replaces what used to be split across `service-dispatch` and `city-operations`. Applies dispatch rules and priority/SLA logic; creates incidents from IoT anomalies (via Kafka), manual submission, or the semantic seeder. **Business Events source**.
 - **Instrumentation**: OneAgent (auto)
-- **Kafka**: Producer/consumer on `workflow.events`; consumer on `iot.anomalies`
+- **Kafka**: Producer on `entity.events` (lifecycle signals, no inbox copy)
 
 ### Transaction Service
 - **Language**: Java 21 / Spring Boot 3
 - **Port**: 8090
 - **Role**: Generic transaction domain — carts, orders, bills, and payments (replaces the old commerce/billing split). **Business Events source** for checkout and payment flows.
 - **Instrumentation**: OneAgent (auto)
-- **Kafka**: Producer/consumer on `transaction.events`
+- **Kafka**: Producer on `transaction.events`; consumer on `identity.events`
 
 ### Journey Service
 - **Language**: Java 21 / Spring Boot 3
 - **Port**: 8093
 - **Role**: Dedicated lifecycle engine for a continuously-moving fleet (trucks between hubs, ground vehicles, ships between ports) — the reserved `entityType: journey`. Off by default (`journeyService.enabled: false`); an industry config that needs a moving-fleet map turns it on and supplies `generator.routes`. Status progression (`initiated` → `in_progress` → `completed`) is fixed platform-wide, not configurable per industry.
 - **Instrumentation**: OneAgent (auto)
-- **Kafka**: Producer/consumer on `journey.events`
+- **Kafka**: Producer on `journey.events`
 
 ### Routing Service
 - **Language**: Java 21 / Spring Boot 3
@@ -181,7 +181,7 @@ backward compatibility but is disabled by default (`entityEngine.enabled: false`
 ### Notification Service
 - **Language**: Node.js 20 / Express
 - **Port**: 8087
-- **Role**: Kafka consumer across the event topics (see [Kafka Topics](#kafka-topics)). Stores in-app notifications in an in-memory store, served to the ops dashboard via SSE (Server-Sent Events).
+- **Role**: Consumes `entity.events` (see [Kafka Topics](#kafka-topics)). Pushes each notification to an in-memory SSE feed for the ops dashboard and, when it has an `owner_id`, to that owner's Postgres-backed inbox. Industry-agnostic: all copy comes pre-rendered from the industry config.
 - **Instrumentation**: OneAgent (auto)
 
 ### News Ticker Service
@@ -244,18 +244,26 @@ tune, independently of the free-form `industry.entities` types routed to
 
 ### Kafka Topics
 
-| Topic | Partitions | Retention | Producer → Consumer |
-|---|---|---|---|
-| `iot.telemetry.raw` | 3 | 1d | `iot-simulator` |
-| `iot.anomalies` | 1 | 1d | → `workflow-service` (incident creation) |
-| `identity.events` | 2 | 7d | `identity-service` → `notification-service` |
-| `workflow.events` | 2 | 7d | `workflow-service` → `notification-service` |
-| `transaction.events` | 2 | 7d | `transaction-service` → `notification-service` |
-| `journey.events` | 1 | 7d | `journey-service` → `notification-service` |
-| `notifications.outbound` | 1 | 1h | → `notification-service` |
-| `commerce.events` | 2 | 7d | legacy topic name, still provisioned |
-| `citizens.events` | 2 | 7d | legacy topic name, still provisioned |
-| `billing.events` | 1 | 7d | legacy topic name, still provisioned |
+Topics are platform plumbing, never industry concepts. They are declared in
+`helm/values.yaml` under `kafka.topics` (keyed), provisioned as Strimzi
+`KafkaTopic` CRs by `helm/templates/kafka-topics.yaml`, and handed to every
+service as `KAFKA_TOPIC_<KEY>` env vars (`meridian.kafkaTopicEnv`). No service
+hardcodes a topic name. A default install provisions:
+
+| Key → env var | Topic | Producer → Consumer |
+|---|---|---|
+| `entityEvents` → `KAFKA_TOPIC_ENTITY_EVENTS` | `entity.events` | `customer-/ops-entity-service` (notify states), `workflow-service` → `notification-service` |
+| `identityEvents` → `KAFKA_TOPIC_IDENTITY_EVENTS` | `identity.events` | `identity-service` → `transaction-service` |
+| `transactionEvents` (only if `transactionService.enabled`) | `transaction.events` | `transaction-service` |
+| `journeyEvents` (only if `journeyService.enabled`) | `journey.events` | `journey-service` |
+
+Plus one topic per distinct `industry.entities.<type>.triggers.kafka[].topic`,
+consumed by `ops-entity-service`'s trigger bridge (none in the shipped configs).
+
+**Notifications are config, not code.** A state with `notify: true` or a
+`notification: { title, body }` block publishes to `entity.events` when an
+entity enters (or is created in) it; the entity engine renders `title`/`body`
+from the industry config and `notification-service` stores them verbatim.
 
 ---
 

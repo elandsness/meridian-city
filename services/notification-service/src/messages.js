@@ -25,7 +25,7 @@ async function listForOwner (ownerId, { unreadOnly = false, limit = 50 } = {}) {
   const lim = Math.min(parseInt(limit, 10) || 50, 200)
   const where = unreadOnly ? 'owner_id = $1 AND read = false' : 'owner_id = $1'
   const messages = (await getPool().query(
-    `SELECT id, owner_id, type, title, body, read, created_at\n     FROM messages.messages WHERE ${where} ORDER BY created_at DESC LIMIT $2`,
+    `SELECT id, owner_id, type, title, body, read, created_at, metadata->>'tone' AS tone\n     FROM messages.messages WHERE ${where} ORDER BY created_at DESC LIMIT $2`,
     [ownerId, lim]
   )).rows
   const unread = (await getPool().query(

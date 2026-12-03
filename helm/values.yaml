@@ -496,7 +496,14 @@ industry:
         assigned_to: { type: string }
       initial: submitted
       states:
-        submitted: { label: "Submitted", tone: slate, notify: true }
+        submitted:
+          label: "Submitted"
+          tone: slate
+          # Inbox copy for the owner. {field} = an entity field; built-ins:
+          # {id} {entity_type} {state} {state_label} {display_name}.
+          notification:
+            title: "Service request received"
+            body: "We've received your request {id} and will get it assigned."
         rejected:
           label: "Rejected"
           tone: red
@@ -512,7 +519,9 @@ industry:
           tone: green
           terminal: true
           isKpi: true
-          notify: true
+          notification:
+            title: "Service request resolved"
+            body: "Your request {id} has been resolved."
         abandoned: { label: "Abandoned", tone: slate, terminal: true }
       transitions:
         # Manual advancement by ops-dashboard operators — these are user-triggerable
@@ -607,12 +616,18 @@ industry:
           label: "Outstanding"
           tone: amber
           isKpi: true
+          notification:
+            title: "{period} tax bill issued"
+            body: "A new {period} tax bill is now due. View it under Pay bills."
         paid:
           label: "Paid"
           tone: green
           terminal: true
           isKpi: true
           kpiField: amount_cents
+          notification:
+            title: "Payment received"
+            body: "Thank you, your {period} tax bill is paid."
         payment_failed:
           label: "Payment Failed"
           tone: red
@@ -678,6 +693,9 @@ industry:
           label: "Order Placed"
           tone: blue
           isKpi: true
+          notification:
+            title: "Order placed"
+            body: "Your order {id} has been placed. We'll let you know when it ships."
         packed: { label: "Packed", tone: amber }
         shipped: { label: "Shipped", tone: amber }
         delivered:
@@ -686,6 +704,9 @@ industry:
           terminal: true
           isKpi: true
           kpiField: total_cents
+          notification:
+            title: "Your package has arrived"
+            body: "Order {id} has been delivered. Enjoy!"
         delivery_failed:
           label: "Delivery Failed"
           tone: red
@@ -716,6 +737,10 @@ industry:
         - from: shipped
           to: delivered
           timer: { minSeconds: 300, maxSeconds: 7200 }
+      # No generation strategy -- carts are only ever user-created. Declares
+      # which field holds the owner's id so notify states reach their inbox.
+      generator:
+        ownerField: citizen_id
 
     # -----------------------------------------------------------------------
     # INCIDENT — operational incident lifecycle
@@ -725,8 +750,9 @@ industry:
     # the entity engine has no 'creationEffects' hook, so this one-state
     # detour is the declarative equivalent of createFromIot()'s synchronous
     # incident+workorder creation block.
-    # Kafka trigger for iot.anomalies: implemented by task #21 (kafkaTrigger
-    # engine support); config declared here for completeness.
+    # To create incidents from an external Kafka feed, declare
+    # triggers.kafka: [{ topic: <name>, fieldMapping: {...} }] -- Helm then
+    # provisions that topic and ops-entity-service consumes it.
     # -----------------------------------------------------------------------
     incident:
       displayName: "Incident"
@@ -1291,208 +1317,6 @@ weatherService:
   env: {}
 
 # ---------------------------------------------------------------------------
-# Citizen Service (Java / Spring Boot) — DEPRECATED
-# Manages citizen accounts and service request submission.
-# Replaced by identity-service (generic) + workflow-service (generic).
-# Kept for backward compatibility during transition.
-# ---------------------------------------------------------------------------
-citizenService:
-  enabled: false
-  replicaCount: 1
-  image:
-    repository: "citizen-service"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8081
-  resources:
-    requests:
-      cpu: "200m"
-      memory: "768Mi"
-      ephemeral-storage: "4Gi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-      ephemeral-storage: "4Gi"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# Commerce Service (Java / Spring Boot)
-# City store: products, cart, one-click checkout, and the simulated order
-# lifecycle (placed -> packed -> shipped -> delivered). Emits commerce.events.
-# ---------------------------------------------------------------------------
-commerceService:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "commerce-service"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8090
-  resources:
-    requests:
-      cpu: "200m"
-      # Right-sized to observed working set (~520 MiB) + headroom (was 384Mi → ~134% sat).
-      memory: "768Mi"
-      ephemeral-storage: "4Gi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-      ephemeral-storage: "4Gi"
-  # Order fulfillment delays (placed -> packed -> shipped -> delivered) default to a
-  # ~5 min – 2 hr band per transition (see fulfillment in commerce-service application.yml).
-  # Override here to tune, e.g.:
-  #   env:
-  #     FULFILLMENT_PACKED_MIN_SECONDS: "30"
-  #     FULFILLMENT_PACKED_MAX_SECONDS: "120"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# Billing Service (Java / Spring Boot)
-# Tax bills: quarterly history generated at registration (consumes citizens.events),
-# pay a bill (simulated). Emits billing.events.
-# ---------------------------------------------------------------------------
-billingService:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "billing-service"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8091
-  resources:
-    requests:
-      cpu: "200m"
-      # Right-sized to observed working set (~600 MiB) + headroom (was 384Mi → ~157% sat).
-      memory: "768Mi"
-      ephemeral-storage: "4Gi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-      ephemeral-storage: "4Gi"
-
-# ---------------------------------------------------------------------------
-# Service Dispatch (Java / Spring Boot)
-# Routes and assigns service requests; emits Business Events at each step.
-# ---------------------------------------------------------------------------
-serviceDispatch:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "service-dispatch"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8082
-  resources:
-    requests:
-      cpu: "200m"
-      # Right-sized to observed working set (~495 MiB) + headroom (was 384Mi → ~129% sat).
-      memory: "768Mi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-  # service-dispatch emits the deferred dispatched/assigned business events at the absolute
-  # targets citizen-service supplies (no delay band here). Toggle the scheduler if needed:
-  #   env:
-  #     DISPATCH_LIFECYCLE_ENABLED: "true"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# City Operations (Java / Spring Boot)
-# City asset registry, work orders, and incident management.
-# ---------------------------------------------------------------------------
-cityOperations:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "city-operations"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8083
-  resources:
-    requests:
-      cpu: "200m"
-      # Right-sized to observed working set (~575 MiB) + headroom (was 384Mi → ~150% sat).
-      memory: "768Mi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-  # Fault injection flags — set by demo-control-api at runtime
-  faultInjection:
-    dbSlowdownEnabled: false
-    dbSlowdownDelayMs: 0
-    cpuSpikeEnabled: false
-  # IoT Incident flow timing (anomaly -> incident.created -> workorder.created -> assigned
-  # -> acknowledged -> resolved) defaults to a ~5 min – 2 hr band per transition (see
-  # workorder-lifecycle in city-operations application.yml). Override here to tune, e.g.:
-  #   env:
-  #     WORKORDER_LIFECYCLE_INCIDENT_CREATED_MIN_SECONDS: "30"
-  #     WORKORDER_LIFECYCLE_INCIDENT_CREATED_MAX_SECONDS: "120"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# Flight Operations Service (Java / Spring Boot) — airport vertical
-# Flight lifecycle (turnaround + arrival) state machine + flight-board API.
-# ---------------------------------------------------------------------------
-flightOps:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "flight-ops"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8092
-  resources:
-    requests:
-      cpu: "150m"
-      memory: "512Mi"
-    limits:
-      cpu: "1000m"
-      memory: "1024Mi"
-  # Flight lifecycle timing + generator (defaults in flight-ops application.yml).
-  # Override per-instance, e.g.:
-  #   env:
-  #     FLIGHT_LIFECYCLE_MIN_SECONDS: "10"
-  #     FLIGHT_GENERATOR_MAX_ACTIVE: "24"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# Passenger Service (Java / Spring Boot) — airport vertical
-# Passenger journey (check-in → security → boarding, optional bag steps) + board API.
-# Best-effort links each journey to a departing flight from flight-ops (FLIGHT_OPS_URL).
-# ---------------------------------------------------------------------------
-passengerService:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "passenger-service"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8093
-  resources:
-    requests:
-      cpu: "150m"
-      memory: "512Mi"
-      ephemeral-storage: "4Gi"
-    limits:
-      cpu: "1000m"
-      memory: "1024Mi"
-      ephemeral-storage: "4Gi"
-  # Journey timing + generator (defaults in passenger-service application.yml).
-  # Override per-instance, e.g.:
-  #   env:
-  #     PASSENGER_JOURNEY_MIN_SECONDS: "10"
-  #     PASSENGER_GENERATOR_MAX_ACTIVE: "60"
-  #     PASSENGER_GENERATOR_BAG_PROBABILITY: "0.7"
-  env: {}
-
-# ---------------------------------------------------------------------------
 # Entity Engine (Java / Spring Boot) — generic-entity-engine initiative, Stage 2
 # Generic config-driven entity/lifecycle engine, driven entirely by
 # industry.entities (see above). One deployment for now, owning every entity
@@ -1529,7 +1353,7 @@ entityEngine:
 
 # ---------------------------------------------------------------------------
 # Customer Entity Service — entity-engine image, customer-facing entity types
-# Owns: citizen, service_request, bill, cart
+# Owns: every industry.entities type with domain: customer (serviceRole below)
 # Calls: routing-service (for department assignment), ops-entity-service
 #        (to create linked work_order on service request submission)
 # ---------------------------------------------------------------------------
@@ -1556,8 +1380,8 @@ customerEntityService:
 
 # ---------------------------------------------------------------------------
 # Ops Entity Service — entity-engine image, ops-facing entity types
-# Owns: incident, work_order
-# Listens: iot.anomalies Kafka topic (KAFKA_TRIGGERS_ENABLED=true)
+# Owns: every industry.entities type with domain: ops (serviceRole below)
+# Listens: any topic those types declare under triggers.kafka[] (KAFKA_TRIGGERS_ENABLED=true)
 # ---------------------------------------------------------------------------
 opsEntityService:
   enabled: true
@@ -2001,57 +1825,49 @@ kafka:
   #             values:
   #               - r6i.xlarge
   #               - r6i.2xlarge
+  # Topics are platform plumbing, never industry concepts. Every service reads its
+  # topic names from KAFKA_TOPIC_<KEY> env vars (KAFKA_TOPIC_ENTITY_EVENTS, ...),
+  # derived from these keys by the meridian.kafkaTopicEnv helper -- no topic name
+  # is hardcoded in service code or templates.
+  #   requires: <valuesKey>  -- provision only while .Values.<valuesKey>.enabled
+  # Topics named in the industry config (entities.<type>.triggers.kafka[].topic)
+  # are provisioned automatically with triggerTopicDefaults below.
   topics:
-    - name: iot.telemetry.raw
-      partitions: 3
-      replicationFactor: 1
-      config:
-        retention.ms: "86400000"
-    - name: iot.anomalies
-      partitions: 1
-      replicationFactor: 1
-      config:
-        retention.ms: "86400000"
-    - name: identity.events
+    # Entity lifecycle events. entity-engine publishes one per notify state
+    # (inbox copy rendered from the industry config); workflow-service publishes
+    # its lifecycle signals here too; notification-service consumes.
+    entityEvents:
+      name: entity.events
       partitions: 2
       replicationFactor: 1
       config:
         retention.ms: "604800000"
-    - name: workflow.events
+    # identity.registered etc. from identity-service.
+    identityEvents:
+      name: identity.events
       partitions: 2
       replicationFactor: 1
       config:
         retention.ms: "604800000"
-    - name: transaction.events
+    transactionEvents:
+      name: transaction.events
+      requires: transactionService
       partitions: 2
       replicationFactor: 1
       config:
         retention.ms: "604800000"
-    - name: journey.events
-      partitions: 1
-      replicationFactor: 1
-      config:
-        retention.ms: "604800000"
-    - name: notifications.outbound
-      partitions: 1
-      replicationFactor: 1
-      config:
-        retention.ms: "3600000"
-    - name: commerce.events
-      partitions: 2
-      replicationFactor: 1
-      config:
-        retention.ms: "604800000"
-    - name: citizens.events
-      partitions: 2
-      replicationFactor: 1
-      config:
-        retention.ms: "604800000"
-    - name: billing.events
+    journeyEvents:
+      name: journey.events
+      requires: journeyService
       partitions: 1
       replicationFactor: 1
       config:
         retention.ms: "604800000"
+  triggerTopicDefaults:
+    partitions: 1
+    replicationFactor: 1
+    config:
+      retention.ms: "86400000"
 
 # Strimzi operator: SHARED cluster-singleton, NOT a sub-chart of this release.
 # scripts/deploy.sh installs it once (release "strimzi" in namespace "strimzi-system")

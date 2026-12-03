@@ -10,7 +10,8 @@ import java.util.Map;
 
 /**
  * Generates an identity's bill history when they register. Consumes the
- * identity.registered event identity-service publishes to identity.events — an
+ * identity.registered event identity-service publishes to the identity-events
+ * topic (KAFKA_TOPIC_IDENTITY_EVENTS) — an
  * asynchronous seam that keeps registration latency independent of billing.
  */
 @Component
@@ -20,7 +21,7 @@ public class IdentityRegisteredConsumer {
 
     private final BillGenerationService billGenerationService;
 
-    @KafkaListener(topics = "identity.events", containerFactory = "transactionKafkaListenerContainerFactory")
+    @KafkaListener(topics = "${KAFKA_TOPIC_IDENTITY_EVENTS:identity.events}", containerFactory = "transactionKafkaListenerContainerFactory")
     public void onIdentityEvent(Map<String, Object> payload) {
         String eventType = str(payload, "eventType");
         if (!"identity.registered".equals(eventType)) {

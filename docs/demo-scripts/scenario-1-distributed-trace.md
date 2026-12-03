@@ -56,10 +56,10 @@ In Dynatrace Distributed Traces:
 Point out:
 
 - **api-gateway** → receives the HTTP request from the citizen's browser, proxies to `workflow-service`
-- **workflow-service** → validates the request, writes it to PostgreSQL (SQL query visible — point out the table name and parameters), applies dispatch/priority logic, creates the linked work order (another SQL write), then publishes to Kafka `workflow.events`
+- **workflow-service** → validates the request, writes it to PostgreSQL (SQL query visible — point out the table name and parameters), applies dispatch/priority logic, creates the linked work order (another SQL write), then publishes a lifecycle event to Kafka `entity.events`
 
-> notification-service consumes `workflow.events` asynchronously and creates the
-> in-app notification — it appears as a separate (Kafka-linked) trace, not part
+> notification-service consumes `entity.events` asynchronously; the request's
+> "received" inbox message comes from the entity engine's `notify` state — it appears as a separate (Kafka-linked) trace, not part
 > of this synchronous waterfall.
 
 > "Dynatrace captured this entire flow automatically. I didn't add a single line of monitoring code. And notice — I can see the exact SQL query, the database host, even the execution time at each step."

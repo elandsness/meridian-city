@@ -116,7 +116,7 @@
         </dependency>
 
         <!-- Spring Kafka — generic kafkaTrigger bridge for entity creation from
-             Kafka messages (e.g. iot.anomalies → incident). Conditional on
+             Kafka messages (topics declared under an entity's triggers.kafka). Conditional on
              entity-engine.kafka-triggers-enabled; only wired on ops-entity-service.
              Also used for publishing business events (EntityKafkaPublisher) on
              every entity-engine instance.

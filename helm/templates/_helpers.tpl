@@ -77,7 +77,7 @@ app.kubernetes.io/instance: {{ .context.Release.Name }}
 
 {{/*
 Construct the full image reference for a service.
-Usage: include "meridian.image" (dict "repository" .Values.citizenService.image.repository "tag" .Values.citizenService.image.tag "context" $)
+Usage: include "meridian.image" (dict "repository" .Values.identityService.image.repository "tag" .Values.identityService.image.tag "context" $)
 */}}
 {{- define "meridian.image" -}}
 {{- $registry := .context.Values.appImageRegistry -}}
@@ -109,6 +109,40 @@ global.namespace stays available as an explicit override.
 {{/* Strimzi bootstrap Service DNS name (<cluster>-kafka-bootstrap). */}}
 {{- define "meridian.kafkaBootstrap" -}}
 {{- printf "%s-kafka-bootstrap" (include "meridian.fullname" .) -}}
+{{- end }}
+
+{{/* One Strimzi KafkaTopic CR. Args: dict "topic" {name,partitions,replicationFactor,config} "context" $ */}}
+{{- define "meridian.kafkaTopicCR" -}}
+{{- $t := .topic -}}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: {{ $t.name | replace "." "-" | replace "_" "-" | lower }}
+  namespace: {{ include "meridian.namespace" .context }}
+  labels:
+    strimzi.io/cluster: {{ include "meridian.kafkaCluster" .context }}
+    {{- include "meridian.labels" .context | nindent 4 }}
+spec:
+  topicName: {{ $t.name }}
+  partitions: {{ $t.partitions | default 1 }}
+  replicas: {{ $t.replicationFactor | default 1 }}
+  {{- with $t.config }}
+  config:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+
+{{/*
+KAFKA_TOPIC_<KEY> env vars for every generic topic in .Values.kafka.topics
+(entityEvents -> KAFKA_TOPIC_ENTITY_EVENTS). Services read topic names only
+from these, so renaming a topic is a values change. Arg: the root context.
+*/}}
+{{- define "meridian.kafkaTopicEnv" -}}
+{{- range $key, $t := .Values.kafka.topics }}
+- name: KAFKA_TOPIC_{{ $key | snakecase | upper }}
+  value: {{ $t.name | quote }}
+{{- end }}
 {{- end }}
 
 {{/* CloudNativePG Cluster CR name. */}}
@@ -236,6 +270,7 @@ All identity coordinates are per-instance (see helpers above).
   value: "deployment.environment={{ include "meridian.dynatrace.deploymentEnvironment" .context }},k8s.cluster.name={{ include "meridian.dynatrace.clusterName" .context }},service.namespace={{ include "meridian.namespace" .context }}"
 - name: KAFKA_BOOTSTRAP_SERVERS
   value: "{{ include "meridian.kafkaBootstrap" .context }}:9092"
+{{ include "meridian.kafkaTopicEnv" .context | trim }}
 - name: DB_HOST
   value: "{{ include "meridian.dbRwService" .context }}"
 - name: DB_PORT
@@ -255,7 +290,7 @@ All identity coordinates are per-instance (see helpers above).
 Render a service's optional extra env map (.Values.<svc>.env) as container env entries.
 Lets operators tune per-service knobs (e.g. the lifecycle delay bands) from values.yaml
 without editing templates. Usage (after the commonEnv include):
-  {{- include "meridian.extraEnv" .Values.citizenService.env | nindent 12 }}
+  {{- include "meridian.extraEnv" .Values.identityService.env | nindent 12 }}
 */}}
 {{- define "meridian.extraEnv" -}}
 {{- range $k, $v := . }}

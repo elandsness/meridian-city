@@ -336,7 +336,25 @@
           "description": "The ideal linear sequence of states for the journey progress bar."
         },
         "states": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "notify": {
+                "type": "boolean",
+                "description": "Publish an owner-facing notification to the entity-events topic when an entity enters (or is created in) this state."
+              },
+              "notification": {
+                "type": "object",
+                "description": "Inbox copy for this state (implies notify). {field} placeholders resolve from the entity's fields plus {id}, {entity_type}, {state}, {state_label}, {display_name}.",
+                "properties": {
+                  "title": { "type": "string" },
+                  "body": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
         },
         "transitions": {
           "type": "array",

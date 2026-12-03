@@ -6,18 +6,20 @@ import Button from '../ui/Button.jsx'
 import { timeAgo } from '../lib/format.js'
 import { useConfig } from '../config/ConfigContext'
 
-const TYPE_ICON = {
-  order_delivered: <path d="M16 16l-4 2-4-2M3 7l9-4 9 4-9 4-9-4zM3 7v10l9 4 9-4V7" />,
-  tax_due: <path d="M5 3v18l2-1 2 1 2-1 2 1 2-1 2 1V3l-2 1-2-1-2 1-2-1-2 1-2-1zM9 9h6M9 13h6" />,
-  tax_paid: <path d="M20 6L9 17l-5-5" />,
-  request_resolved: <path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />,
+// Icons follow the notifying state's `tone` from the industry config (the
+// entity engine stamps it on each message), never an entity-type-specific key.
+const TONE_ICON = {
+  green: <path d="M20 6L9 17l-5-5" />,
+  red: <path d="M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />,
+  amber: <path d="M12 6v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" />,
+  orange: <path d="M12 6v6l4 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" />,
   info: <path d="M12 16v-4M12 8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" />,
 }
 
-function MsgIcon({ type }) {
+function MsgIcon({ tone }) {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {TYPE_ICON[type] || TYPE_ICON.info}
+      {TONE_ICON[tone] || TONE_ICON.info}
     </svg>
   )
 }
@@ -74,7 +76,7 @@ export default function Messages() {
             }`}
           >
             <span className={`mt-0.5 ${m.read ? 'text-slate-400' : 'text-meridian-blue'}`}>
-              <MsgIcon type={m.type} />
+              <MsgIcon tone={m.tone} />
             </span>
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">

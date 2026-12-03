@@ -4,6 +4,7 @@ import com.meridian.transaction.domain.Bill;
 import com.meridian.transaction.domain.Order;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
@@ -11,19 +12,21 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Publishes transaction lifecycle events to Kafka (transaction.events). Consumed by
- * notification-service (per-citizen inbox) and analytics. camelCase payloads (Java/Node convention).
+ * Publishes transaction lifecycle events to Kafka. Topic name comes from
+ * KAFKA_TOPIC_TRANSACTION_EVENTS (Helm: kafka.topics.transactionEvents, provisioned
+ * only when transactionService is enabled). camelCase payloads (Java/Node convention).
  */
 @Component
 public class TransactionEventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(TransactionEventPublisher.class);
-    private static final String TOPIC = "transaction.events";
-
     private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final String topic;
 
-    public TransactionEventPublisher(KafkaTemplate<String, Object> kafkaTemplate) {
+    public TransactionEventPublisher(KafkaTemplate<String, Object> kafkaTemplate,
+                                     @Value("${KAFKA_TOPIC_TRANSACTION_EVENTS:transaction.events}") String topic) {
         this.kafkaTemplate = kafkaTemplate;
+        this.topic = topic;
     }
 
     public void publishCartItemAdded(String cartId, String identityId, String productId, int quantity) {
@@ -58,7 +61,7 @@ public class TransactionEventPublisher {
     }
 
     private void send(String key, Map<String, Object> event) {
-        kafkaTemplate.send(TOPIC, key, event).whenComplete((result, ex) -> {
+        kafkaTemplate.send(topic, key, event).whenComplete((result, ex) -> {
             if (ex != null) {
                 log.warn("Failed to publish transaction event {} key={}: {}",
                         event.get("eventType"), key, ex.getMessage());
