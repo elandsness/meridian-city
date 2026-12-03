@@ -191,9 +191,12 @@ from these, so renaming a topic is a values change. Arg: the root context.
 {{- end }}
 
 {{/* bizevent provider stamped on every extracted business event
-     (default: <release>.city, e.g. meridian-a1b2.city). */}}
+     (default: <release>.<industry.id>, e.g. meridian-a1b2.airport; just
+     <release> if the industry config has no id). Never a fixed industry. */}}
 {{- define "meridian.dynatrace.eventProvider" -}}
-{{- .Values.dynatrace.businessConfig.eventProvider | default (printf "%s.city" (include "meridian.fullname" .)) -}}
+{{- $base := include "meridian.fullname" . -}}
+{{- $id := ((.Values.industry).id | default "") | toString | lower -}}
+{{- .Values.dynatrace.businessConfig.eventProvider | default (ternary (printf "%s.%s" $base $id) $base (ne $id "")) -}}
 {{- end }}
 
 
