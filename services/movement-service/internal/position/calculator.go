@@ -37,7 +37,10 @@ func Compute(entity config.MovableEntity, state string, stateEnteredAt time.Time
 	}
 
 	frac := clamp01(now.Sub(stateEnteredAt).Seconds() / totalSeconds)
-	eased := easeInOut(frac)
+	eased := frac
+	if entity.Interpolation != config.InterpolationLinear {
+		eased = easeInOut(frac) // default, incl. entities built without an explicit mode
+	}
 
 	segmentFrac := eased * float64(len(path)-1)
 	segmentIdx := int(segmentFrac)
