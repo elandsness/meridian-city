@@ -46,7 +46,7 @@ export const DEFAULT_CONFIG = {
   },
   home: {
     public: [
-      { id: 'cityband', template: 'ticker', height: 'slim', label: '🏙️ CITY NEWS', items: [
+      { id: 'cityband', template: 'ticker', height: 'slim', position: 'full', label: '🏙️ CITY NEWS', items: [
         'City Hall announces $2M parks renovation starting Spring 2026',
         'Transit expansion: Blue Line extended to North Heights — opens June 2026',
         'Meridian Central Station wins Best Urban Infrastructure award',

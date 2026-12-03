@@ -22,6 +22,11 @@ type DeviceType struct {
 	Metrics        []Metric          `json:"metrics"`
 	Logs           *LogConfig        `json:"logs"`
 	Children       []ChildDeviceType `json:"children"`
+	// Zones, when set, assigns each instance of this type a zone round-robin
+	// (instance 1 -> Zones[0], 2 -> Zones[1], ...). Children inherit their
+	// parent's zone. Surfaced as `zone` on the admin API so the public
+	// portal's status-map can cluster devices (clusterBy: zone).
+	Zones []string `json:"zones"`
 }
 
 // ChildDeviceType is a device that only exists attached to a parent of the
