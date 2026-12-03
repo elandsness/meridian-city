@@ -980,7 +980,7 @@ dynatrace:
     platformTokenExistingSecret: ""
     platformTokenExistingSecretKey: ""
     # bizevent provider stamped on every extracted Meridian business event.
-    # Empty -> derived per-instance as "<release>.city" (e.g. meridian-a1b2.city)
+    # Empty -> derived per-instance as "<release>.<industry.id>" (e.g. meridian-a1b2.airport)
     # so each instance's bizevents, OpenPipeline, and Business Flows are isolated
     # on the shared tenant. Set a value only to pin a shared provider.
     eventProvider: ""

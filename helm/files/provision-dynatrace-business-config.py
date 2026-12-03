@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provision (or deprovision) Meridian City Dynatrace business-observability config.
+"""Provision (or deprovision) Meridian Dynatrace business-observability config.
 
 MULTI-TENANCY: every object this script creates is PER-INSTANCE so that many SEs
 can run concurrent Meridian installs against the SAME shared tenant without
@@ -11,7 +11,7 @@ Provision (DT_ACTION=provision, the default) creates idempotently — safe to re
 on every deploy:
   1. An OpenPipeline custom logs pipeline (customId = meridian-<hash>-business-events)
      that parses the `BusinessEvents` JSON log lines and extracts them as business
-     events (`event.provider` = the per-instance provider, e.g. meridian-a1b2.city,
+     events (`event.provider` = the per-instance provider, e.g. meridian-a1b2.<industry.id>,
      `event.type` = the business event type) with all correlation fields carried over.
   2. A routing entry that sends THIS instance's `BusinessEvents` logs (matched by
      k8s.namespace.name) into that pipeline — merged into the single shared
@@ -78,7 +78,7 @@ def _load_json_env(name):
         return {}
 
 
-# Per-industry Dynatrace overrides (empty = City defaults / no naming rules).
+# Per-industry Dynatrace overrides (empty = no naming rules).
 SERVICE_NAMES = _load_json_env("DT_SERVICE_NAMES")  # {k8s deployment name: service display name}
 FLOW_LABELS = _load_json_env("DT_FLOW_LABELS")      # {flow key: Business Flow display name}
 # DT_FLOWS can be either:
@@ -91,18 +91,26 @@ FLOWS_CONFIG = _load_json_env("DT_FLOWS_CONFIG")      # {flow_id: {entityType, s
 # Per-instance identity. With a hash, every name carries it so concurrent installs
 # on the shared tenant stay isolated; without one we keep the legacy single-instance
 # names (backwards compatible).
+# Helm always passes DT_EVENT_PROVIDER (meridian.dynatrace.eventProvider:
+# "<release>.<industry.id>"); the fallback mirrors it from DT_INDUSTRY_ID.
+_INDUSTRY_ID = os.environ.get("DT_INDUSTRY_ID", "").strip()
+_BASE = "meridian-%s" % HASH if HASH else "meridian"
 PROVIDER = os.environ.get("DT_EVENT_PROVIDER") or (
-    "meridian-%s.city" % HASH if HASH else "meridian.city")
+    "%s.%s" % (_BASE, _INDUSTRY_ID) if _INDUSTRY_ID else _BASE)
+_SUFFIX = " (%s)" % HASH if HASH else ""
 if HASH:
     FLOW_TITLE_PREFIX = "[Meridian %s] " % HASH
     PIPE_CUSTOM_ID = "meridian-%s-business-events" % HASH
-    PIPE_NAME = "Meridian City — Business Events (%s)" % HASH
 else:
     # Shared-tenant marker even in the legacy case: flow titles are prefixed so
     # Meridian's flows are distinguishable from other teams' on the same tenant.
     FLOW_TITLE_PREFIX = "[Meridian] "
     PIPE_CUSTOM_ID = "meridian-business-events"
-    PIPE_NAME = "Meridian City — Business Events"
+PIPE_NAME = "Meridian — Business Events" + _SUFFIX
+# This instance's routing entry is keyed by its description (= PIPE_NAME). Also
+# match the pre-rename "Meridian City — ..." name so an in-place upgrade replaces
+# (and teardown removes) an entry written by an older chart instead of orphaning it.
+OWN_ROUTING_DESCRIPTIONS = {PIPE_NAME, "Meridian City — Business Events" + _SUFFIX}
 
 PIPELINE_SCHEMA = "builtin:openpipeline.logs.pipelines"
 ROUTING_SCHEMA = "builtin:openpipeline.logs.routing"
@@ -589,7 +597,7 @@ def provision():
         rvalue = robj.get("value", {}) if isinstance(robj, dict) else {}
     # Key this instance's entry by its (per-instance) pipeline name so concurrent
     # instances each own exactly one entry.
-    entries = [e for e in rvalue.get("routingEntries", []) if e.get("description") != PIPE_NAME]
+    entries = [e for e in rvalue.get("routingEntries", []) if e.get("description") not in OWN_ROUTING_DESCRIPTIONS]
     entries.append(routing_entry(pipe_oid))
     rvalue["routingEntries"] = entries
     status, body = api("PUT", "/objects/" + robj["objectId"], {"value": rvalue})
@@ -629,7 +637,7 @@ def deprovision():
         robj = routing[0]
         rvalue = robj["value"]
         before = rvalue.get("routingEntries", [])
-        entries = [e for e in before if e.get("description") != PIPE_NAME]
+        entries = [e for e in before if e.get("description") not in OWN_ROUTING_DESCRIPTIONS]
         if len(entries) != len(before):
             rvalue["routingEntries"] = entries
             status, body = api("PUT", "/objects/" + robj["objectId"], {"value": rvalue})

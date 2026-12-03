@@ -73,7 +73,7 @@ A post-install/post-upgrade Helm hook Job runs
    - a `dql` processor parses `content` as JSON and surfaces the correlation
      fields plus `meridian.event_type` (the business `event.type` is otherwise
      shadowed by Grail's reserved `event.type`, which is always `LOG`);
-   - a `bizevent` processor emits a bizevent with `event.provider = meridian-<hash>.city`,
+   - a `bizevent` processor emits a bizevent with `event.provider = meridian-<hash>.<industry.id>`,
      `event.type` from `meridian.event_type`, and `includeAll` field extraction.
 2. **A logs routing entry** sending
    `k8s.namespace.name == "meridian-<hash>"` + `BusinessEvents` logger lines into
@@ -85,7 +85,7 @@ A post-install/post-upgrade Helm hook Job runs
 
 > **`<hash>` is the per-instance hash** (e.g. `a1b2`) that `scripts/deploy.sh`
 > generates. For a legacy single-instance install, the names fall back to `meridian-business-events`,
-> provider `meridian.city`, prefix `[Meridian] `, namespace `meridian`.
+> provider `meridian.<industry.id>`, prefix `[Meridian] `, namespace `meridian`.
 
 ### 3.2 Enable it
 
@@ -97,7 +97,7 @@ dynatrace:
     enabled: true
     appsBaseUrl: ""          # defaults to https://<environmentId>.apps.dynatrace.com
     platformToken: ""        # REQUIRED — dt0s16... platform token (see scopes below)
-    eventProvider: ""        # empty -> derived per-instance as meridian-<hash>.city
+    eventProvider: ""        # empty -> derived per-instance as meridian-<hash>.<industry.id>
 ```
 
 The Job renders only when a **platform token** is present. The token is a **platform token (`dt0s16…`)**, with scopes:
@@ -109,10 +109,23 @@ Flows are now generic. Instead of a fixed list, they are derived from the `indus
 
 | Industry Entity | Example Steps (Derived from `sequence`) | Correlation id |
 |---|---|---|
-| **Passenger** | `checked_in` $ightarrow$ `security_cleared` $ightarrow$ `boarded` $ightarrow$ `departed` | `passenger.id` |
-| **Luggage** | `checked_in` $ightarrow$ `security_scan` $ightarrow$ `sorted` $ightarrow$ `claimed` | `luggage.id` |
-| **Flight** | `at_gate` $ightarrow$ `boarding` $ightarrow$ `taxiing` $ightarrow$ `takeoff` $ightarrow$ `departed` | `flight_departure.id` |
-| **Service Request** | `submitted` $ightarrow$ `validated` $ightarrow$ `in_progress` $ightarrow$ `resolved` | `service_request.id` |
+| **Passenger** | `checked_in` $
+ightarrow$ `security_cleared` $
+ightarrow$ `boarded` $
+ightarrow$ `departed` | `passenger.id` |
+| **Luggage** | `checked_in` $
+ightarrow$ `security_scan` $
+ightarrow$ `sorted` $
+ightarrow$ `claimed` | `luggage.id` |
+| **Flight** | `at_gate` $
+ightarrow$ `boarding` $
+ightarrow$ `taxiing` $
+ightarrow$ `takeoff` $
+ightarrow$ `departed` | `flight_departure.id` |
+| **Service Request** | `submitted` $
+ightarrow$ `validated` $
+ightarrow$ `in_progress` $
+ightarrow$ `resolved` | `service_request.id` |
 
 ### 3.4 Demoable failures (business exceptions)
 

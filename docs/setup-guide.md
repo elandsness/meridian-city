@@ -146,7 +146,7 @@ This will:
    OTel Collector and DynaKube (`meridian-<hash>`, scoped to inject only this namespace)
 4. Deploy all application services + the two frontends, IoT simulator, and traffic bot
 5. Auto-provision this instance's Dynatrace OpenPipeline + five Business Flows
-   (provider `meridian-<hash>.city`)
+   (provider `meridian-<hash>.<industry.id>`)
 6. **Seed demo data** and start **background port-forwards** automatically (Steps
    5–6 below are only needed to re-run those independently)
 
