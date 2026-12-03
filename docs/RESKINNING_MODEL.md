@@ -133,8 +133,17 @@ The following home modules are now configurable:
 |-----------|---------------|---------|
 | `weather` | `location` (string), `units` ('fahrenheit' \| 'celsius') | `{ id: weather, location: "Meridian Airport", units: "fahrenheit" }` |
 | `news-ticker` | `headlines` (array of strings) | `{ id: news-ticker, headlines: ["Flight 123 On Time", "Gate B12 Closed"] }` |
-| `transit-map` | `routes` (array of {name, stops[]}) | `{ id: transit-map, routes: [{ name: "Shuttle 1", stops: ["A", "B"] }] }` |
+| `transit-map` | `routes` (array of {name, stops[]}), `title`; or `entityType` for an entity network map | `{ id: transit-map, routes: [{ name: "Shuttle 1", stops: ["A", "B"] }] }` |
 | `chat-widget` | `assistantName` (string), `assistantPersona` (string) | `{ id: chat-widget, assistantName: "Bank Assistant", assistantPersona: "..." }` |
+| `chat-teaser` | `title` (default `company.assistant.name`), `subtitle` (default "Ask me anything about <company.name>") | `{ id: assistant, template: chat-teaser, subtitle: "Card, loan and branch questions" }` |
+| `entity-summary-card` | `entityType`, `label` | `{ id: loans, template: entity-summary-card, entityType: loan_application }` |
+| `entity-journey` | `entityType`, `ownerField`, `label`, `description`; empty state `emptyIcon`, `emptyTitle`, `emptyMessage`, `startLabel`, `startPath` (navigate there instead of creating in place) | `{ id: my-permits, template: entity-journey, entityType: permit, ownerField: owner_id, startPath: "/service-requests/new" }` |
+| `status-map` | `clusterBy` (any device field: `zone`, `type`, `parent_id`), `zonePositions` ({zone: {x, y}}, overrides `terminology.iotZonePositions`), `deviceType`, `locations`, `viewBox`, `background` | `{ id: atms, template: status-map, clusterBy: zone, deviceType: atm }` |
+
+Any object module also takes `position: "full"` to span both home columns.
+Device zones come from `iot.deviceTypes[].zones` (assigned in rotation; children
+inherit their parent's zone). Device status (`ok`/`warning`/`alert`) comes from each
+reading vs its metric's `min`/`max`, served by `GET /api/v1/iot/devices`.
 
 #### Component Library
 
@@ -144,7 +153,7 @@ The `COMPONENT_REGISTRY` maps component IDs to React components. This is the con
 |-------------|-----------------|-------------|
 | `weather` | `WeatherWidget` | Configurable weather display |
 | `news-ticker` | `NewsTicker` | Configurable news ticker |
-| `transit-map` | `TransitPanel` | Configurable transit route display |
+| `transit-map` | `TransitMapCard` / `NetworkMapWidget` | Transit route panel; an entity network map when `entityType` is set |
 | `chat-widget` | `ChatWidget` | Configurable chat assistant |
 | `entity-list` | `EntityListPage` | Generic entity list |
 | `entity-detail` | `EntityDetailPage` | Generic entity detail view |
@@ -152,12 +161,17 @@ The `COMPONENT_REGISTRY` maps component IDs to React components. This is the con
 | `entity-analytics` | `EntityAnalyticsPage` | Generic analytics dashboard |
 | `entity-journey` | `EntityJourneyPage` | Generic entity journey tracker |
 | `status-map` | `StatusMapPage` | Generic status map (for IoT/asset fleet) |
+| `entity-summary-card` | `EntitySummaryCard` | Live per-state counts for one entity type |
+| `city-home`, `quick-actions`, `flight-status`, `my-journey` | home cards | City/airport home cards |
+| `ticker`, `announcements`, `weather-widget`, `clock-widget`, `welcome-hero`, `chat-teaser` | home widgets | Schema `template:` widgets |
 
-Registry location: `frontends/public-portal/src/config/componentRegistry.jsx`.
+Registry location: `frontends/public-portal/src/config/componentRegistry.jsx` (the
+only registry; the old `homeModules.jsx` is gone). A module's key is its `type`, else
+`template`, else `id`.
 
 #### Page Composer
 
-The `PageComposer` renders a page from config. It looks up each module's `type` in the `COMPONENT_REGISTRY` and renders the corresponding React component, spreading the module object as props (minus `type` and `position`), plus the full `config` for branding/terminology access.
+The `PageComposer` renders a page from config. It looks up each module's key (`type`, else `template`, else `id`) in the `COMPONENT_REGISTRY` and renders the corresponding React component, spreading the module object as props (minus `type` and `position`), plus the full `config` for branding/terminology access.
 
 ```jsx
 // PageComposer renders a page from the industry config.

@@ -220,7 +220,8 @@ keys under `fields:` above) that holds whoever "owns" each instance — e.g.
 An `entity-journey` screen lists the logged-in user's instances by its `ownerField`,
 and its Start button creates one with `{ <ownerField>: <user id>, name: <user name> }`.
 So declare a `name` field, and give the entity no other `required: true` field (a client
-create missing one is rejected). `ownerField: "owner_id"` is a built-in owner column that
+create missing one is rejected), or set the screen's `startPath` so Start opens a
+route instead of creating the entity. `ownerField: "owner_id"` is a built-in owner column that
 needs no field (`values-airport.yaml` uses it), but notifications can't read it. If any
 state sets `notify: true`, declare a real field instead and use it in both places.
 Generated instances have no owner, so they never show on this screen.
@@ -332,10 +333,19 @@ Continue with the standard Meridian sections:
   object with a required `id` key plus `template` and whatever that template
   needs (`entityType`, `entities: [...]`, etc.) — see `values-airport.yaml`'s
   `screens:`/`home:` blocks for worked examples of the real template catalog
-  (`welcome-hero`, `ticker`, `entity-list`, `entity-map`,
-  `entity-journey`, …). The authoritative list of template ids is the registry in
-  `frontends/public-portal/src/config/componentRegistry.jsx` — an id that isn't a key
-  there renders "Unknown component". `values-bank.yaml` and `values-shipping.yaml`
+  (`welcome-hero`, `ticker`, `entity-list`, `entity-map`, `entity-summary-card`,
+  `entity-journey`, `status-map`, `chat-teaser`, …). Screens and home modules both resolve
+  through the registry in `frontends/public-portal/src/config/componentRegistry.jsx`, which
+  is the authoritative list. A module's key is its `type`, else `template`, else `id`, and a
+  key that isn't in the registry renders "Unknown component". Per-template props worth
+  knowing:
+  - `entity-summary-card`: `entityType`, `label`. Shows a live count of instances per state.
+  - `entity-journey`: the empty-state copy is `emptyIcon`, `emptyTitle`, `emptyMessage`
+    and `startLabel`. `startPath` makes Start navigate to that route (e.g. an existing
+    form) instead of creating the entity in place.
+  - `chat-teaser`: `title` (default `company.assistant.name`) and `subtitle` (default
+    "Ask me anything about <company.name>").
+  - `status-map`: see the IoT notes in `.claude/agents/generate-industry-config.md` Rule P3. `values-bank.yaml` and `values-shipping.yaml`
   are further worked examples. Do not invent your own module shape.
   The `billing` and `store` screens are city-only: `billing` is hard-wired to the
   `bill` entity and its `paid` action, and `store` to a `/api/v1/store/cart` API the
@@ -343,8 +353,9 @@ Continue with the standard Meridian sections:
   ops-dashboard is a fixed Command Center + Demo Control app — there's no `screens.ops`/
   `home.ops` to compose.
 - **home**: Define the public portal's home layout (same `screenList` shape as
-  `screens`, under `home.public`). Lead it with a `template: ticker`
-  module carrying 6-8 GENERATED, light/funny,
+  `screens`, under `home.public`). Home modules sit in a two-column grid; give an
+  object module `position: "full"` to span both columns. Lead it with a full-width
+  `template: ticker` module carrying 6-8 GENERATED, light/funny,
   industry-flavored headlines — a cheap, high-charm touch for almost any demo.
   Generate the tone and content yourself from the industry's own flavor (an
   airport's headlines read differently than a hospital's or a bank's); don't

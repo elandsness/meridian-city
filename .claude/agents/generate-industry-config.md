@@ -202,24 +202,32 @@ If the industry has a device/asset fleet at all, just give every entry in
 `iot.deviceTypes` a `displayName` that fits the industry — there is no
 separate terminology block to populate.
 
-### Rule P3 — `iotZonePositions` is required when using `status-map` with `clusterBy: zone`
+### Rule P3 — a zone-clustered `status-map` needs device `zones` and zone positions
 
-If `screens.public` has a `status-map` screen with `clusterBy: zone`, the component reads
-`terminology.iotZonePositions` to know where to cluster each device zone on the map.
-Without it the map renders with zero sprites (no dots, "No data available").
+A `status-map` with no `entityType` shows the IoT fleet from `GET /api/v1/iot/devices`.
+Each dot is colored by the device's `status`: `ok` when every reading is inside its
+metric's `min`/`max`, `warning` when one is outside, and `alert` when one is more than a
+quarter of that metric's span outside (what an `iot_anomaly` failure produces).
+`deviceType: <type>` limits the map to one device type.
 
-Add this to terminology:
+To cluster by zone, give each device type a `zones` list. Instances are assigned to the
+zones in rotation, and child devices inherit their parent's zone. Then place each zone:
 
 ```yaml
+iot:
+  deviceTypes:
+    - type: "atm"
+      zones: ["downtown", "airport", "harbor"]     # atm-001 -> downtown, atm-002 -> airport, ...
 terminology:
-  iotZonePositions:
-    <zone-id>: { x: 400,  y: 300 }    # each key = a zone from data.zones
-    <zone-id>: { x: 800,  y: 200 }    # coordinates in the status-map's viewBox space
-    <zone-id>: { x: 1200, y: 500 }    # spread them across the viewBox — they become cluster centers
+  iotZonePositions:                  # or a `zonePositions:` prop on the status-map screen (it wins)
+    downtown: { x: 400, y: 300 }     # {x, y} in the status-map's viewBox; these become cluster centers
+    airport:  { x: 800, y: 200 }
+    harbor:   { x: 1200, y: 500 }
 ```
 
-The `data.zones` list determines which zones exist. Every zone that should show on the map
-needs an entry here. Zones with no position entry are silently skipped.
+`clusterBy` can name any device field (`zone`, `type`, `parent_id`). A device whose value
+has no position is scattered across the whole map rather than dropped, so a missing
+position looks like random dots, not an empty map.
 
 ### Rule P5 — `work_order` is reserved — never redefine it
 
@@ -243,6 +251,7 @@ read like a hospital's or a bank's.
 - id: "<short-industry-id>band"       # e.g. "airportband", "bankband"
   template: "ticker"
   height: "slim"
+  position: "full"                    # span both home columns (works on any object module)
   label: "<emoji> <SHORT ALL-CAPS LABEL>"   # e.g. "✈️ TERMINAL BUZZ"
   items:
     - "<generated headline 1>"
@@ -343,8 +352,9 @@ the authoring prompt but consistently fail the validator or break the live demo:
 
 - [ ] An `entity-journey` + `ownerField` screen shows only instances the logged-in user
       started with its Start button, never generated ones. Use it only for an entity with
-      a `name` field and no other `required: true` field (see `ownerField` in the authoring
-      prompt). For the live pipeline, use `entity-list` (no `ownerField`).
+      a `name` field and no other `required: true` field, or with `startPath` set (see
+      `ownerField` in the authoring prompt). Set `emptyTitle`/`emptyMessage`/`startLabel`
+      (and `emptyIcon`) to industry copy. For the live pipeline, use `entity-list` (no `ownerField`).
 - [ ] Every entity with a `generator` appears in at least one `screens` entry or `home` module.
 - [ ] Every auto-advancing transition has a `timer`. A `when: { probability }` alone never fires.
 - [ ] All `"y"` keys in `waypoints` are quoted: `"y": 280` not `y: 280`.
@@ -383,7 +393,8 @@ the authoring prompt but consistently fail the validator or break the live demo:
       just by eyeballing the overlay file.
 - [ ] If the industry has a device/asset fleet: every `industry.iot.deviceTypes[]` entry
       has its own `displayName` set (not `terminology.iotCategory1/2/3`, which isn't real).
-- [ ] If `status-map` with `clusterBy: zone`: `iotZonePositions` in `terminology`.
+- [ ] If `status-map` with `clusterBy: zone`: the device types declare `zones`, and every
+      zone has a position in `terminology.iotZonePositions` or the screen's `zonePositions`.
 
 ### Checklist E' — Fleet / moving-map entities (Rule P6)
 
@@ -496,7 +507,7 @@ and Claude itself when generating industry configs. Read this list before writin
 | Unquoted `y:` in waypoints | Always write `"y": 280` |
 | Entity missing `domain` | Add `domain: "customer"` or `domain: "ops"` right after `idPrefix` — including base types |
 | City's `citizen`/`bill`/`cart`/`incident`/`work_order` left active in a non-city industry | `null` out every one you don't reuse — the chart's base `values.yaml` merges in underneath your overlay, it doesn't get replaced |
-| `status-map clusterBy: zone` with no `iotZonePositions` | Add `iotZonePositions` to terminology with zone → {x,y} centers |
+| `status-map clusterBy: zone` with no `zones` / zone positions | Add `iot.deviceTypes[].zones`, plus `terminology.iotZonePositions` (or the screen's `zonePositions`) with zone → {x, y} centers. Otherwise the dots scatter randomly (Rule P3) |
 | Adding `terminology.iotCategory1/2/3` / `iotIdPrefix1/2/3` | **Don't** — this isn't a real mechanism (confirmed: nothing in the codebase reads these keys). Set `displayName` directly on each `industry.iot.deviceTypes[]` entry instead |
 | Fabricated image URLs | Unsplash URLs or omit — never invent GitHub raw paths |
 | Mirroring `dynatrace.flows` into `analytics.flows`/`flowLabels` | Not needed — `analytics` is legacy, read only by traffic-bot as a fallback when `dynatrace.flows` is empty |
