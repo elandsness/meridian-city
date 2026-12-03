@@ -1,18 +1,28 @@
+{{- /*
+KafkaTopic CRs for this instance. Two sources, both config-driven:
+  1. .Values.kafka.topics -- the platform's generic topics (keyed; a `requires`
+     key skips the topic unless that service is enabled).
+  2. Every `topic` named under industry.entities.<type>.triggers.kafka[] --
+     so an industry that consumes an external feed gets its topic provisioned
+     without touching this chart, and one that doesn't gets nothing.
+No topic name is hardcoded here.
+*/ -}}
 {{- if .Values.kafka.enabled }}
-{{- range .Values.kafka.topics }}
----
-apiVersion: kafka.strimzi.io/v1
-kind: KafkaTopic
-metadata:
-  name: {{ .name | replace "." "-" }}
-  namespace: {{ include "meridian.namespace" $ }}
-  labels:
-    strimzi.io/cluster: {{ include "meridian.kafkaCluster" $ }}
-    {{- include "meridian.labels" $ | nindent 4 }}
-spec:
-  partitions: {{ .partitions }}
-  replicas: {{ .replicationFactor }}
-  config:
-    {{- toYaml .config | nindent 4 }}
+{{- $emitted := dict }}
+{{- range $key, $t := .Values.kafka.topics }}
+{{- $on := true }}
+{{- if $t.requires }}{{- $on = (index $.Values $t.requires | default dict).enabled }}{{- end }}
+{{- if and $on (not (hasKey $emitted $t.name)) }}
+{{- $_ := set $emitted $t.name true }}
+{{ include "meridian.kafkaTopicCR" (dict "topic" $t "context" $) }}
+{{- end }}
+{{- end }}
+{{- range $type, $def := ((.Values.industry).entities | default dict) }}
+{{- range ((($def).triggers).kafka | default list) }}
+{{- if and .topic (not (hasKey $emitted .topic)) }}
+{{- $_ := set $emitted .topic true }}
+{{ include "meridian.kafkaTopicCR" (dict "topic" (merge (dict "name" .topic) $.Values.kafka.triggerTopicDefaults) "context" $) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -2,15 +2,20 @@ package com.meridian.entityengine.messaging;
 
 import com.meridian.entityengine.config.EntityConfigLoader;
 import com.meridian.entityengine.service.EntityEngineService;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
+import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
+import org.springframework.kafka.listener.MessageListener;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Generic kafkaTrigger bridge: for each incoming Kafka message, finds every
@@ -21,9 +26,10 @@ import java.util.Map;
  * <p>Conditional on entity-engine.kafka-triggers-enabled=true -- only
  * ops-entity-service sets this; customer-entity-service never connects to Kafka.
  *
- * <p>Listens to entity-engine.kafka.iot-topic (default: iot.anomalies) for Stage 6.
- * The routing logic is fully generic: any entity type declaring a trigger for this
- * topic will receive and process the message -- today only 'incident' does.
+ * <p>The subscribed topics come entirely from the industry config: the union of
+ * {@code entities.<type>.triggers.kafka[].topic} over the owned entity types
+ * (Helm provisions the same set as KafkaTopics). No topic name lives in code;
+ * an industry that declares no triggers starts no consumer at all.
  */
 @Component
 @ConditionalOnProperty("entity-engine.kafka-triggers-enabled")
@@ -33,13 +39,32 @@ public class KafkaTriggerConsumer {
 
     private final EntityConfigLoader configLoader;
     private final EntityEngineService service;
+    private final ConcurrentKafkaListenerContainerFactory<String, Object> entityEngineKafkaListenerContainerFactory;
 
-    @KafkaListener(
-        topics = "${entity-engine.kafka.iot-topic:iot.anomalies}",
-        containerFactory = "entityEngineKafkaListenerContainerFactory"
-    )
-    public void onIotAnomaly(ConsumerRecord<String, Object> record) {
-        routeMessage(record.topic(), record.value());
+    private ConcurrentMessageListenerContainer<String, Object> container;
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void start() {
+        String[] topics = configLoader.getOwnedDefinitions().values().stream()
+                .filter(def -> def.getTriggers() != null)
+                .flatMap(def -> def.getTriggers().getKafka().stream())
+                .map(t -> t.getTopic())
+                .filter(Objects::nonNull)
+                .distinct()
+                .toArray(String[]::new);
+        if (topics.length == 0) {
+            log.info("kafkaTrigger: no entity type declares triggers.kafka -- consumer not started");
+            return;
+        }
+        container = entityEngineKafkaListenerContainerFactory.createContainer(topics);
+        container.setupMessageListener((MessageListener<String, Object>) rec -> routeMessage(rec.topic(), rec.value()));
+        container.start();
+        log.info("kafkaTrigger: consuming topics {}", (Object) topics);
+    }
+
+    @PreDestroy
+    public void stop() {
+        if (container != null) container.stop();
     }
 
     private void routeMessage(String topic, Object value) {

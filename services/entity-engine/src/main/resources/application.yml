@@ -76,3 +76,7 @@ entity-engine:
   # Set to true to enable Kafka trigger listeners (entity creation from Kafka messages).
   # Only ops-entity-service should set this; customer-entity-service leaves it false.
   kafka-triggers-enabled: ${KAFKA_TRIGGERS_ENABLED:false}
+  kafka:
+    # The industry-agnostic lifecycle topic notify states publish to. Helm sets
+    # KAFKA_TOPIC_ENTITY_EVENTS from kafka.topics.entityEvents.name.
+    entity-events-topic: ${KAFKA_TOPIC_ENTITY_EVENTS:entity.events}

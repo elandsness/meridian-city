@@ -58,7 +58,7 @@ The service uses the `workflow` schema with the following tables:
 
 ## Kafka Topics
 
-- `workflow.events` - Workflow events (service requests, work orders, incidents)
+- `entity.events` (`KAFKA_TOPIC_ENTITY_EVENTS`) - lifecycle signals for service requests, work orders, incidents
 
 ## Deployment
 

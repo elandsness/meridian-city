@@ -44,6 +44,7 @@ spec:
                   key: password
             - name: SPRING_KAFKA_BOOTSTRAP_SERVERS
               value: "{{ include "meridian.kafkaBootstrap" . }}:9092"
+            {{- include "meridian.kafkaTopicEnv" . | trim | nindent 12 }}
             {{- if .Values.identityService.env }}
             {{- range $key, $value := .Values.identityService.env }}
             - name: {{ $key }}

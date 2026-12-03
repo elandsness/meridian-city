@@ -150,7 +150,12 @@ entities:
         externallyTriggered: true  # reached only by another entity's `transition`
                                    # effect -- keeps it as a flow step anyway
         notify: true               # publish an owner-facing notification on reaching
-                                    # this state -- REQUIRES generator.ownerField below
+                                    # (or being created in) this state -- REQUIRES
+                                    # generator.ownerField below
+        notification:              # OPTIONAL inbox copy (implies notify: true).
+          title: "<text>"          # {field} = any field above; built-ins {id},
+          body: "<text>"           # {entity_type} {state} {state_label} {display_name}.
+                                    # Omitted -> "<displayName>: <state label>".
         glyph: "<emoji>"
     transitions:
       - from: <state_key>

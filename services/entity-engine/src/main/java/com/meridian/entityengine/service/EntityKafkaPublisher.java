@@ -1,52 +1,63 @@
 package com.meridian.entityengine.service;
 
 import com.meridian.entityengine.config.EntityConfigLoader;
+import com.meridian.entityengine.config.EntityDefinition;
 import com.meridian.entityengine.domain.EntityRecord;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Publishes entity-lifecycle events to the Kafka topics that downstream
- * consumers (notification-service) listen on. The payload's "owner_id" key
- * is a fixed wire-contract name across every industry; notification-service
- * reads it generically and never sees the source entity's own field name
- * (see {@link #ownerField}).
+ * Publishes entity lifecycle events to the single, industry-agnostic
+ * entity-events topic (KAFKA_TOPIC_ENTITY_EVENTS, provisioned by Helm from
+ * {@code kafka.topics.entityEvents}). notification-service turns each one into
+ * an owner-facing inbox message.
  *
- * `bill` keeps its own hand-written mapping (its two states map to
- * domain-specific event names and payload fields — "tax.bill_issued" /
- * "tax.payment_completed" with period/amount_cents — that aren't derivable
- * from the state name alone). Every other entity type is fully generic:
- * reaching any state marked `notify: true` in its config
- * (`entities.<type>.states.<state>.notify`) publishes a
- * "<entity_type>.<state>" event with no entity type or state name
- * special-cased in code — see {@link #publishRequestEvent}.
+ * <p>Fully config-driven: an event is published when an entity enters (or is
+ * created in) a state marked {@code notify: true} or carrying a
+ * {@code notification: {title, body}} block in
+ * {@code entities.<type>.states.<state>}. The inbox copy is rendered here from
+ * that block, so no entity type, state name, or message text lives in code
+ * here or in notification-service.
+ *
+ * <p>Wire contract (snake_case): event_type ("&lt;entity_type&gt;.&lt;state&gt;"),
+ * entity_type, entity_id, state, state_label, tone, display_name, owner_id
+ * (may be null), title, body, data (the entity's fields).
  */
 @Component
-@RequiredArgsConstructor
 @Slf4j
 public class EntityKafkaPublisher {
 
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{([a-zA-Z0-9_]+)}");
+    private static final String DEFAULT_TITLE = "{display_name}: {state_label}";
+    private static final String DEFAULT_BODY = "{display_name} {id} is now {state_label}.";
+
     private final KafkaTemplate<String, Map<String, Object>> kafkaTemplate;
     private final EntityConfigLoader configLoader;
+    private final String topic;
 
-    /** Called after every state transition (applyTransition) and after issueOutstanding. */
+    public EntityKafkaPublisher(KafkaTemplate<String, Map<String, Object>> kafkaTemplate,
+                                EntityConfigLoader configLoader,
+                                @Value("${entity-engine.kafka.entity-events-topic:entity.events}") String topic) {
+        this.kafkaTemplate = kafkaTemplate;
+        this.configLoader = configLoader;
+        this.topic = topic;
+    }
+
+    /** Called after every state transition, every create, and every generated issue. */
     public void publish(EntityRecord record) {
         try {
-            String entityType = record.getEntityType();
-            if (entityType.equals("bill")) {
-                publishBillEvent(record);
-                return;
-            }
-            var def = configLoader.getAllDefinitions().get(entityType);
-            var stateDef = def != null ? def.getStates().get(record.getState()) : null;
-            if (stateDef != null && stateDef.isNotify()) {
-                publishRequestEvent(record);
-            }
+            EntityDefinition def = configLoader.getAllDefinitions().get(record.getEntityType());
+            EntityDefinition.StateDef stateDef = def != null ? def.getStates().get(record.getState()) : null;
+            if (stateDef == null || !stateDef.notifies()) return;
+            kafkaTemplate.send(topic, record.getId(), buildPayload(record, def, stateDef));
         } catch (Exception e) {
             // Non-fatal: Kafka publish failures must not roll back entity state.
             log.warn("Kafka publish failed for {}/{} state={}: {}",
@@ -54,70 +65,65 @@ public class EntityKafkaPublisher {
         }
     }
 
-    private void publishBillEvent(EntityRecord record) {
-        String state = record.getState();
-        String eventType = switch (state) {
-            case "outstanding" -> "tax.bill_issued";
-            case "paid" -> "tax.payment_completed";
-            default -> null;
-        };
-        if (eventType == null) return;
-
-        var def = configLoader.getAllDefinitions().get("bill");
-        String displayName = def != null && def.getDisplayName() != null ? def.getDisplayName() : "Tax Bill";
-
-        Map<String, Object> payload = new HashMap<>();
-        payload.put("event_type", eventType);
-        payload.put("owner_id", ownerId(record));
-        payload.put("period", record.getField("period"));
-        payload.put("amount_cents", record.getField("amount_cents"));
-        payload.put("bill_id", record.getId());
-        payload.put("display_name", displayName);
-        kafkaTemplate.send("billing.events", record.getId(), payload);
-    }
-
-    /** Caller has already confirmed the current state is notify:true. */
-    private void publishRequestEvent(EntityRecord record) {
-        String state = record.getState();
+    Map<String, Object> buildPayload(EntityRecord record, EntityDefinition def, EntityDefinition.StateDef stateDef) {
         String entityType = record.getEntityType();
-        Map<String, Object> payload = new HashMap<>();
+        String state = record.getState();
+        String displayName = def.getDisplayName() != null ? def.getDisplayName() : entityType;
+        String stateLabel = stateDef.getLabel() != null ? stateDef.getLabel() : state;
+        Map<String, Object> data = record.getData() != null ? record.getData() : Map.of();
+
+        Map<String, Object> vars = new HashMap<>(data);
+        vars.put("id", record.getId());
+        vars.put("entity_type", entityType);
+        vars.put("state", state);
+        vars.put("state_label", stateLabel);
+        vars.put("display_name", displayName);
+
+        EntityDefinition.NotificationDef n = stateDef.getNotification();
+        String title = render(n != null && n.getTitle() != null ? n.getTitle() : DEFAULT_TITLE, vars);
+        String body = render(n != null && n.getBody() != null ? n.getBody() : DEFAULT_BODY, vars);
+
+        Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("event_type", entityType + "." + state);
-        payload.put("owner_id", ownerId(record));
-        payload.put("status", state);
-        payload.put("request_id", record.getId());
-        kafkaTemplate.send("requests.events", record.getId(), payload);
+        payload.put("entity_type", entityType);
+        payload.put("entity_id", record.getId());
+        payload.put("state", state);
+        payload.put("state_label", stateLabel);
+        payload.put("tone", stateDef.getTone());
+        payload.put("display_name", displayName);
+        payload.put("owner_id", ownerId(record, def));
+        payload.put("title", title);
+        payload.put("body", body);
+        payload.put("data", data);
+        return payload;
+    }
+
+    /** Replaces {name} placeholders from vars; unknown ones render empty. */
+    static String render(String template, Map<String, Object> vars) {
+        Matcher m = PLACEHOLDER.matcher(template);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            Object v = vars.get(m.group(1));
+            m.appendReplacement(out, Matcher.quoteReplacement(v != null ? String.valueOf(v) : ""));
+        }
+        m.appendTail(out);
+        return out.toString().replaceAll(" {2,}", " ").trim();
     }
 
     /**
-     * notification-service's consumers always key on an "owner_id" payload field,
-     * but the source entity's own field for that id varies per industry (e.g.
-     * "citizen_id" for city, "passenger_id" for airport) — reuses
-     * generator.ownerField (the existing owner-entity-linking concept) to resolve
-     * it. No industry-specific default: an entity type that omits ownerField gets
-     * a null id (notification-service already drops those) with a loud warning,
-     * rather than silently guessing a field name that happens to be right for one
-     * industry and wrong for others.
+     * The owner id: the declared generator.ownerField's value in `data` when
+     * present, otherwise the record's built-in `owner_id` column (what
+     * portal-created entities carry). Null for unowned (e.g. generated)
+     * instances -- the event still goes out for ops feeds, and
+     * notification-service just skips the per-owner inbox.
      */
-    private String ownerField(String entityType) {
-        var def = configLoader.getAllDefinitions().get(entityType);
-        var gen = def != null ? def.getGenerator() : null;
-        return gen != null ? gen.getOwnerField() : null;
-    }
-
-    /**
-     * The owner id for the payload: the declared ownerField's value in `data` when
-     * present, otherwise the record's built-in `owner_id` column. That column is
-     * what portal-created entities carry (EntityFactory sets it from the
-     * `owner_id` override), and `ownerField: owner_id` names the column, not a
-     * `data` key -- reading only `data` dropped every notification for such configs.
-     */
-    private Object ownerId(EntityRecord record) {
-        String field = ownerField(record.getEntityType());
+    private Object ownerId(EntityRecord record, EntityDefinition def) {
+        var gen = def.getGenerator();
+        String field = gen != null ? gen.getOwnerField() : null;
         Object fromData = field != null ? record.getField(field) : null;
         if (fromData != null) return fromData;
         if (record.getOwnerId() != null) return record.getOwnerId();
-        log.warn("entityType={} id={} has no owner (generator.ownerField={}, owner_id column empty) "
-                        + "— notification-service will drop this event",
+        log.debug("entityType={} id={} has no owner (generator.ownerField={}) -- no inbox message",
                 record.getEntityType(), record.getId(), field);
         return null;
     }

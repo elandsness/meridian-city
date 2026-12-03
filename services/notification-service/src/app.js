@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * Meridian City Notification Service
+ * Meridian Notification Service
  *
  * Express HTTP server with:
  *   - GET  /health
@@ -10,8 +10,8 @@
  *   - DELETE /api/v1/notifications        (demo reset)
  *   - GET  /api/v1/notifications/stream   (SSE real-time push)
  *
- * Kafka consumer (kafkajs) subscribes to:
- *   - requests.events
+ * Kafka consumer (kafkajs) subscribes to the single entity-events topic
+ * (KAFKA_TOPIC_ENTITY_EVENTS) -- see src/kafka.js.
  *
  * Startup is non-fatal if Kafka is unreachable — HTTP endpoints work
  * immediately; the Kafka consumer logs the error and gives up retrying.

@@ -3,6 +3,7 @@ package com.meridian.journey.messaging;
 import com.meridian.journey.domain.Journey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
@@ -10,19 +11,21 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Publishes journey lifecycle events to Kafka (journey.events). Consumed by
- * notification-service (per-citizen inbox) and analytics. camelCase payloads (Java/Node convention).
+ * Publishes journey lifecycle events to Kafka. Topic name comes from
+ * KAFKA_TOPIC_JOURNEY_EVENTS (Helm: kafka.topics.journeyEvents, provisioned only
+ * when journeyService is enabled). camelCase payloads (Java/Node convention).
  */
 @Component
 public class JourneyEventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(JourneyEventPublisher.class);
-    private static final String TOPIC = "journey.events";
-
     private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final String topic;
 
-    public JourneyEventPublisher(KafkaTemplate<String, Object> kafkaTemplate) {
+    public JourneyEventPublisher(KafkaTemplate<String, Object> kafkaTemplate,
+                                 @Value("${KAFKA_TOPIC_JOURNEY_EVENTS:journey.events}") String topic) {
         this.kafkaTemplate = kafkaTemplate;
+        this.topic = topic;
     }
 
     public void publishJourneyEvent(String eventType, Journey journey) {
@@ -36,7 +39,7 @@ public class JourneyEventPublisher {
     }
 
     private void send(String key, Map<String, Object> event) {
-        kafkaTemplate.send(TOPIC, key, event).whenComplete((result, ex) -> {
+        kafkaTemplate.send(topic, key, event).whenComplete((result, ex) -> {
             if (ex != null) {
                 log.warn("Failed to publish journey event {} key={}: {}",
                         event.get("eventType"), key, ex.getMessage());

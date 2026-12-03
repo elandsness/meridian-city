@@ -119,6 +119,9 @@ public class EntityEngineService {
         entityFactory.scheduleNext(record, def);
         repository.save(record);
         entityFactory.recordCreation(record, def);
+        // A notify state can be the initial one (e.g. "submitted"); without this,
+        // only transitions published and that notification never went out.
+        kafkaPublisher.publish(record);
         return record;
     }
 

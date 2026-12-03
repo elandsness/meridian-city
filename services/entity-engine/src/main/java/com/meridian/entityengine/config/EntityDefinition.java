@@ -58,10 +58,32 @@ public class EntityDefinition {
         private String glyph;
         private String kpiField;
         private boolean externallyTriggered;
-        // Reaching this state publishes a generic owner-facing notification
-        // (EntityKafkaPublisher -> "requests.events" -> notification-service).
-        // Config-driven on purpose: no entity type or state *name* is special-cased.
+        // Reaching this state (including being created in it) publishes an
+        // entity lifecycle event to the entity-events topic
+        // (EntityKafkaPublisher -> KAFKA_TOPIC_ENTITY_EVENTS -> notification-service),
+        // which becomes an owner-facing inbox message. Config-driven on purpose:
+        // no entity type or state *name* is special-cased in code.
         private boolean notify;
+        // Optional inbox copy for that message. Setting it implies notify: true.
+        // Omitted -> a generic "<Display Name>: <State Label>" message.
+        private NotificationDef notification;
+
+        public boolean notifies() {
+            return notify || notification != null;
+        }
+    }
+
+    /**
+     * Owner-facing inbox copy for a notify state. `title`/`body` are templates:
+     * `{field}` is replaced with that entity field's value, plus the built-ins
+     * `{id}`, `{entity_type}`, `{state}`, `{state_label}`, `{display_name}`.
+     * Unknown placeholders render empty.
+     */
+    @Data
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class NotificationDef {
+        private String title;
+        private String body;
     }
 
     @Data

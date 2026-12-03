@@ -188,7 +188,8 @@ spec:
               value: {{ .Values.opsEntityService.serviceRole | quote }}
             - name: KAFKA_GROUP_ID
               value: "ops-entity-service-group"
-            # Kafka bridge: listen to iot.anomalies and create incident entities.
+            # Kafka trigger bridge: consumes every topic the owned entity types declare
+            # under triggers.kafka[] (none declared = no consumer started).
             - name: KAFKA_TRIGGERS_ENABLED
               value: "true"
             - name: SPRING_KAFKA_BOOTSTRAP_SERVERS

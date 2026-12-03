@@ -5,23 +5,17 @@
 
 ## Role
 
-Consumes IoT anomaly and service request events from Kafka and delivers in-app notifications to the ops dashboard via Server-Sent Events (SSE).
+Industry-agnostic notification delivery. Consumes the single entity-events topic
+(`KAFKA_TOPIC_ENTITY_EVENTS`, default `entity.events`) and, for each event that
+carries a `title`:
 
-## Responsibilities
+- pushes it to an in-memory ring buffer streamed to the ops dashboard via SSE, and
+- inserts it into the owner's Postgres-backed inbox when it has an `owner_id`.
 
-- Kafka consumer: `iot.anomalies`, `requests.events`, `notifications.outbound`
-- Store recent notifications in memory (ring buffer, last 500)
-- Serve live notification stream via SSE: `GET /api/v1/notifications/stream`
-- REST endpoint for recent notification history
-
-## Notification types
-
-| Kafka topic | Notification |
-|---|---|
-| `iot.anomalies` | "⚠ IoT Anomaly: Building 07 HVAC temperature 87°C" |
-| `requests.events` (submitted) | "New service request req-00901 submitted" |
-| `requests.events` (resolved) | "Service request req-00456 resolved" |
-| `notifications.outbound` | City-ops-generated alerts |
+The service contains no entity types, states, or message text. The entity engine
+renders `title`/`body` from the industry config
+(`entities.<type>.states.<state>.notification`) before publishing. Events without
+a `title` (plain lifecycle signals) are ignored.
 
 ## Key endpoints
 
