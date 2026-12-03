@@ -48,6 +48,25 @@ app.kubernetes.io/version: {{ .Values.global.imageTag | trunc 63 | quote }}
 {{- end }}
 
 {{/*
+Pod-template annotations shared by every app workload. On GKE Autopilot the
+cluster autoscaler continuously consolidates nodes and evicts pods to do it
+("deleting pod for node scale down"); a demo then loses its entity services --
+slow JVM starts -- every few minutes and the portal goes blank. safe-to-evict
+"false" makes the autoscaler leave these pods (and so their node) alone. It does
+not block rollouts, `kubectl drain`, or GKE node upgrades. Trade-off: fewer
+consolidations, so possibly an extra node. Turn off with
+global.autoscaler.preventScaleDownEviction=false.
+Usage (under spec.template.metadata.annotations):
+  {{- include "meridian.podAnnotations" . | nindent 8 }}
+*/}}
+{{- define "meridian.podAnnotations" -}}
+{{- $as := .Values.global.autoscaler | default dict -}}
+{{- if or (not (hasKey $as "preventScaleDownEviction")) $as.preventScaleDownEviction -}}
+cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+{{- end }}
+{{- end }}
+
+{{/*
 Selector labels for a given component.
 Usage: include "meridian.selectorLabels" (dict "component" "citizen-service" "context" $)
 */}}

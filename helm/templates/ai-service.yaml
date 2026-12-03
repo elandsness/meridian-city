@@ -14,6 +14,8 @@ spec:
       app: ai-service
   template:
     metadata:
+      annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
       labels:
         app: ai-service
         {{- include "meridian.labels" . | nindent 8 }}

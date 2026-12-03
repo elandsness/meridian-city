@@ -17,6 +17,13 @@ appImageRegistry: "ghcr.io/your-org/meridian-city-platform"
 global:
   localMode: false
   imageTag: "latest"
+  # GKE Autopilot's autoscaler keeps consolidating nodes, evicting pods as it goes;
+  # the entity services (slow JVM start) then drop out every few minutes and the
+  # portal loses its dynamic data. true annotates every app pod
+  # cluster-autoscaler.kubernetes.io/safe-to-evict: "false" (see
+  # meridian.podAnnotations in _helpers.tpl). Rollouts and node upgrades still work.
+  autoscaler:
+    preventScaleDownEviction: true
   # Namespace the instance's app resources deploy into. Leave empty to follow the
   # Helm release namespace (the `-n` flag) — scripts/deploy.sh installs each
   # instance into `meridian-<hash>`, so every install lands in its own namespace.
@@ -2056,6 +2063,10 @@ opentelemetry-collector:
   enabled: true
   mode: deployment
   replicaCount: 1
+  # Subchart pods can't use meridian.podAnnotations; mirrors
+  # global.autoscaler.preventScaleDownEviction (set false here too to turn it off).
+  podAnnotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
   image:
     repository: "otel/opentelemetry-collector-contrib"
   # Override config via external ConfigMap (see helm/templates/otel-configmap.yaml)

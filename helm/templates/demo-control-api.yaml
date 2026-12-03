@@ -15,6 +15,7 @@ spec:
   template:
     metadata:
       annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
         # The failure catalog (industry-config) and capability matrix are read once at
         # startup -- roll the pod whenever either changes.
         checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}

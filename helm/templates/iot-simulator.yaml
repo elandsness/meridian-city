@@ -15,6 +15,8 @@ spec:
       app: iot-simulator
   template:
     metadata:
+      annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
       labels:
         app: iot-simulator
         {{- include "meridian.labels" . | nindent 8 }}
