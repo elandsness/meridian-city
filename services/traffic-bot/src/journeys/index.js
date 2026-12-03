@@ -3,19 +3,30 @@
 const { JOURNEY_DEFINITIONS } = require('../journeyDefinitions')
 const { runGenericJourney } = require('../genericJourney')
 
-const REGISTRY = Object.entries(JOURNEY_DEFINITIONS).map(([key, def]) => ({
-  name: key,
-  key: key,
-  weight: def.weight,
-  run: () => runGenericJourney(def)
-}))
+const chatbot = require('./chatbot')
+
+const REGISTRY = [
+  ...Object.entries(JOURNEY_DEFINITIONS).map(([key, def]) => ({
+    name: key,
+    key: key,
+    weight: def.weight,
+    run: () => runGenericJourney(def)
+  })),
+  // Industry-agnostic: asks the assistant one of `industry.data.chatQuestions`.
+  // Lowest weight on purpose -- a thin, steady `meridian.chat` baseline for the
+  // llm-latency scenario at modest LLM cost. Named 'chatbot' because Demo
+  // Control's chat-traffic toggle looks it up by that name.
+  { name: 'chatbot', key: 'chatbot', weight: 5, run: chatbot.run },
+]
 
 const _overrides = {}
 
 // Every resolved definition comes from the active industry's flow list, so it is
 // on by default; Demo Control can toggle individual journeys off/on.
 function isEnabled(entry) {
-  return entry.key in _overrides ? _overrides[entry.key] : true
+  if (entry.key in _overrides) return _overrides[entry.key]
+  if (entry.key === 'chatbot') return process.env.SCENARIO_CHATBOT !== 'false'
+  return true
 }
 
 function buildPool() {

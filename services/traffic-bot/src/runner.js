@@ -26,6 +26,7 @@ const _state = {
   rpm_current:        0,
   journeys_completed: 0,
   journeys_failed:    0,
+  journeys_skipped:   0,
   started_at:         null,
 }
 
@@ -73,7 +74,13 @@ async function _runOne() {
   if (!journey) return
 
   try {
-    await journey.run()
+    const result = await journey.run()
+    if (result?.skipped) {
+      // Benign: type at its maxActive cap, or a required link target not there yet.
+      _state.journeys_skipped++
+      console.log(`[runner] – ${journey.name} skipped: ${result.skipped}`)
+      return
+    }
     _state.journeys_completed++
     console.log(`[runner] ✓ ${journey.name}  completed=${_state.journeys_completed}  failed=${_state.journeys_failed}`)
   } catch (err) {
@@ -137,7 +144,7 @@ function burst(durationMinutes = 2) {
 
 async function runScenario(scenarioName) {
   const journey = journeys.getJourney(scenarioName)
-  if (!journey) throw new Error(`Unknown scenario: "${scenarioName}". Valid: citizenRequest, accountCreation, browsing, chatbot`)
+  if (!journey) throw new Error(`Unknown scenario: "${scenarioName}". Valid: ${journeys.listJourneys().map(j => j.name).join(', ')}`)
   await journey.run()
   return { scenario: scenarioName, completed: true }
 }
@@ -159,6 +166,7 @@ function getStatus() {
     rpm_current:        _state.rpm_current,
     journeys_completed: _state.journeys_completed,
     journeys_failed:    _state.journeys_failed,
+    journeys_skipped:   _state.journeys_skipped,
     started_at:         _state.started_at,
     target_url:         config.TARGET_URL,
     journeys:           journeys.listJourneys(),

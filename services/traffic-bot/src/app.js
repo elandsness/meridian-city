@@ -92,7 +92,7 @@ app.listen(config.PORT, '0.0.0.0', () => {
   console.log(`[traffic-bot] Listening on :${config.PORT}`)
   console.log(`[traffic-bot] Target: ${config.TARGET_URL}`)
   console.log(`[traffic-bot] Rate: ${config.REQUESTS_PER_MINUTE} RPM`)
-  console.log(`[traffic-bot] Scenarios: ${JSON.stringify(config.SCENARIOS)}`)
+  console.log(`[traffic-bot] Flows: ${config.FLOW_IDS.join(", ") || "(none)"}`)
 
   // Auto-start — the demo control panel can stop/restart at will
   runner.start()
