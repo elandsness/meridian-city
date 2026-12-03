@@ -127,7 +127,12 @@ entities:
         label: "<Action label>"
         userTriggerable: true|false
         timer: { minSeconds: 30, maxSeconds: 120 } # MUST be present for auto-advance
-        when: { faultGate: "gate-name", probability: 0.15 } # probability of taking this branch if gate is enabled
+        when: { probability: 0.15 }      # OPTIONAL realistic branching (e.g. drop-offs) -- a filter, not a trigger
+        exception: "<kebab-name>"        # OPTIONAL: a business exception -- fires ONLY while a failure
+                                         # targets it (0% otherwise). `to` must be isError: true, the
+                                         # name unique across the industry, and the transition listed
+                                         # BEFORE its success sibling. (`when.faultGate` was removed --
+                                         # the validator rejects it.) See docs/failures.md.
         signal:                            # THE SEMANTIC BRIDGE
           eventType: "<event.type>"       # e.g. "passenger.boarded"
           correlationId: "<field_key>"    # e.g. "passenger.id"
@@ -195,7 +200,10 @@ passenger):
 ```
 
 Omit `filter` to link only to targets still in flight (the engine excludes the
-target's `terminal: true` states). With `required: true`, creates of this
+target's `terminal: true` states). Set `stateNotIn` explicitly when the target
+you want is one that has *finished* — e.g. a card payment should link to an
+account that reached its terminal `funded` state, so exclude only the
+not-yet-open states instead (see `values-bank.yaml`). With `required: true`, creates of this
 entity wait (the generator retries each tick) until a candidate exists — so
 the target entity needs its own generator or other source of instances.
 
@@ -241,6 +249,15 @@ looks like it should copy the value, but actually writes the literal string
    or sees) → `customer`. Ops-facing (something the operations team manages)
    → `ops`.
 10. **IoT Fleet Leak:** the `iot.deviceTypes` block is a YAML list, not a map. Helm replaces lists wholesale. If you omit the `iot:` block, you inherit City's fleet (Vehicles, Buildings, Machines) verbatim. You MUST either define your own `iot.deviceTypes` or explicitly set `iot.enabled: false` to avoid leaking City assets into your industry.
+11. **ONE TIMER PER STATE:** when an entity enters a state, the engine schedules the
+    next move using the timer of the **first** auto (non-`userTriggerable`)
+    transition declared from that state; at that time it picks whichever sibling
+    matches. Since an `exception:` transition must be listed before its success
+    sibling, the exception's timer paces the success path too — give sibling
+    transitions from the same state the **same** timer, or the success branch's
+    timer is silently ignored.
+12. **FAILURE STEPS ARE CUMULATIVE:** every action from a fired `failures.catalog`
+    step stays active until the failure clears; later steps add to it.
 
 ---
 
@@ -256,8 +273,11 @@ Continue with the standard Meridian sections:
   object with a required `id` key plus `template` and whatever that template
   needs (`entityType`, `entities: [...]`, etc.) — see `values-airport.yaml`'s
   `screens:`/`home:` blocks for worked examples of the real template catalog
-  (`welcome-hero`, `ticker`, `entity-grid-list`, `entity-map`,
-  `entity-journey`, …). Do not invent your own module shape.
+  (`welcome-hero`, `ticker`, `entity-list`, `entity-map`,
+  `entity-journey`, …). The authoritative list of template ids is the registry in
+  `frontends/public-portal/src/config/componentRegistry.jsx` — an id that isn't a key
+  there renders "Unknown component". `values-bank.yaml` and `values-shipping.yaml`
+  are further worked examples. Do not invent your own module shape.
   ops-dashboard is a fixed Command Center + Demo Control app — there's no `screens.ops`/
   `home.ops` to compose.
 - **home**: Define the public portal's home layout (same `screenList` shape as
@@ -271,6 +291,13 @@ Continue with the standard Meridian sections:
 - **routing**: Map request categories to departments (MUST include `other: "General Support"`,
   and MUST have one key for every entry in `terminology.requestCategories`).
 - **dynatrace**: Map fixed platform service keys to industry labels and list the flows to enable.
+- **failures**: The demoable problems Demo Control offers (`failures.catalog`).
+  The industry-neutral defaults are inherited from the base chart; add at
+  least one failure that tells this industry's story, staged in steps, ending
+  in a `business_exception` action that targets your `exception:` names, and
+  `null` out any default that doesn't fit. Full DSL (params, actions, fault
+  types, `dtEvents`) is in `docs/failures.md`; `values-airport.yaml`'s
+  `baggage-system-outage` is a worked example.
 
 ---
 
@@ -308,10 +335,15 @@ Before outputting, verify:
     `callService`'s `body`), does any value that should copy another field's
     data use `{ from: "<field_name>" }` — never a plain string, which is
     always a literal?
-13. **Fault Gate Mapping:** For every high-impact failure path, is the
-    transition gated behind a named `faultGate` rather than a bare
-    `probability`? (This allows the Demo Control panel to toggle the failure
-    at runtime.)
+13. **Business Exceptions:** Is every demoable error outcome a transition
+    with `exception: <name>` into an `isError: true` state, declared before its
+    success sibling, with a name unique across the industry — and no
+    `when.faultGate` anywhere (removed; the validator rejects it)? Does at
+    least one `failures.catalog` entry target those names with a
+    `business_exception` action, so Demo Control can actually trigger them?
+14. **Link Targets:** Does every `linkOnCreate` point `query.entity` at an
+    entity type that exists (not nulled out), and does every
+    `filter.stateNotIn` entry name a real state of that target?
 
 ---
 

@@ -1,0 +1,728 @@
+# =============================================================================
+# Tidewright Ocean Lines -- integrated ocean container carrier (fictional brand)
+# =============================================================================
+# Worked-example industry overlay. Deploy:
+#   ./scripts/deploy.sh install -f helm/values-custom.yaml -f helm/values-shipping.yaml
+#
+# Business flows (each one is an entity type, see `entities:` at the bottom):
+#   booking         customer  Booking -> space confirmed -> SI/VGM -> on board -> delivered
+#                             exception: cargo-rolled (overbooked sailing)
+#   container       ops       Physical box move, linked to a booking via linkOnCreate
+#                             exception: reefer-temperature-excursion (40RF boxes only)
+#   customs_entry   ops       Import customs clearance, linked to an in-transit booking
+#                             exception: customs-hold
+#   vessel_voyage   ops       Vessels gliding along the Lantern Pendulum service on a
+#                             world map (computed.position waypoints -> movement-service)
+#
+# Industry failures: reefer-power-failure (IoT -> business), peak-season-overbooking.
+# =============================================================================
+
+industry:
+  version: 1
+  id: shipping
+  primaryFlow: "booking"
+
+  company:
+    name: "Tidewright Ocean Lines"
+    short: "Tidewright"
+    tagline: "Every box, every tide, accounted for."
+    assistant:
+      name: "Bosun"
+      persona: "Tidewright's shipment-tracking assistant"
+      supportPhone: "1-555-TIDE-BOX (1-555-843-3269)"
+      systemPrompt: |
+        You are Bosun, the virtual assistant for Tidewright Ocean Lines, an ocean
+        container carrier. Help shippers and consignees track bookings and containers,
+        explain cut-offs (documentation, VGM, port), demurrage and detention, reefer
+        settings, and customs status. Refer to users as shippers. Be warm, plain-spoken
+        and precise; a light nautical turn of phrase is welcome, jargon is not.
+
+  theme:
+    colors:
+      brand: "#0F4C5C"        # deep teal ink
+      brandDeep: "#0A3440"
+      brandSoft: "#1F7A8C"
+      brandTint: "#E3F1F3"
+      accent: "#FF7A59"       # signal-buoy coral
+      accentSoft: "#FFA58C"
+      accentInk: "#4A1607"
+    # logo / favicon intentionally omitted: the branding-provisioner Job generates an
+    # on-brand mark from colors.brand + company.name (and `icon`, below) at deploy time.
+    icon: "⚓"
+
+  # `terminology` is a MAP, so Helm deep-merges it with the city base: every city
+  # noun not overridden here (customer, incident, workOrder, asset, ...) would leak
+  # through. Override all of them.
+  terminology:
+    customer: "Shipper"
+    customerPlural: "Shippers"
+    request: "Support case"
+    requestPlural: "Support cases"
+    incident: "Disruption"
+    incidentPlural: "Disruptions"
+    workOrder: "Terminal job"
+    asset: "Equipment"
+    assetPlural: "Equipment"
+    requestCategories: ["booking-amendment", "cargo-tracking", "documentation", "demurrage-detention", "reefer-support", "cargo-claim", "other"]
+
+  # `iot.deviceTypes` is a LIST, so it replaces the city fleet wholesale.
+  iot:
+    enabled: true
+    tickIntervalMs: 30000
+    deviceTypes:
+      - type: "reefer_container"
+        displayName: "Reefer Container"
+        count: 40
+        tickIntervalMs: 15000
+        metrics:
+          # Chilled cold chain (pharma / produce). `steady` holds near the midpoint,
+          # so an `absolute` anomaly shifts it cleanly without compounding.
+          - { name: "iot.reefer.supply_air_temp", unit: "Cel", min: 2, max: 6, pattern: "steady" }
+          - { name: "iot.reefer.return_air_temp", unit: "Cel", min: 3, max: 8, pattern: "steady" }
+          - { name: "iot.reefer.power_draw", unit: "kW", min: 3, max: 7, pattern: "driftRandom" }
+          - { name: "iot.reefer.relative_humidity", unit: "%", min: 80, max: 95, pattern: "driftRandom" }
+        logs:
+          emitProbabilityPerTick: 0.05
+          messages:
+            - { level: "info", template: "Reefer {device_id} pre-trip inspection passed" }
+            - { level: "info", template: "Reefer {device_id} defrost cycle completed" }
+            - { level: "warn", template: "Reefer {device_id} supply-air sensor drift detected, recalibrating" }
+      - type: "quay_crane"
+        displayName: "Ship-to-Shore Crane"
+        count: 8
+        metrics:
+          - { name: "iot.crane.moves_per_hour", unit: "{moves}/h", min: 24, max: 36, pattern: "steady" }
+          - { name: "iot.crane.hoist_motor_temp", unit: "Cel", min: 45, max: 80, pattern: "driftRandom" }
+          - { name: "iot.crane.wind_speed", unit: "m/s", min: 2, max: 14, pattern: "cyclic", periodSeconds: 1800 }
+        logs:
+          emitProbabilityPerTick: 0.05
+          messages:
+            - { level: "info", template: "Crane {device_id} completed twin-lift cycle" }
+        children:
+          - type: "spreader"
+            displayName: "Crane Spreader"
+            countPerParent: 1
+            metrics:
+              - { name: "iot.spreader.load_tonnes", unit: "t", min: 2, max: 60, pattern: "driftRandom" }
+              - { name: "iot.spreader.hydraulic_pressure", unit: "bar", min: 180, max: 220, pattern: "steady" }
+      - type: "terminal_gate"
+        displayName: "OCR Gate Lane"
+        count: 6
+        metrics:
+          - { name: "iot.gate.transactions_per_hour", unit: "{trucks}/h", min: 30, max: 90, pattern: "cyclic", periodSeconds: 3600 }
+          - { name: "iot.gate.ocr_read_accuracy", unit: "%", min: 95, max: 99.8, pattern: "steady" }
+
+  screens:
+    public:
+      - "home"
+      - id: "bookings"
+        label: "Bookings"
+        template: "entity-list"
+        entityType: "booking"
+        fields: ["shipper", "route", "commodity", "freight_charge_usd"]
+        filters:
+          - { id: "at-sea", label: "At sea", match: { field: "state", in: ["loaded_on_board", "in_transit"] } }
+          - { id: "rolled", label: "Rolled", match: { field: "state", equals: "rolled" } }
+      - id: "containers"
+        label: "Container tracking"
+        template: "entity-list"
+        entityType: "container"
+        fields: ["container_number", "container_type", "booking_id", "terminal", "vgm_kg"]
+        filters:
+          - { id: "reefers", label: "Reefers", match: { field: "container_type", equals: "40RF" } }
+      - id: "customs"
+        label: "Customs"
+        template: "entity-list"
+        entityType: "customs_entry"
+        fields: ["booking_id", "hs_code", "port_of_entry", "broker", "duty_usd"]
+      - id: "fleet"
+        label: "Fleet map"
+        template: "entity-map"
+        entityType: "vessel_voyage"
+        title: "Lantern Pendulum -- live fleet"
+        labelField: "vessel_name"
+        viewBox: "30 40 770 280"
+        background: &lane_map
+          kind: "shapes"
+          shapes:
+            - { type: "rect", x: 30, "y": 40, width: 770, height: 280, fill: "#0A3440" }
+            # Region labels
+            - { type: "text", x: 110, "y": 58, text: "EUROPE", fill: "#4B7F8C", fontSize: 10, textAnchor: "middle" }
+            - { type: "text", x: 135, "y": 230, text: "AFRICA", fill: "#4B7F8C", fontSize: 10, textAnchor: "middle" }
+            - { type: "text", x: 270, "y": 300, text: "INDIAN OCEAN", fill: "#4B7F8C", fontSize: 10, textAnchor: "middle" }
+            - { type: "text", x: 330, "y": 120, text: "ASIA", fill: "#4B7F8C", fontSize: 10, textAnchor: "middle" }
+            - { type: "text", x: 600, "y": 200, text: "PACIFIC OCEAN", fill: "#4B7F8C", fontSize: 10, textAnchor: "middle" }
+            - { type: "text", x: 760, "y": 95, text: "N. AMERICA", fill: "#4B7F8C", fontSize: 10, textAnchor: "middle" }
+            # Service lane -- same coordinates as vessel_voyage.computed.position.waypoints
+            - { type: "line", x1: 95.8, "y1": 75.4, x2: 79.2, "y2": 82.5, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 79.2, "y1": 82.5, x2: 68.1, "y2": 90.4, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 68.1, "y1": 90.4, x2: 55.6, "y2": 110.4, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 55.6, "y1": 110.4, x2: 56.9, "y2": 138.3, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 56.9, "y1": 138.3, x2: 67.8, "y2": 141.9, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 67.8, "y1": 141.9, x2: 113.9, "y2": 135.4, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 113.9, "y1": 135.4, x2: 150.0, "y2": 150.0, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 150.0, "y1": 150.0, x2: 173.1, "y2": 161.2, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 173.1, "y1": 161.2, x2: 173.8, "y2": 167.1, stroke: "#FFA58C", strokeWidth: 2, strokeDasharray: "2,2" }
+            - { type: "line", x1: 173.8, "y1": 167.1, x2: 187.5, "y2": 200.0, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 187.5, "y1": 200.0, x2: 203.9, "y2": 239.2, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 203.9, "y1": 239.2, x2: 222.2, "y2": 237.5, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 222.2, "y1": 237.5, x2: 263.9, "y2": 250.0, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 263.9, "y1": 250.0, x2: 307.2, "y2": 268.8, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 307.2, "y1": 268.8, x2: 348.6, "y2": 265.8, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 348.6, "y1": 265.8, x2: 362.5, "y2": 279.2, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 362.5, "y1": 279.2, x2: 371.7, "y2": 286.2, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 371.7, "y1": 286.2, x2: 386.1, "y2": 258.3, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 386.1, "y1": 258.3, x2: 394.4, "y2": 233.3, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 394.4, "y1": 233.3, x2: 415.3, "y2": 193.8, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 415.3, "y1": 193.8, x2: 420.8, "y2": 161.7, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 420.8, "y1": 161.7, x2: 443.1, "y2": 150.0, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 443.1, "y1": 150.0, x2: 475.0, "y2": 118.8, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 475.0, "y1": 118.8, x2: 541.7, "y2": 95.8, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 541.7, "y1": 95.8, x2: 611.1, "y2": 91.7, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 611.1, "y1": 91.7, x2: 680.6, "y2": 108.3, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            - { type: "line", x1: 680.6, "y1": 108.3, x2: 755.0, "y2": 151.2, stroke: "#3E7C8A", strokeWidth: 1.5, strokeDasharray: "5,4" }
+            # Ports of call
+            - { type: "circle", cx: 95.8, cy: 75.4, r: 4, fill: "#FF7A59" }
+            - { type: "text", x: 104, "y": 72, text: "Rotterdam", fill: "#E3F1F3", fontSize: 10 }
+            - { type: "circle", cx: 173.1, cy: 161.2, r: 3, fill: "#FFA58C" }
+            - { type: "text", x: 181, "y": 158, text: "Suez Canal", fill: "#E3F1F3", fontSize: 10 }
+            - { type: "circle", cx: 371.7, cy: 286.2, r: 4, fill: "#FF7A59" }
+            - { type: "text", x: 380, "y": 298, text: "Singapore", fill: "#E3F1F3", fontSize: 10 }
+            - { type: "circle", cx: 420.8, cy: 161.7, r: 4, fill: "#FF7A59" }
+            - { type: "text", x: 429, "y": 174, text: "Shanghai", fill: "#E3F1F3", fontSize: 10 }
+            - { type: "circle", cx: 755.0, cy: 151.2, r: 4, fill: "#FF7A59" }
+            - { type: "text", x: 748, "y": 168, text: "Los Angeles", fill: "#E3F1F3", fontSize: 10, textAnchor: "middle" }
+      - id: "service-requests"
+        label: "Help & claims"
+      - "messages"
+      - "my-account"
+
+  home:
+    public:
+      # Rule P7: generated flavor ticker leads the home page.
+      - id: "harborband"
+        template: "ticker"
+        height: "slim"
+        position: "full"
+        label: "⚓ HARBOR BUZZ"
+        items:
+          - "Container Ship Parallel-Parks Into Berth 7 On First Try, Tugboats Applaud Politely"
+          - "Reefer Of Bananas Arrives At Exactly 13.0°C, Bananas Reportedly 'Thrilled To Be Here'"
+          - "Shipper Submits VGM Two Full Days Before Cut-Off; Documentation Team Requests A Moment To Process Their Feelings"
+          - "Ship's Cat Promoted To Chief Morale Officer After Flawless Suez Transit"
+          - "Crane Operator Logs 36 Moves In An Hour, Insists It Was 'Just Stretching'"
+          - "Empty Container Returned Clean, Dry And Early; Depot Staff Suspect A Prank"
+          - "Harbor Pilot Climbs Rope Ladder So Gracefully Crew Requests An Encore"
+          - "Bosun Explains Demurrage Versus Detention, Entire Call Center Finally Understands"
+      - id: "tidewright-hero"
+        template: "welcome-hero"
+        position: "full"
+      - id: "fleet-home"
+        template: "entity-map"
+        entityType: "vessel_voyage"
+        title: "Live fleet -- Lantern Pendulum service"
+        position: "full"
+        viewBox: "30 40 770 280"
+        background: *lane_map
+      - id: "service-advisories"
+        template: "announcements"
+        title: "Service advisories"
+        items:
+          - { title: "Lantern Pendulum on schedule", body: "Week 49 sailings from Rotterdam and Singapore are departing within their berth windows.", tone: "green" }
+          - { title: "Reefer cut-off reminder", body: "Reefer cargo must gate in 24h before vessel cut-off with setpoint declared on the SI.", tone: "amber" }
+          - { title: "Peak season surcharge", body: "Transpacific eastbound bookings carry the seasonal PSS until further notice.", tone: "blue" }
+      - id: "port-clocks"
+        template: "clock-widget"
+        timezones:
+          - { tz: "Europe/Amsterdam", label: "Rotterdam" }
+          - { tz: "Asia/Singapore", label: "Singapore" }
+          - { tz: "Asia/Shanghai", label: "Shanghai" }
+          - { tz: "America/Los_Angeles", label: "Los Angeles" }
+      - id: "bookings-home"
+        template: "entity-list"
+        entityType: "booking"
+        position: "full"
+        fields: ["shipper", "route", "commodity"]
+      - "chat-teaser"
+
+  # Backend-only demo-data pools (traffic-bot, workflow-service, ai-service).
+  data:
+    zones: ["rotterdam-maasvlakte", "suez-transit", "singapore-pasir-panjang", "shanghai-yangshan", "los-angeles-san-pedro"]
+    requestTemplates:
+      - { category: "booking-amendment", title: "Change vessel on booking", description: "Please move booking to next week's Lantern Pendulum sailing; factory delay." }
+      - { category: "cargo-tracking", title: "Container not showing discharged", description: "Vessel arrived in Los Angeles yesterday but my 40HC still shows loaded." }
+      - { category: "documentation", title: "Bill of lading correction", description: "Consignee address on draft B/L is wrong; need it amended before issuance." }
+      - { category: "demurrage-detention", title: "Disputed detention invoice", description: "Detention billed for 6 days but the empty was returned within free time." }
+      - { category: "reefer-support", title: "Reefer setpoint check", description: "Please confirm the reefer is running at +2°C, cargo is temperature-sensitive vaccines." }
+      - { category: "cargo-claim", title: "Damaged cargo on delivery", description: "Two pallets crushed on arrival; photos and survey report attached." }
+      - { category: "other", title: "Sailing schedule request", description: "Looking for the Q1 schedule for Singapore to Los Angeles." }
+    chatQuestions:
+      - "Where is my container right now?"
+      - "What is the VGM cut-off for my booking?"
+      - "Why was my cargo rolled to the next sailing?"
+      - "What is the difference between demurrage and detention?"
+      - "Is my reefer holding its setpoint?"
+      - "Has my import cleared customs in Los Angeles?"
+
+  # Every requestCategories key has a routing entry and vice versa (incl. `other`).
+  routing:
+    "booking-amendment": "Customer Service - Bookings"
+    "cargo-tracking": "Customer Service - Visibility Desk"
+    "documentation": "Documentation Center (B/L & SI)"
+    "demurrage-detention": "D&D Billing Team"
+    "reefer-support": "Reefer Management Center"
+    "cargo-claim": "Cargo Claims"
+    "other": "General Support"
+
+  dynatrace:
+    serviceNames:
+      "customer-entity-service": "Booking & Shipper Platform"
+      "ops-entity-service": "Ocean & Terminal Operations"
+      "identity-service": "Shipper Accounts"
+      "api-gateway": "Tidewright Digital Gateway"
+      "notification-service": "Shipment Alerts"
+      "workflow-service": "Customer Case Management"
+      "routing-service": "Case Routing"
+      "movement-service": "Vessel Position Tracking"
+    flowLabels:
+      "booking": "Booking to Delivery"
+      "container": "Container Move"
+      "customs_entry": "Import Customs Clearance"
+      "vessel_voyage": "Vessel Voyage (Lantern Pendulum)"
+    flows:
+      - "booking"
+      - "container"
+      - "customs_entry"
+      - "vessel_voyage"
+
+  # Browser-visible funnel list. `flows` is a list (replaced), but `flowLabels` is a
+  # MAP and deep-merges with the city base -- null the city labels explicitly.
+  analytics:
+    flows: ["booking", "container", "customs_entry", "vessel_voyage"]
+    flowLabels:
+      service-request: null
+      account-creation: null
+      purchase: null
+      tax-payment: null
+      booking: "Booking to Delivery"
+      container: "Container Move"
+      customs_entry: "Import Customs Clearance"
+      vessel_voyage: "Vessel Voyage (Lantern Pendulum)"
+
+  # Industry-neutral defaults (slowdown, 5xx, DB, memory, LLM, IoT, generic
+  # business-exceptions) are inherited from helm/values.yaml. This adds the
+  # shipping stories and drops the city-only payment composite.
+  failures:
+    catalog:
+      payment-processor-degradation: null
+
+      reefer-power-failure:
+        name: "Reefer Rack Power Failure"
+        description: "A firmware push to the yard's reefer power racks trips the feeds: reefer power draw drops to zero, supply-air temperatures climb, then chilled cargo starts failing its cold-chain check on board."
+        category: iot
+        params:
+          - { name: rate, label: "Affected reefers", type: number, min: 10, max: 100, step: 10, default: 50, unit: "%" }
+          - { name: temp_rise, label: "Temperature rise", type: number, min: 2, max: 20, step: 1, default: 9, unit: "°C" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          # Steps are cumulative: each fired step's actions stay active until the failure clears.
+          - at: 0
+            actions:
+              - type: iot_anomaly
+                rate: "$rate"
+                params: { device_type: reefer_container, metric: "iot.reefer.power_draw", magnitude: { type: setValue, value: 0 } }
+          - at: 60
+            actions:
+              - type: iot_anomaly
+                rate: "$rate"
+                params: { device_type: reefer_container, metric: "iot.reefer.supply_air_temp", magnitude: { type: absolute, value: "$temp_rise" } }
+          - at: 150
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [reefer-temperature-excursion] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: iot-simulator
+            title: "Reefer rack PDU firmware 4.1.0 pushed to Yard Block R"
+            properties: { "config.change": "reefer-rack-pdu firmware 4.0.7 -> 4.1.0" }
+
+      peak-season-overbooking:
+        name: "Peak-Season Overbooking"
+        description: "A capacity-allocation release slows booking confirmations, then the load-list optimizer starts rolling documented cargo to the next sailing -- freight revenue and the customer promise slip together."
+        category: business
+        params:
+          - { name: rate, label: "Rolled bookings", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: customer-entity-service, rate: 0.7, match: { entity_type: booking }, params: { delay_ms: 1800, jitter_ms: 400 } }
+          - at: 90
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [cargo-rolled] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: customer-entity-service
+            title: "Capacity allocation engine v5.0 rollout"
+            properties: { "dt.event.deployment.version": "5.0.0", "dt.event.deployment.name": "capacity-allocation-engine" }
+
+  entities:
+    # The chart's base values.yaml (city) is merged UNDER this overlay. Null every
+    # city entity -- including service_request: redefining a base key deep-merges
+    # instead of replacing it. Shipping's own entities use new keys below.
+    citizen: null
+    service_request: null
+    bill: null
+    cart: null
+    incident: null
+    work_order: null
+
+    # -------------------------------------------------------------------------
+    # BOOKING -- the shipper's commercial flow, booking request to delivery.
+    # -------------------------------------------------------------------------
+    booking:
+      displayName: "Booking"
+      displayNamePlural: "Bookings"
+      idPrefix: "bkg"
+      domain: "customer"
+      fields:
+        # traffic-bot POSTs "Random <field> <n>" for every plain string field of
+        # every flow in dynatrace.flows -- enums keep its data on-brand.
+        shipper:
+          type: enum
+          required: true
+          values: ["Kowloon Kite Works", "Brightfield Orchards", "Nordhavn Furniture", "Saguaro Solar", "Pinewick Pharma", "Velvet Bean Coffee Co.", "Ironbark Tools", "Mango Moon Fruit Exporters"]
+        route:
+          type: enum
+          required: true
+          values: ["NLRTM → SGSIN", "NLRTM → CNSHA", "NLRTM → USLAX", "SGSIN → CNSHA", "SGSIN → USLAX", "CNSHA → USLAX"]
+        commodity:
+          type: enum
+          values: ["Furniture", "Solar modules", "Frozen seafood", "Bananas", "Vaccines", "Auto parts", "Green coffee", "Toys"]
+        container_count: { type: number }
+        freight_charge_usd: { type: number }
+      initial: "requested"
+      states:
+        requested: { label: "Booking Requested", tone: "slate", glyph: "📝" }
+        confirmed: { label: "Space Confirmed", tone: "blue", glyph: "✅", isKpi: true }
+        docs_submitted: { label: "SI & VGM Submitted", tone: "blue", glyph: "📄" }
+        loaded_on_board: { label: "Loaded On Board", tone: "amber", glyph: "🏗️" }
+        in_transit: { label: "In Transit", tone: "amber", glyph: "🌊" }
+        arrived_pod: { label: "Arrived at Port of Discharge", tone: "amber", glyph: "⚓" }
+        released: { label: "Released for Delivery", tone: "blue", glyph: "🔓" }
+        delivered: { label: "Delivered", tone: "green", glyph: "📦", terminal: true, isKpi: true, kpiField: "freight_charge_usd" }
+        rolled: { label: "Rolled to Next Sailing", tone: "red", glyph: "↪️", terminal: true, isError: true }
+        cancelled: { label: "Cancelled by Shipper", tone: "slate", terminal: true }
+      transitions:
+        # Realistic drop-off (not an error): ~6% of requests are withdrawn. Sibling
+        # timers match because the engine schedules a state's next tick from the
+        # FIRST auto transition listed for it.
+        - from: "requested"
+          to: "cancelled"
+          when: { probability: 0.06 }
+          timer: { minSeconds: 60, maxSeconds: 150 }
+          signal: { eventType: "booking.cancelled", correlationId: "booking.id" }
+        - from: "requested"
+          to: "confirmed"
+          timer: { minSeconds: 60, maxSeconds: 150 }
+          signal: { eventType: "booking.confirmed", correlationId: "booking.id" }
+        - from: "confirmed"
+          to: "docs_submitted"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "booking.docs_submitted", correlationId: "booking.id" }
+        # Business exception: 0% unless a failure targets cargo-rolled. Listed before its success sibling.
+        - from: "docs_submitted"
+          to: "rolled"
+          exception: cargo-rolled
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "booking.rolled", correlationId: "booking.id" }
+        - from: "docs_submitted"
+          to: "loaded_on_board"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "booking.loaded_on_board", correlationId: "booking.id" }
+        - from: "loaded_on_board"
+          to: "in_transit"
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "booking.in_transit", correlationId: "booking.id" }
+        - from: "in_transit"
+          to: "arrived_pod"
+          timer: { minSeconds: 240, maxSeconds: 420 }
+          signal: { eventType: "booking.arrived_pod", correlationId: "booking.id" }
+        - from: "arrived_pod"
+          to: "released"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "booking.released", correlationId: "booking.id" }
+        - from: "released"
+          to: "delivered"
+          timer: { minSeconds: 120, maxSeconds: 240 }
+          signal: { eventType: "booking.delivered", correlationId: "booking.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 20000
+        maxActive: 30
+        fields:
+          shipper: {}                     # enum: an (empty) hint unlocks its declared values
+          route: {}
+          commodity: {}
+          container_count: { min: 1, max: 12 }
+          freight_charge_usd: { min: 1800, max: 14500 }
+
+    # -------------------------------------------------------------------------
+    # CONTAINER -- the physical box, empty release to empty return. Each one
+    # belongs to a live booking (linkOnCreate). Reefers can hit a temperature
+    # excursion while on board.
+    # -------------------------------------------------------------------------
+    container:
+      displayName: "Container"
+      displayNamePlural: "Containers"
+      idPrefix: "ctr"
+      domain: "ops"
+      fields:
+        booking_id: { type: ref, entity: booking }
+        container_number:
+          type: enum
+          unique: true                   # no two active boxes share a number
+          values: ["TDWU 418226 3", "TDWU 502117 9", "TDWU 377410 2", "TDWU 645093 1", "TDWU 219884 6", "TDWU 731552 0", "TDWU 860247 5", "TDWU 154630 8", "TDWU 993371 4", "TDWU 287715 7", "TDWU 406582 2", "TDWU 578849 9", "TDWU 612034 1", "TDWU 745196 3", "TDWU 831470 6", "TDWU 920658 0", "TDWU 130927 5", "TDWU 264318 8", "TDWU 389051 4", "TDWU 473692 7", "TDWU 558203 2", "TDWU 699814 9", "TDWU 702466 1", "TDWU 816935 3", "TDWU 947120 6", "TDWU 051749 0", "TDWU 183262 5", "TDWU 326805 8", "TDWU 455378 4", "TDWU 590441 7", "TDWU 627903 2", "TDWU 768514 9", "TDWU 874036 1", "TDWU 905287 3", "TDWU 036690 6", "TDWU 142853 0", "TDWU 271946 5", "TDWU 398127 8", "TDWU 419560 4", "TDWU 584731 7", "TDWU 693028 2", "TDWU 720395 9", "TDWU 857642 1", "TDWU 968103 3", "TDWU 074516 6"]
+        container_type:
+          type: enum
+          values: ["20DV", "40DV", "40HC", "40RF"]
+        terminal:
+          type: enum
+          values: ["Rotterdam Maasvlakte", "Singapore Pasir Panjang", "Shanghai Yangshan", "Los Angeles San Pedro Bay"]
+        vgm_kg: { type: number }
+      initial: "empty_released"
+      states:
+        empty_released: { label: "Empty Released", tone: "slate", glyph: "📤" }
+        gated_in: { label: "Gated In (Full)", tone: "blue", glyph: "🚛" }
+        yard_stacked: { label: "Stacked in Yard", tone: "blue", glyph: "🧱" }
+        loaded: { label: "Loaded on Vessel", tone: "amber", glyph: "🏗️" }
+        discharged: { label: "Discharged", tone: "amber", glyph: "⚓" }
+        gated_out: { label: "Gated Out to Consignee", tone: "blue", glyph: "🚚" }
+        empty_returned: { label: "Empty Returned", tone: "green", glyph: "✅", terminal: true, isKpi: true }
+        temperature_excursion: { label: "Reefer Temperature Excursion", tone: "red", glyph: "🌡️", terminal: true, isError: true }
+      transitions:
+        - from: "empty_released"
+          to: "gated_in"
+          timer: { minSeconds: 60, maxSeconds: 150 }
+          signal: { eventType: "container.gated_in", correlationId: "container.id" }
+        - from: "gated_in"
+          to: "yard_stacked"
+          timer: { minSeconds: 45, maxSeconds: 120 }
+          signal: { eventType: "container.yard_stacked", correlationId: "container.id" }
+        - from: "yard_stacked"
+          to: "loaded"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "container.loaded", correlationId: "container.id" }
+        # Business exception, reefers only: `exception` AND `when` must both pass,
+        # so a dry box is never selected even while the failure is active.
+        - from: "loaded"
+          to: "temperature_excursion"
+          exception: reefer-temperature-excursion
+          when: { field: "container_type", equals: "40RF" }
+          timer: { minSeconds: 240, maxSeconds: 420 }
+          signal: { eventType: "container.temperature_excursion", correlationId: "container.id" }
+        - from: "loaded"
+          to: "discharged"
+          timer: { minSeconds: 240, maxSeconds: 420 }
+          signal: { eventType: "container.discharged", correlationId: "container.id" }
+        - from: "discharged"
+          to: "gated_out"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "container.gated_out", correlationId: "container.id" }
+        - from: "gated_out"
+          to: "empty_returned"
+          timer: { minSeconds: 120, maxSeconds: 240 }
+          signal: { eventType: "container.empty_returned", correlationId: "container.id" }
+      # Each new box links to a booking that has space confirmed but isn't finished.
+      # stateNotIn lists states of the TARGET (booking). With required: true, creates
+      # wait until such a booking exists (booking has its own generator).
+      linkOnCreate:
+        booking_id:
+          query:
+            entity: "booking"
+            filter: { stateNotIn: ["requested", "cancelled", "rolled", "delivered"] }
+          required: true
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 15000
+        maxActive: 40
+        fields:
+          # List form `[{ values: [...] }]`: the only hint form that honors `unique`,
+          # and the only way to weight an enum (40RF listed 3x, about 40% reefers).
+          container_number: [{ values: ["TDWU 418226 3", "TDWU 502117 9", "TDWU 377410 2", "TDWU 645093 1", "TDWU 219884 6", "TDWU 731552 0", "TDWU 860247 5", "TDWU 154630 8", "TDWU 993371 4", "TDWU 287715 7", "TDWU 406582 2", "TDWU 578849 9", "TDWU 612034 1", "TDWU 745196 3", "TDWU 831470 6", "TDWU 920658 0", "TDWU 130927 5", "TDWU 264318 8", "TDWU 389051 4", "TDWU 473692 7", "TDWU 558203 2", "TDWU 699814 9", "TDWU 702466 1", "TDWU 816935 3", "TDWU 947120 6", "TDWU 051749 0", "TDWU 183262 5", "TDWU 326805 8", "TDWU 455378 4", "TDWU 590441 7", "TDWU 627903 2", "TDWU 768514 9", "TDWU 874036 1", "TDWU 905287 3", "TDWU 036690 6", "TDWU 142853 0", "TDWU 271946 5", "TDWU 398127 8", "TDWU 419560 4", "TDWU 584731 7", "TDWU 693028 2", "TDWU 720395 9", "TDWU 857642 1", "TDWU 968103 3", "TDWU 074516 6"] }]
+          container_type: [{ values: ["20DV", "40DV", "40HC", "40HC", "40RF", "40RF", "40RF"] }]
+          terminal: {}
+          vgm_kg: { min: 4200, max: 29800 }
+
+    # -------------------------------------------------------------------------
+    # CUSTOMS ENTRY -- import clearance for cargo already on the water.
+    # -------------------------------------------------------------------------
+    customs_entry:
+      displayName: "Customs Entry"
+      displayNamePlural: "Customs Entries"
+      idPrefix: "cus"
+      domain: "ops"
+      fields:
+        booking_id: { type: ref, entity: booking }
+        hs_code:
+          type: enum
+          values: ["0803.90 Bananas", "3002.41 Vaccines", "9403.60 Wooden furniture", "8541.43 Solar modules", "0901.11 Coffee, not roasted", "8708.99 Vehicle parts", "9503.00 Toys", "0303.89 Frozen fish"]
+        port_of_entry:
+          type: enum
+          values: ["USLAX Los Angeles", "CNSHA Shanghai", "SGSIN Singapore"]
+        broker:
+          type: enum
+          values: ["Harborline Brokerage", "Quayside Customs Services", "Tidewright Customs Desk"]
+        declared_value_usd: { type: number }
+        duty_usd: { type: number }
+      initial: "filed"
+      states:
+        filed: { label: "Entry Filed", tone: "slate", glyph: "🗂️" }
+        risk_screened: { label: "Risk Screened", tone: "blue", glyph: "🛰️" }
+        duty_assessed: { label: "Duty Assessed", tone: "amber", glyph: "🧾" }
+        cleared: { label: "Cleared", tone: "green", glyph: "✅", terminal: true, isKpi: true, kpiField: "duty_usd" }
+        held: { label: "Customs Hold", tone: "red", glyph: "🚫", terminal: true, isError: true }
+      transitions:
+        - from: "filed"
+          to: "risk_screened"
+          timer: { minSeconds: 60, maxSeconds: 150 }
+          signal: { eventType: "customs_entry.risk_screened", correlationId: "customs_entry.id" }
+        # Business exception: 0% unless a failure targets customs-hold (e.g. the
+        # out-of-the-box "Business Exceptions" failure, which targets every exception).
+        - from: "risk_screened"
+          to: "held"
+          exception: customs-hold
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "customs_entry.held", correlationId: "customs_entry.id" }
+        - from: "risk_screened"
+          to: "duty_assessed"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "customs_entry.duty_assessed", correlationId: "customs_entry.id" }
+        - from: "duty_assessed"
+          to: "cleared"
+          timer: { minSeconds: 60, maxSeconds: 150 }
+          signal: { eventType: "customs_entry.cleared", correlationId: "customs_entry.id" }
+      # Link only to bookings whose cargo is on the water or just arrived.
+      linkOnCreate:
+        booking_id:
+          query:
+            entity: "booking"
+            filter: { stateNotIn: ["requested", "confirmed", "docs_submitted", "released", "delivered", "rolled", "cancelled"] }
+          required: true
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 30000
+        maxActive: 15
+        fields:
+          hs_code: {}
+          port_of_entry: {}
+          broker: {}
+          declared_value_usd: { min: 12000, max: 480000 }
+          duty_usd: { min: 300, max: 38000 }
+
+    # -------------------------------------------------------------------------
+    # VESSEL VOYAGE -- one eastbound rotation of the Lantern Pendulum service
+    # (Rotterdam > Suez > Singapore > Shanghai > Los Angeles). Each state is a
+    # sea leg or port call; movement-service glides the vessel along that
+    # state's waypoint path for the state's duration. Coordinates match the
+    # `line` shapes in the fleet map background (screens.public "fleet").
+    # No glyphs: the map rotates glyph sprites to their heading, so vessels
+    # render as tone-colored dots instead.
+    # -------------------------------------------------------------------------
+    vessel_voyage:
+      displayName: "Vessel Voyage"
+      displayNamePlural: "Vessel Voyages"
+      idPrefix: "voy"
+      domain: "ops"
+      fields:
+        vessel_name:
+          type: enum
+          unique: true
+          values: ["Tidewright Halcyon", "Tidewright Corvina", "Tidewright Larkspur", "Tidewright Saltmarsh", "Tidewright Kittiwake", "Tidewright Marram", "Tidewright Bellbuoy", "Tidewright Pennant", "Tidewright Sounding", "Tidewright Fathom", "Tidewright Spindrift", "Tidewright Gannet"]
+        voyage_number:
+          type: enum
+          values: ["046E", "047E", "048E", "049E", "050E"]
+        vessel_class:
+          type: enum
+          values: ["Neo-Panamax 13,000 TEU", "ULCV 18,000 TEU", "ULCV 24,000 TEU"]
+      initial: "loading_rotterdam"
+      states:
+        loading_rotterdam: { label: "Working Cargo - Rotterdam", tone: "orange" }
+        sailing_to_suez: { label: "At Sea - to Suez", tone: "blue" }
+        transiting_suez: { label: "Suez Canal Transit", tone: "amber" }
+        sailing_to_singapore: { label: "At Sea - to Singapore", tone: "blue" }
+        calling_singapore: { label: "Port Call - Singapore", tone: "orange" }
+        sailing_to_shanghai: { label: "At Sea - to Shanghai", tone: "blue" }
+        calling_shanghai: { label: "Port Call - Shanghai", tone: "orange" }
+        crossing_pacific: { label: "Transpacific Crossing", tone: "blue" }
+        arrived_los_angeles: { label: "Arrived - Los Angeles", tone: "green", terminal: true, isKpi: true }
+      transitions:
+        - from: "loading_rotterdam"
+          to: "sailing_to_suez"
+          timer: { minSeconds: 45, maxSeconds: 90 }
+          signal: { eventType: "vessel_voyage.sailing_to_suez", correlationId: "vessel_voyage.id" }
+        - from: "sailing_to_suez"
+          to: "transiting_suez"
+          timer: { minSeconds: 120, maxSeconds: 160 }
+          signal: { eventType: "vessel_voyage.transiting_suez", correlationId: "vessel_voyage.id" }
+        - from: "transiting_suez"
+          to: "sailing_to_singapore"
+          timer: { minSeconds: 50, maxSeconds: 70 }
+          signal: { eventType: "vessel_voyage.sailing_to_singapore", correlationId: "vessel_voyage.id" }
+        - from: "sailing_to_singapore"
+          to: "calling_singapore"
+          timer: { minSeconds: 140, maxSeconds: 180 }
+          signal: { eventType: "vessel_voyage.calling_singapore", correlationId: "vessel_voyage.id" }
+        - from: "calling_singapore"
+          to: "sailing_to_shanghai"
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "vessel_voyage.sailing_to_shanghai", correlationId: "vessel_voyage.id" }
+        - from: "sailing_to_shanghai"
+          to: "calling_shanghai"
+          timer: { minSeconds: 80, maxSeconds: 110 }
+          signal: { eventType: "vessel_voyage.calling_shanghai", correlationId: "vessel_voyage.id" }
+        - from: "calling_shanghai"
+          to: "crossing_pacific"
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "vessel_voyage.crossing_pacific", correlationId: "vessel_voyage.id" }
+        - from: "crossing_pacific"
+          to: "arrived_los_angeles"
+          timer: { minSeconds: 180, maxSeconds: 240 }
+          signal: { eventType: "vessel_voyage.arrived_los_angeles", correlationId: "vessel_voyage.id" }
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          waypoints:
+            loading_rotterdam: [{ x: 95.8, "y": 75.4 }]
+            sailing_to_suez: [{ x: 95.8, "y": 75.4 }, { x: 79.2, "y": 82.5 }, { x: 68.1, "y": 90.4 }, { x: 55.6, "y": 110.4 }, { x: 56.9, "y": 138.3 }, { x: 67.8, "y": 141.9 }, { x: 113.9, "y": 135.4 }, { x: 150.0, "y": 150.0 }, { x: 173.1, "y": 161.2 }]
+            transiting_suez: [{ x: 173.1, "y": 161.2 }, { x: 173.8, "y": 167.1 }, { x: 187.5, "y": 200.0 }, { x: 203.9, "y": 239.2 }]
+            sailing_to_singapore: [{ x: 203.9, "y": 239.2 }, { x: 222.2, "y": 237.5 }, { x: 263.9, "y": 250.0 }, { x: 307.2, "y": 268.8 }, { x: 348.6, "y": 265.8 }, { x: 362.5, "y": 279.2 }, { x: 371.7, "y": 286.2 }]
+            calling_singapore: [{ x: 371.7, "y": 286.2 }]
+            sailing_to_shanghai: [{ x: 371.7, "y": 286.2 }, { x: 386.1, "y": 258.3 }, { x: 394.4, "y": 233.3 }, { x: 415.3, "y": 193.8 }, { x: 420.8, "y": 161.7 }]
+            calling_shanghai: [{ x: 420.8, "y": 161.7 }]
+            crossing_pacific: [{ x: 420.8, "y": 161.7 }, { x: 443.1, "y": 150.0 }, { x: 475.0, "y": 118.8 }, { x: 541.7, "y": 95.8 }, { x: 611.1, "y": 91.7 }, { x: 680.6, "y": 108.3 }, { x: 755.0, "y": 151.2 }]
+            arrived_los_angeles: [{ x: 755.0, "y": 151.2 }]
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 90000
+        maxActive: 5
+        fields:
+          vessel_name: [{ values: ["Tidewright Halcyon", "Tidewright Corvina", "Tidewright Larkspur", "Tidewright Saltmarsh", "Tidewright Kittiwake", "Tidewright Marram", "Tidewright Bellbuoy", "Tidewright Pennant", "Tidewright Sounding", "Tidewright Fathom", "Tidewright Spindrift", "Tidewright Gannet"] }]
+          voyage_number: {}
+          vessel_class: {}
+
+# -----------------------------------------------------------------------------
+# Outside `industry:` -- chart-level overrides.
+# -----------------------------------------------------------------------------
+# traffic-bot creates one instance per pick of EVERY flow in dynatrace.flows (on
+# top of each generator, uncapped by maxActive). At the default 8/min across four
+# flows that is ~2 new voyages a minute on one lane; halve it so the map stays legible.
+trafficBot:
+  config:
+    requestsPerMinute: 4

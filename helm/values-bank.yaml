@@ -1,0 +1,718 @@
+# Lanternwick Bank & Trust -- retail/commercial bank industry overlay.
+#
+#   ./scripts/deploy.sh install -f helm/values-custom.yaml -f helm/values-bank.yaml
+#
+# A worked example alongside values-airport.yaml. Four flows, chosen for a
+# Dynatrace business-observability story rather than for banking completeness:
+#
+#   customer_account  Digital account opening + KYC   (customer)  abandonment, KYC failures, deposits gathered
+#   card_payment      Card authorization -> settlement (customer)  approval rate, auth latency, payment volume
+#   fraud_alert       Fraud alert investigation        (ops)       spawned by card_payment, cascades back into it
+#   loan_application  Loan origination ("time to yes") (customer)  credit-check failures, funded volume
+#
+# Patterns this file demonstrates (see the inline comments where each is used):
+#   - every city base entity nulled; every kept entity has a `domain`
+#   - linkOnCreate with an explicit filter.stateNotIn (required and optional)
+#   - spawnLinked with { from: ... } copies, plus a cross-entity `transition`
+#     cascade (fraud_alert resolution releases or declines the held payment)
+#   - business exceptions (`exception:`) listed before their success siblings,
+#     targeted by two bank-specific failures with staged steps and dtEvents
+#   - kpiField on the terminal success state, so the Dynatrace flow KPI is a
+#     dollar sum (deposits, payment volume, fraud prevented, loans funded)
+#   - enum fields for categorical data (see the note above `entities:`)
+#   - an entity-map driven by computed.position (the lending pipeline)
+#   - an ATM fleet with child devices (cash cassettes) in iot.deviceTypes
+industry:
+  version: 1
+  id: bank
+  primaryFlow: "card_payment"
+
+  company:
+    name: "Lanternwick Bank & Trust"
+    short: "Lanternwick"
+    tagline: "Banking with the lights on."
+    assistant:
+      name: "Wick"
+      persona: "Lanternwick's friendly money concierge"
+      supportPhone: "1-555-LANTERN (1-555-526-8376)"
+      systemPrompt: |
+        You are Wick, the virtual assistant for Lanternwick Bank & Trust, a community
+        retail and commercial bank. You help customers with account opening, card
+        activity, fraud alerts, loan applications, and branch or ATM questions.
+        Be warm, candid, and brief -- the bank's motto is "Banking with the lights on",
+        so explain things plainly and never hide fees or next steps.
+        Never ask for or repeat a full card number, PIN, password, or one-time code.
+        If someone reports a lost card or suspected fraud, tell them to freeze the card
+        in the app and call 1-555-LANTERN right away. You do not give investment,
+        tax, or legal advice.
+
+  # Logo and favicon are intentionally omitted: the branding-provisioner Job
+  # generates an on-brand mark from colors.brand + company.name, and `icon`
+  # (optional) puts this emoji in the middle of it.
+  theme:
+    icon: "🏮"
+    colors:
+      brand: "#3B1F4A"       # aubergine
+      brandDeep: "#27132F"
+      brandSoft: "#6A3E7C"
+      brandTint: "#F3ECF6"
+      accent: "#C8792E"      # lantern copper
+      accentSoft: "#E3A15F"
+      accentInk: "#3A1F05"
+
+  # terminology is a MAP, so it deep-merges with the city base: override every
+  # base key (customer, request, incident, workOrder, asset, ...) or the city's
+  # wording ("Citizen") leaks through.
+  terminology:
+    customer: "Customer"
+    customerPlural: "Customers"
+    request: "Support case"
+    requestPlural: "Support cases"
+    incident: "Incident"
+    incidentPlural: "Incidents"
+    workOrder: "Case task"
+    asset: "ATM"
+    assetPlural: "ATMs"
+    requestCategories: ["card-issue", "dispute", "account-access", "lending", "fraud-report", "other"]
+
+  # ATM fleet + branch environment sensors. Defined (not disabled) so the
+  # iot-sensor-anomaly failure has a banking-flavored target, e.g. cash levels
+  # collapsing across the ATM fleet or a vault running warm.
+  iot:
+    enabled: true
+    tickIntervalMs: 30000
+    deviceTypes:
+      - type: "atm"
+        displayName: "ATM"
+        count: 24
+        metrics:
+          - { name: "iot.atm.cash_level", unit: "%", min: 5, max: 100, pattern: "driftRandom" }
+          - { name: "iot.atm.dispense_latency", unit: "ms", min: 600, max: 2400, pattern: "steady" }
+          - { name: "iot.atm.transactions", unit: "{count}", min: 0, max: 60, pattern: "cyclic", periodSeconds: 86400 }
+          - { name: "iot.atm.cabinet_temp", unit: "Cel", min: 18, max: 42, pattern: "steady" }
+        logs:
+          emitProbabilityPerTick: 0.08
+          messages:
+            - { level: "info", template: "ATM {device_id} cash cassettes replenished by armored courier" }
+            - { level: "info", template: "ATM {device_id} electronic journal uploaded to switch" }
+            - { level: "warn", template: "ATM {device_id} card reader retry threshold exceeded" }
+            - { level: "warn", template: "ATM {device_id} receipt paper low" }
+        children:
+          - type: "cash_cassette"
+            displayName: "Cash Cassette"
+            countPerParent: 4
+            metrics:
+              - { name: "iot.cassette.notes_remaining", unit: "{count}", min: 0, max: 2500, pattern: "driftRandom" }
+              - { name: "iot.cassette.pick_failures", unit: "{count}", min: 0, max: 5, pattern: "steady" }
+      - type: "branch"
+        displayName: "Branch Environment"
+        count: 8
+        metrics:
+          - { name: "iot.branch.vault_temp", unit: "Cel", min: 16, max: 24, pattern: "steady" }
+          - { name: "iot.branch.humidity", unit: "%", min: 30, max: 60, pattern: "cyclic", periodSeconds: 3600 }
+          - { name: "iot.branch.lobby_footfall", unit: "{count}", min: 0, max: 120, pattern: "cyclic", periodSeconds: 86400 }
+        logs:
+          emitProbabilityPerTick: 0.04
+          messages:
+            - { level: "info", template: "Branch {device_id} vault time-lock engaged for the night" }
+            - { level: "info", template: "Branch {device_id} night-drop box emptied" }
+
+  screens:
+    public:
+      - "home"
+      # entity-list, not entity-journey + ownerField: these are generated
+      # entities with no portal-created owner, so a "my accounts" view would
+      # always be empty. The list shows the live pipeline instead.
+      - id: "accounts"
+        label: "Account Openings"
+        template: "entity-list"
+        entityType: "customer_account"
+        fields: ["applicant_name", "product", "channel", "branch", "opening_deposit"]
+        filters:
+          - { id: "in-progress", label: "In progress", match: { field: "state", in: ["application_started", "identity_submitted", "kyc_screening", "approved"] } }
+          - { id: "funded", label: "Funded", match: { field: "state", equals: "funded" } }
+          - { id: "attention", label: "Needs attention", match: { field: "state", in: ["kyc_failed", "abandoned"] } }
+      - id: "card-activity"
+        label: "Card Activity"
+        template: "entity-list"
+        entityType: "card_payment"
+        fields: ["merchant", "amount", "channel", "card_type", "account_id"]
+        filters:
+          - { id: "review", label: "Under review", match: { field: "state", equals: "held_for_review" } }
+          - { id: "settled", label: "Settled", match: { field: "state", equals: "settled" } }
+          - { id: "declined", label: "Declined / blocked", match: { field: "state", in: ["auth_declined", "card_blocked"] } }
+      - id: "lending"
+        label: "Lending Pipeline"
+        template: "entity-map"
+        entityType: "loan_application"
+        title: "Lending Pipeline"
+        viewBox: "0 0 900 300"
+        labelField: "product"
+        background:
+          kind: "shapes"
+          shapes: &lendingPipelineShapes
+            - { type: "rect", x: 0, "y": 0, width: 900, height: 300, fill: "#1E1026", rx: 14 }
+            - { type: "text", x: 450, "y": 44, text: "Origination pipeline -- intake to funding", fill: "#E3A15F", fontSize: 15, textAnchor: "middle" }
+            - { type: "line", x1: 80, "y1": 160, x2: 850, "y2": 160, stroke: "#6A3E7C", strokeWidth: 8, strokeLinecap: "round" }
+            - { type: "line", x1: 80, "y1": 160, x2: 850, "y2": 160, stroke: "#C8792E", strokeWidth: 1.5, strokeDasharray: "8,8" }
+            - { type: "circle", cx: 80, cy: 160, r: 16, fill: "#27132F", stroke: "#E3A15F", strokeWidth: 2 }
+            - { type: "circle", cx: 240, cy: 160, r: 16, fill: "#27132F", stroke: "#E3A15F", strokeWidth: 2 }
+            - { type: "circle", cx: 420, cy: 160, r: 16, fill: "#27132F", stroke: "#E3A15F", strokeWidth: 2 }
+            - { type: "circle", cx: 590, cy: 160, r: 16, fill: "#27132F", stroke: "#E3A15F", strokeWidth: 2 }
+            - { type: "circle", cx: 750, cy: 160, r: 16, fill: "#27132F", stroke: "#E3A15F", strokeWidth: 2 }
+            - { type: "circle", cx: 850, cy: 160, r: 16, fill: "#3B1F4A", stroke: "#4ADE80", strokeWidth: 2 }
+            - { type: "text", x: 80, "y": 206, text: "Intake", fill: "#CBB8D6", fontSize: 12, textAnchor: "middle" }
+            - { type: "text", x: 240, "y": 206, text: "Credit Bureau", fill: "#CBB8D6", fontSize: 12, textAnchor: "middle" }
+            - { type: "text", x: 420, "y": 206, text: "Underwriting", fill: "#CBB8D6", fontSize: 12, textAnchor: "middle" }
+            - { type: "text", x: 590, "y": 206, text: "Approved", fill: "#CBB8D6", fontSize: 12, textAnchor: "middle" }
+            - { type: "text", x: 750, "y": 206, text: "Closing", fill: "#CBB8D6", fontSize: 12, textAnchor: "middle" }
+            - { type: "text", x: 850, "y": 206, text: "Funded", fill: "#4ADE80", fontSize: 12, textAnchor: "middle" }
+      - id: "security"
+        label: "Security Center"
+        template: "entity-list"
+        entityType: "fraud_alert"
+        fields: ["merchant", "amount", "alert_reason", "risk_score", "analyst_queue"]
+        filters:
+          - { id: "open", label: "Open", match: { field: "state", in: ["alert_raised", "customer_contacted", "under_investigation"] } }
+          - { id: "confirmed", label: "Fraud confirmed", match: { field: "state", equals: "fraud_confirmed" } }
+          - { id: "breached", label: "SLA breached", match: { field: "state", equals: "sla_breached" } }
+      - id: "service-requests"
+        label: "Help & Disputes"
+      - "messages"
+      - "my-account"
+
+  home:
+    public:
+      # Rule P7: a generated, light-hearted ticker leads the home page.
+      - id: "lanternwickband"
+        template: "ticker"
+        height: "slim"
+        position: "full"
+        label: "🏮 LANTERN LINES"
+        items:
+          - "Harborside Branch Goldfish Named Employee Of The Month Again, Politely Declines Raise"
+          - "Customer Remembers Online Banking Password On First Try, Treats Self To Celebratory Croissant"
+          - "Fraud Team Calls To Verify $412 Rubber Duck Order; Customer Confirms It Was Absolutely Them"
+          - "Downtown ATM Dispenses Bills So Crisp Customers Briefly Consider Framing Them"
+          - "Mortgage Applicant Reads Entire Closing Disclosure, Loan Officer Sheds Single Proud Tear"
+          - "Local Grandmother's Passbook Savings Account Turns 60, Tellers Bring Tiny Cake To Window 3"
+          - "Lobby Lollipop Jar Hits Record Low Before Noon, Emergency Restock Approved By Branch Manager"
+          - "Interest Compounds Quietly Overnight, Savers Wake Up Exactly $0.37 Richer And Thrilled"
+      - id: "lanternwick-hero"
+        template: "welcome-hero"
+        position: "full"
+      - id: "card-pulse"
+        template: "entity-analytics"
+        entityType: "card_payment"
+        position: "full"
+      - id: "lending-pipeline-home"
+        template: "entity-map"
+        entityType: "loan_application"
+        title: "Lending Pipeline"
+        position: "full"
+        viewBox: "0 0 900 300"
+        labelField: "product"
+        background:
+          kind: "shapes"
+          shapes: *lendingPipelineShapes
+      - id: "market-clocks"
+        template: "clock-widget"
+        timezones:
+          - { tz: "America/New_York", label: "New York" }
+          - { tz: "Europe/London", label: "London" }
+          - { tz: "Asia/Tokyo", label: "Tokyo" }
+          - { tz: "Australia/Sydney", label: "Sydney" }
+      - id: "notices"
+        template: "announcements"
+        title: "Lanternwick Notices"
+        items:
+          - { title: "High-Yield Savings now 4.10% APY", body: "No minimum balance, no monthly fee, no fine print hiding in the footer.", tone: "green" }
+          - { title: "Planned maintenance Sunday 2-4am", body: "Card payments keep working; online statements may be briefly unavailable.", tone: "amber" }
+          - { title: "We will never ask for your PIN", body: "Not by phone, text, or email. If someone does, hang up and call 1-555-LANTERN.", tone: "red" }
+          - { title: "Free shredding and coffee at Riverbend", body: "Saturday 9am-noon. Bring old statements, leave with a latte.", tone: "blue" }
+
+  data:
+    zones: ["downtown", "harborside", "uptown", "old-mill", "riverbend", "airport-plaza", "digital"]
+    requestTemplates:
+      - { category: "card-issue", title: "Card declined at checkout", description: "My debit card was declined at the grocery store but I have funds available." }
+      - { category: "card-issue", title: "Replacement card not arrived", description: "Ordered a replacement card 10 days ago and it hasn't shown up." }
+      - { category: "dispute", title: "Charge I don't recognize", description: "There's a $64.20 charge from a merchant I've never used." }
+      - { category: "dispute", title: "Double-charged by merchant", description: "A restaurant charged my card twice for the same dinner." }
+      - { category: "account-access", title: "Locked out of online banking", description: "Too many password attempts and now my login is locked." }
+      - { category: "lending", title: "Mortgage application status", description: "Submitted my mortgage application last week -- what's the next step?" }
+      - { category: "fraud-report", title: "Phishing text pretending to be the bank", description: "Got a text asking me to confirm my PIN via a link." }
+      - { category: "other", title: "Update mailing address", description: "I moved and need to update the address on my accounts." }
+    chatQuestions:
+      - "How do I freeze my debit card?"
+      - "Why was my card payment declined?"
+      - "How long does account opening take?"
+      - "What documents do I need for a mortgage application?"
+      - "I got a fraud alert text -- is it really from Lanternwick?"
+      - "Where is the nearest ATM with cash?"
+      - "When will my opening deposit be available?"
+
+  routing:
+    "card-issue": "Card Services"
+    "dispute": "Disputes & Chargebacks"
+    "account-access": "Digital Banking Support"
+    "lending": "Lending Operations"
+    "fraud-report": "Fraud & Financial Crimes"
+    "other": "General Support"
+
+  dynatrace:
+    serviceNames:
+      "customer-entity-service": "Digital Banking Core"
+      "ops-entity-service": "Risk & Fraud Operations"
+      "identity-service": "Customer Identity"
+      "workflow-service": "Case Management"
+      "routing-service": "Case Routing"
+      "movement-service": "Lending Pipeline Tracker"
+      "api-gateway": "Lanternwick API Gateway"
+      "notification-service": "Customer Alerts"
+    flowLabels:
+      "customer_account": "Digital Account Opening"
+      "card_payment": "Card Authorization"
+      "fraud_alert": "Fraud Alert Investigation"
+      "loan_application": "Loan Origination"
+    flows:
+      - "customer_account"
+      - "card_payment"
+      - "fraud_alert"
+      - "loan_application"
+
+  # Mirrors dynatrace.flows. flowLabels is a MAP, so the city's labels would
+  # deep-merge through underneath -- null them explicitly.
+  analytics:
+    flows:
+      - "customer_account"
+      - "card_payment"
+      - "fraud_alert"
+      - "loan_application"
+    flowLabels:
+      "service-request": null
+      "account-creation": null
+      "purchase": null
+      "tax-payment": null
+      "customer_account": "Digital Account Opening"
+      "card_payment": "Card Authorization"
+      "fraud_alert": "Fraud Alert Investigation"
+      "loan_application": "Loan Origination"
+
+  failures:
+    catalog:
+      # The city composite. A payment-processor story fits a bank, but this
+      # entry is wired to city internals (match entity_type cart/bill, the
+      # checkout-payment-declined and tax-payment-failed exceptions). Failures
+      # deep-merge like entities do, so redefining it in place would inherit any
+      # key we forgot to override. Drop it and tell the bank's version under
+      # its own id (card-auth-degradation below).
+      payment-processor-degradation: null
+
+      card-auth-degradation:
+        name: "Card Authorization Degradation"
+        description: "A new card risk-scoring model rollout slows the authorization path, then starts declining good customers at the checkout."
+        category: business
+        params:
+          - { name: rate, label: "Declined authorizations", type: number, min: 5, max: 100, step: 5, default: 25, unit: "%" }
+          - { name: delay_ms, label: "Added authorization latency", type: number, min: 300, max: 5000, step: 100, default: 1200, unit: "ms" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: customer-entity-service, rate: 0.6, match: { entity_type: card_payment }, params: { delay_ms: "$delay_ms", jitter_ms: 300 } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [card-auth-declined] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: customer-entity-service
+            title: "Card risk-scoring model v7.3 rollout"
+            properties: { "dt.event.deployment.version": "7.3.0", "dt.event.deployment.name": "card-risk-model" }
+          - phase: stop
+            event_type: CUSTOM_DEPLOYMENT
+            target: customer-entity-service
+            title: "Card risk-scoring model rolled back to v7.2.4"
+            properties: { "dt.event.deployment.version": "7.2.4", "dt.event.deployment.name": "card-risk-model" }
+
+      # The cross-flow story: the root cause is in an ops service, the impact
+      # lands in the customer card journey. Fraud-case DB errors stall alert
+      # handling, review SLAs breach, and each breach cascades its held card
+      # payment into auth_declined (see fraud_alert's sla_breached transition).
+      fraud-case-db-outage:
+        name: "Fraud Case Database Outage"
+        description: "The fraud case-management database starts failing, alerts pile up unworked, review SLAs breach, and held card payments get declined for real customers."
+        category: database
+        params:
+          - { name: rate, label: "Alerts breaching SLA", type: number, min: 5, max: 100, step: 5, default: 40, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: ops-entity-service, rate: 0.5, match: { entity_type: fraud_alert } }
+          - at: 90
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [fraud-review-sla-breached] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: ops-entity-service
+            title: "Fraud case DB index rebuild started during business hours"
+            properties: { "config.change": "REINDEX TABLE fraud.case_events (scheduled window: 02:00, ran: now)" }
+
+  # Generator field hints, as the engine actually reads them:
+  #   string  -> { values: [...] } or { faker: fullName|firstName|lastName|streetAddress }
+  #   number  -> { min, max }  (rounded to an integer)
+  #   enum    -> {}  (picks from the field's own `values:`)
+  # A field `default:` always wins over a hint. Categorical fields are enums on
+  # purpose: traffic-bot (which POSTs every dynatrace.flows entity) fills string
+  # fields with "Random <field> 123" placeholders but picks enum fields from
+  # their declared values, so enums keep both sources realistic.
+  entities:
+    # The chart's base values.yaml (the city) merges underneath this overlay.
+    # Null every city entity so none of them run here.
+    citizen: null
+    service_request: null
+    bill: null
+    cart: null
+    incident: null
+    work_order: null
+
+    # -----------------------------------------------------------------------
+    # Digital account opening + KYC. Golden path: started -> identity
+    # submitted -> KYC screening -> approved -> funded. ~15% abandon at the
+    # first step (a plain probability, which is normal business drop-off);
+    # KYC failure is a business exception (0% unless a failure targets it).
+    # -----------------------------------------------------------------------
+    customer_account:
+      displayName: "Account Opening"
+      displayNamePlural: "Account Openings"
+      idPrefix: "acct"
+      domain: "customer"
+      fields:
+        applicant_name: { type: "string", required: true, label: "applicant" }
+        product:
+          type: "enum"
+          required: true
+          values: ["Everyday Checking", "High-Yield Savings", "Student Checking", "Joint Checking", "Small Business Checking"]
+        channel: { type: "enum", values: ["Mobile App", "Web", "Branch Tablet", "Partner Referral"] }
+        branch: { type: "enum", values: ["downtown", "harborside", "uptown", "old-mill", "riverbend", "airport-plaza", "digital"] }
+        opening_deposit: { type: "number", required: true, label: "opening deposit ($)" }
+      initial: "application_started"
+      states:
+        application_started: { label: "Application Started", tone: "slate", glyph: "📝" }
+        identity_submitted: { label: "Identity Submitted", tone: "blue", glyph: "🪪" }
+        kyc_screening: { label: "KYC Screening", tone: "amber", glyph: "🔎" }
+        kyc_failed: { label: "KYC Failed", tone: "red", glyph: "⛔", terminal: true, isError: true }
+        approved: { label: "Account Approved", tone: "blue", glyph: "✅", isKpi: true }
+        funded: { label: "Funded", tone: "green", glyph: "💰", terminal: true, isKpi: true, kpiField: "opening_deposit" }
+        abandoned: { label: "Abandoned", tone: "slate", terminal: true }
+      transitions:
+        - from: "application_started"
+          to: "identity_submitted"
+          when: { probability: 0.85 }
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "customer_account.identity_submitted", correlationId: "customer_account.id" }
+        # Catch-all drop-off: taken whenever the 85% roll above misses.
+        - from: "application_started"
+          to: "abandoned"
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "customer_account.abandoned", correlationId: "customer_account.id" }
+        - from: "identity_submitted"
+          to: "kyc_screening"
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "customer_account.kyc_screening", correlationId: "customer_account.id" }
+        # Business exception, before its success sibling. Note: the engine
+        # schedules a state's next tick from the FIRST auto transition out of
+        # it, so this timer also paces kyc_screening -> approved.
+        - from: "kyc_screening"
+          to: "kyc_failed"
+          exception: kyc-verification-failed
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "customer_account.kyc_failed", correlationId: "customer_account.id" }
+        - from: "kyc_screening"
+          to: "approved"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "customer_account.approved", correlationId: "customer_account.id" }
+        - from: "approved"
+          to: "funded"
+          timer: { minSeconds: 45, maxSeconds: 150 }
+          signal: { eventType: "customer_account.funded", correlationId: "customer_account.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 20000
+        maxActive: 25
+        fields:
+          applicant_name: { faker: "fullName" }
+          product: {}
+          channel: {}
+          branch: {}
+          opening_deposit: { min: 25, max: 7500 }
+
+    # -----------------------------------------------------------------------
+    # Card authorization -> settlement. The bank's highest-volume flow and the
+    # primary flow. ~8% of authorizations are held for fraud review: that
+    # transition spawns a fraud_alert, and the payment then waits in
+    # held_for_review until the alert's outcome cascades it to authorized,
+    # card_blocked, or auth_declined. card_blocked is reached only through
+    # that cascade, hence externallyTriggered.
+    # -----------------------------------------------------------------------
+    card_payment:
+      displayName: "Card Payment"
+      displayNamePlural: "Card Payments"
+      idPrefix: "pay"
+      domain: "customer"
+      fields:
+        account_id: { type: "ref", entity: "customer_account", label: "account" }
+        merchant:
+          type: "enum"
+          required: true
+          values: ["Greenleaf Grocers", "Bolt & Barrel Hardware", "Cafe Marigold", "Northline Fuel", "Pixel Harbor Electronics", "Bluefinch Air", "Corner Apothecary", "Bramble Books", "Tidewater Market", "Glowbox Streaming"]
+        amount: { type: "number", required: true, label: "amount ($)" }
+        channel: { type: "enum", values: ["Contactless", "Chip & PIN", "Online", "Mobile Wallet"] }
+        card_type: { type: "enum", values: ["Debit", "Credit"], label: "card" }
+      # Link each payment to an account that is actually open. Without a filter
+      # the engine excludes only the target's terminal states, which here would
+      # pick in-flight applications and skip funded accounts -- the opposite of
+      # what we want. So list every state that does NOT have a card yet.
+      # required: true -> payments wait (generator retries each tick) until the
+      # first account is approved, a couple of minutes after install.
+      linkOnCreate:
+        account_id:
+          query:
+            entity: "customer_account"
+            filter: { stateNotIn: ["application_started", "identity_submitted", "kyc_screening", "kyc_failed", "abandoned"] }
+          required: true
+      initial: "auth_requested"
+      states:
+        auth_requested: { label: "Authorization Requested", tone: "slate", glyph: "💳" }
+        risk_scored: { label: "Risk Scored", tone: "blue", glyph: "🧮" }
+        auth_declined: { label: "Declined", tone: "red", glyph: "❌", terminal: true, isError: true }
+        held_for_review: { label: "Held for Fraud Review", tone: "orange", glyph: "🚩" }
+        authorized: { label: "Authorized", tone: "blue", glyph: "✅", isKpi: true }
+        settled: { label: "Settled", tone: "green", glyph: "🏦", terminal: true, isKpi: true, kpiField: "amount" }
+        card_blocked: { label: "Blocked (Fraud)", tone: "orange", glyph: "🔒", terminal: true, externallyTriggered: true }
+      transitions:
+        - from: "auth_requested"
+          to: "risk_scored"
+          timer: { minSeconds: 5, maxSeconds: 10 }
+          signal: { eventType: "card_payment.risk_scored", correlationId: "card_payment.id" }
+        - from: "risk_scored"
+          to: "auth_declined"
+          exception: card-auth-declined
+          timer: { minSeconds: 5, maxSeconds: 10 }
+          signal: { eventType: "card_payment.auth_declined", correlationId: "card_payment.id" }
+        - from: "risk_scored"
+          to: "held_for_review"
+          when: { probability: 0.08 }
+          timer: { minSeconds: 5, maxSeconds: 10 }
+          signal: { eventType: "card_payment.held_for_review", correlationId: "card_payment.id" }
+          effects:
+            # { from: ... } copies a value from this payment; a bare string
+            # would be written as a literal. `from` on a ref field (account_id)
+            # copies the link id.
+            - action: "spawnLinked"
+              entityType: "fraud_alert"
+              fields:
+                payment_id: { from: "id" }
+                account_id: { from: "account_id" }
+                merchant: { from: "merchant" }
+                amount: { from: "amount" }
+        - from: "risk_scored"
+          to: "authorized"
+          timer: { minSeconds: 5, maxSeconds: 10 }
+          signal: { eventType: "card_payment.authorized", correlationId: "card_payment.id" }
+        # held_for_review has no transition of its own: the linked fraud_alert
+        # always moves it on (every fraud_alert terminal path cascades).
+        - from: "authorized"
+          to: "settled"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "card_payment.settled", correlationId: "card_payment.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 5000
+        maxActive: 40
+        fields:
+          merchant: {}
+          amount: { min: 3, max: 900 }
+          channel: {}
+          card_type: {}
+
+    # -----------------------------------------------------------------------
+    # Fraud alert investigation (ops). No generator strategy: alerts are only
+    # spawned by card_payment. The generator block exists only to supply
+    # field hints for the fields spawnLinked doesn't set. Every terminal
+    # outcome cascades into the linked payment.
+    # -----------------------------------------------------------------------
+    fraud_alert:
+      displayName: "Fraud Alert"
+      displayNamePlural: "Fraud Alerts"
+      idPrefix: "fra"
+      domain: "ops"
+      fields:
+        payment_id: { type: "ref", entity: "card_payment", label: "payment" }
+        account_id: { type: "ref", entity: "customer_account", label: "account" }
+        merchant:
+          type: "enum"
+          required: true
+          values: ["Greenleaf Grocers", "Bolt & Barrel Hardware", "Cafe Marigold", "Northline Fuel", "Pixel Harbor Electronics", "Bluefinch Air", "Corner Apothecary", "Bramble Books", "Tidewater Market", "Glowbox Streaming"]
+        amount: { type: "number", required: true, label: "amount ($)" }
+        risk_score: { type: "number", required: true, label: "risk score" }
+        alert_reason:
+          type: "enum"
+          required: true
+          label: "reason"
+          values: ["Unusual location", "Velocity spike", "High-risk merchant", "Card-not-present mismatch", "New device fingerprint"]
+        analyst_queue: { type: "enum", values: ["Tier 1", "Tier 2", "Card Ops"], label: "queue" }
+      initial: "alert_raised"
+      states:
+        alert_raised: { label: "Alert Raised", tone: "amber", glyph: "🚨" }
+        customer_contacted: { label: "Customer Contacted", tone: "blue", glyph: "📱" }
+        under_investigation: { label: "Under Investigation", tone: "orange", glyph: "🕵️" }
+        cleared: { label: "Cleared (Genuine)", tone: "green", glyph: "👍", terminal: true, isKpi: true }
+        fraud_confirmed: { label: "Fraud Confirmed", tone: "green", glyph: "🛡️", terminal: true, isKpi: true, kpiField: "amount" }
+        sla_breached: { label: "Review SLA Breached", tone: "red", glyph: "⏰", terminal: true, isError: true }
+      transitions:
+        - from: "alert_raised"
+          to: "customer_contacted"
+          timer: { minSeconds: 15, maxSeconds: 45 }
+          signal: { eventType: "fraud_alert.customer_contacted", correlationId: "fraud_alert.id" }
+        # Business exception: the review misses its SLA and the held payment
+        # is auto-declined. The customer impact of an ops-side problem.
+        - from: "customer_contacted"
+          to: "sla_breached"
+          exception: fraud-review-sla-breached
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "fraud_alert.sla_breached", correlationId: "fraud_alert.id" }
+          effects:
+            - { action: "transition", target: "link.payment_id", to: "auth_declined" }
+        # "Was this you?" -- most customers confirm by text.
+        - from: "customer_contacted"
+          to: "cleared"
+          when: { probability: 0.65 }
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "fraud_alert.cleared", correlationId: "fraud_alert.id" }
+          effects:
+            - { action: "transition", target: "link.payment_id", to: "authorized" }
+        - from: "customer_contacted"
+          to: "under_investigation"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "fraud_alert.under_investigation", correlationId: "fraud_alert.id" }
+        - from: "under_investigation"
+          to: "fraud_confirmed"
+          when: { probability: 0.55 }
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "fraud_alert.fraud_confirmed", correlationId: "fraud_alert.id" }
+          effects:
+            - { action: "transition", target: "link.payment_id", to: "card_blocked" }
+        - from: "under_investigation"
+          to: "cleared"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "fraud_alert.cleared", correlationId: "fraud_alert.id" }
+          effects:
+            - { action: "transition", target: "link.payment_id", to: "authorized" }
+      generator:
+        fields:
+          risk_score: { min: 72, max: 99 }
+          alert_reason: {}
+          analyst_queue: {}
+
+    # -----------------------------------------------------------------------
+    # Loan origination -- "time to yes". Credit-bureau failure is the business
+    # exception. Underwriting declines and post-approval withdrawals are
+    # normal outcomes (plain probabilities, not errors). computed.position
+    # drives the Lending Pipeline map: each state's waypoint list is the path
+    # a sprite glides along while in that state.
+    # -----------------------------------------------------------------------
+    loan_application:
+      displayName: "Loan Application"
+      displayNamePlural: "Loan Applications"
+      idPrefix: "loan"
+      domain: "customer"
+      fields:
+        applicant_name: { type: "string", required: true, label: "applicant" }
+        product: { type: "enum", required: true, values: ["Mortgage", "HELOC", "Auto", "Personal", "Business"] }
+        loan_amount: { type: "number", required: true, label: "amount ($)" }
+        credit_tier: { type: "enum", values: ["Super-prime", "Prime", "Near-prime"], label: "credit tier" }
+        channel: { type: "enum", values: ["Mobile App", "Web", "Branch", "Broker"] }
+        account_id: { type: "ref", entity: "customer_account", label: "existing account" }
+      # Optional link: existing customers get their account attached;
+      # new-to-bank applicants (no candidate yet) are still created.
+      linkOnCreate:
+        account_id:
+          query:
+            entity: "customer_account"
+            filter: { stateNotIn: ["application_started", "identity_submitted", "kyc_screening", "kyc_failed", "abandoned"] }
+          required: false
+      initial: "application_received"
+      states:
+        application_received: { label: "Application Received", tone: "slate", glyph: "📨" }
+        credit_check: { label: "Credit Check", tone: "blue", glyph: "📊" }
+        credit_check_failed: { label: "Credit Check Failed", tone: "red", glyph: "⚠️", terminal: true, isError: true }
+        underwriting: { label: "Underwriting", tone: "amber", glyph: "🧑‍💼" }
+        declined: { label: "Declined", tone: "slate", terminal: true }
+        approved: { label: "Loan Approved", tone: "blue", glyph: "✅", isKpi: true }
+        withdrawn: { label: "Withdrawn", tone: "slate", terminal: true }
+        closing: { label: "Closing", tone: "amber", glyph: "✍️" }
+        funded: { label: "Loan Funded", tone: "green", glyph: "🏡", terminal: true, isKpi: true, kpiField: "loan_amount" }
+      transitions:
+        - from: "application_received"
+          to: "credit_check"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "loan_application.credit_check", correlationId: "loan_application.id" }
+        - from: "credit_check"
+          to: "credit_check_failed"
+          exception: loan-credit-check-failed
+          timer: { minSeconds: 45, maxSeconds: 120 }
+          signal: { eventType: "loan_application.credit_check_failed", correlationId: "loan_application.id" }
+        - from: "credit_check"
+          to: "underwriting"
+          timer: { minSeconds: 45, maxSeconds: 120 }
+          signal: { eventType: "loan_application.underwriting", correlationId: "loan_application.id" }
+        - from: "underwriting"
+          to: "approved"
+          when: { probability: 0.78 }
+          timer: { minSeconds: 90, maxSeconds: 240 }
+          signal: { eventType: "loan_application.approved", correlationId: "loan_application.id" }
+        - from: "underwriting"
+          to: "declined"
+          timer: { minSeconds: 90, maxSeconds: 240 }
+          signal: { eventType: "loan_application.declined", correlationId: "loan_application.id" }
+        - from: "approved"
+          to: "closing"
+          when: { probability: 0.92 }
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "loan_application.closing", correlationId: "loan_application.id" }
+        - from: "approved"
+          to: "withdrawn"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "loan_application.withdrawn", correlationId: "loan_application.id" }
+        - from: "closing"
+          to: "funded"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "loan_application.funded", correlationId: "loan_application.id" }
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          waypoints:
+            application_received: [{ x: 80, "y": 160 }, { x: 240, "y": 160 }]
+            credit_check: [{ x: 240, "y": 160 }, { x: 420, "y": 160 }]
+            underwriting: [{ x: 420, "y": 160 }, { x: 590, "y": 160 }]
+            approved: [{ x: 590, "y": 160 }, { x: 750, "y": 160 }]
+            closing: [{ x: 750, "y": 160 }, { x: 850, "y": 160 }]
+            funded: [{ x: 850, "y": 160 }]
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 30000
+        maxActive: 15
+        fields:
+          applicant_name: { faker: "fullName" }
+          product: {}
+          loan_amount: { min: 8000, max: 450000 }
+          credit_tier: {}
+          channel: {}

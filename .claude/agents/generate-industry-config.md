@@ -23,11 +23,16 @@ Follow the steps below **in order**. Do not skip the validator loop.
 
 ## Step 0 — Load the authoritative source material
 
-Read these two files before writing a single line of YAML:
+Read these files before writing a single line of YAML:
 
-1. `docs/authoring-kit/AUTHORING_PROMPT.md` — the full spec: DSL reference, screen/module
-   catalog, validation checklist, and two worked examples.
+1. `docs/authoring-kit/AUTHORING_PROMPT.md` — the full spec: entity DSL reference
+   (including `exception:` and `linkOnCreate`), screen/module catalog, and validation
+   checklist.
 2. `docs/industry-config.schema.json` — the AJV schema the validator enforces.
+3. `docs/failures.md` — the `failures.catalog` DSL (params, staged actions, fault types,
+   `dtEvents`) and how business exceptions behave.
+4. `helm/values-airport.yaml` — the most complete worked example (entities with
+   business exceptions and `linkOnCreate`, a custom failure, screens and home modules).
 
 Everything in those files is authoritative. This skill adds **platform-specific rules that
 the authoring prompt does not cover** — things discovered in production that LLMs consistently
@@ -248,46 +253,44 @@ read like a hospital's or a bank's.
 auto-paces its scroll speed to the combined item text length, so any number/length
 of items reads at a comfortable, consistent speed — don't worry about tuning speed.
 
-### Rule P6 — Fleet/moving-map entities use the reserved `journey` type, not a custom entity
+### Rule P6 — Fleet/moving-map entities: use `computed.position` waypoints, NOT `journey`
 
-If the industry has a fleet of things gliding between named locations (trucks between hubs,
-vans between depots, ships between ports) — this is **not** a job for `computed.position.waypoints`
-(that mechanism ties position to states, one waypoint per state, for things like a flight
-progressing through gate → taxi → takeoff). A continuously-moving fleet vehicle needs
-**journey-service**, a dedicated microservice with its own origin→destination interpolation.
+**Correction:** earlier versions of this rule sent fleets (trucks, vans, ships) to the
+reserved `journey` entity type and journey-service. Checked against the code, that path
+cannot render a fleet map today: the gateway only routes `/api/v1/entities/journey` when
+`entities.journey.domain` is `"journey"` (this rule used to say set *no* domain);
+journey-service exposes only `GET /api/v1/journeys/{identityId}` (no list); it has no
+generator loop (journeys are created only from identity Kafka events); and it never
+interpolates position. Until that is rebuilt, **don't use `entityType: journey` or a
+`journeyService` block for a fleet.**
 
-Full details and a worked example are in `docs/authoring-kit/AUTHORING_PROMPT.md` Step 3b.
-The essentials:
+What works: an ordinary entity-engine entity (with a `domain`, Rule P1) whose states are
+legs/stops, plus `computed.position` waypoints. movement-service eases each instance
+along the state's waypoint *path* over that state's duration, so a multi-point list per
+state is a moving route, not a fixed spot:
 
-- `entityType` in the screen/home module must be **exactly `journey`** — the gateway only
-  routes `/api/v1/entities/journey` to journey-service. Any other name 404s.
-- `entities.journey.states` is for frontend rendering only (glyph/tone/label) and must use a
-  subset of the fixed backend status names: `initiated`, `in_progress`, `completed`. These are
-  global across the platform, not configurable per industry — an invented status name is never
-  entered by the backend and its sprite will never appear.
-- Do **not** add `computed.position` to `entities.journey` — it's ignored. Position comes from
-  a required top-level `journeyService.generator.routes` block (outside `industry:`, a sibling of
-  `customerEntityService`/`opsEntityService`):
+```yaml
+    vessel_voyage:
+      domain: "ops"
+      initial: "at_rotterdam"
+      states:
+        at_rotterdam:   { label: "Rotterdam", tone: "blue" }
+        north_sea_leg:  { label: "At Sea", tone: "amber" }
+        # ...
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          waypoints:
+            at_rotterdam:  [{ "x": 412, "y": 118 }]
+            north_sea_leg: [{ "x": 412, "y": 118 }, { "x": 398, "y": 160 }, { "x": 430, "y": 230 }]
+```
 
-  ```yaml
-  journeyService:
-    enabled: true   # OFF by default in the base chart -- required for any config
-                     # using entityType: journey, or the fleet map is just empty.
-    lifecycle: { minSeconds: 20, maxSeconds: 60 }   # default is 300-7200s (5min-2hr)
-    generator:
-      maxActive: 10
-      entityTypes: ["truck"]              # cosmetic label only, not the routing key
-      initialStatuses: { truck: "in_progress" }
-      routes:
-        - { origin: "Hub A", destination: "Hub B", originX: 180, originY: 200, destX: 210, destY: 290 }
-  ```
-
-- `entities.journey` does **not** need a `domain` (Rule P1 doesn't apply — it's served by
-  its own microservice, not the generic entity engine).
-- No `journeyService.lifecycle.transitions` key exists — status progression is fixed in
-  journey-service's own defaults, not exposed via Helm.
-- Route lines are not auto-drawn. To make routes visible, add `line` shapes to the screen's
-  `background: { kind: shapes, shapes: [...] }` at the same coordinates as each route.
+Show it with an `entity-map` screen/home module. Route lines are not auto-drawn — add
+`line` shapes to the module's `background: { kind: shapes, shapes: [...] }` at the same
+coordinates (camelCase attributes, e.g. `strokeWidth`). Map glyphs rotate toward their
+heading, so a sideways-looking emoji (🚢) reads badly; a tone-colored dot is safer.
+Worked example: `vessel_voyage` in `helm/values-shipping.yaml`.
 
 ---
 
@@ -307,8 +310,9 @@ the authoring prompt but consistently fail the validator or break the live demo:
       This is bidirectional — a category with no routing entry causes a 500 on form submit.
 - [ ] `other` is both in `requestCategories` and in `routing`.
 - [ ] `version: 1` at the top of the `industry:` block.
-- [ ] No invented top-level keys inside `industry:` (valid: `version`, `id`, `company`,
-      `theme`, `terminology`, `screens`, `home`, `entities`, `data`, `routing`, `dynatrace`).
+- [ ] No invented top-level keys inside `industry:` (valid, per the schema: `version`, `id`,
+      `primaryFlow`, `company`, `theme`, `terminology`, `screens`, `home`, `entities`, `data`,
+      `routing`, `dynatrace`, `failures`, `iot`).
 
 ### Checklist B — Dynatrace
 
@@ -344,6 +348,17 @@ the authoring prompt but consistently fail the validator or break the live demo:
 - [ ] All state `tone` values are from: `slate`, `blue`, `amber`, `orange`, `green`, `red`.
 - [ ] Every state referenced in `transitions` and `steps` exists in `states`.
 - [ ] All states reachable from `initial` via at least one transition (or marked `externallyTriggered: true`).
+- [ ] No `when.faultGate` anywhere (removed). Every demoable error outcome is an
+      `exception: <kebab-name>` transition into an `isError: true` state, listed **before**
+      its success sibling from the same `from`, with a name unique across the industry.
+- [ ] At least one industry-specific `failures.catalog` entry ends in a `business_exception`
+      action naming those exceptions (see `docs/failures.md`) — an exception nothing
+      targets can never fire, so it never shows up in the demo.
+- [ ] Every `linkOnCreate.<ref_field>.query.entity` is an entity type you kept (not nulled
+      out), and every `filter.stateNotIn` entry is a real state of that target. Omitting
+      `filter` is fine — the engine links only to targets not yet in a terminal state.
+      With `required: true`, the target needs its own generator, or this entity is never
+      created.
 
 ### Checklist D' — Flavor ticker (Rule P7)
 
@@ -356,7 +371,6 @@ the authoring prompt but consistently fail the validator or break the live demo:
 - [ ] Every entity in `industry.entities` has a `domain` of `"customer"` or `"ops"` —
       including any base types (`citizen`/`service_request`/`bill`/`cart` → customer,
       `incident`/`work_order` → ops) you kept.
-- [ ] `entities.journey` (if present) has no `domain` — not owned by the entity engine.
 - [ ] Every base city entity (`citizen`/`service_request`/`bill`/`cart`/`incident`/`work_order`)
       your industry does NOT reuse **completely as-is** is set to `null` in `entities:`
       (this includes `service_request` if you're defining your own version under a new
@@ -366,15 +380,11 @@ the authoring prompt but consistently fail the validator or break the live demo:
       has its own `displayName` set (not `terminology.iotCategory1/2/3`, which isn't real).
 - [ ] If `status-map` with `clusterBy: zone`: `iotZonePositions` in `terminology`.
 
-### Checklist E' — Fleet / `journey` entities (Rule P6)
+### Checklist E' — Fleet / moving-map entities (Rule P6)
 
-- [ ] Any fleet/moving-map screen or home module uses `entityType: journey` — never a custom name.
-- [ ] `entities.journey.states` keys are a subset of `initiated`, `in_progress`, `completed`.
-- [ ] `entities.journey` has no `computed.position` block.
-- [ ] A top-level `journeyService` block exists (outside `industry:`) with `enabled: true`
-      plus a `generator` with `entityTypes`, `initialStatuses`, and a non-empty `routes` list.
-      journey-service is OFF by default — omitting `enabled: true` means the pod never runs.
-- [ ] `entities.journey` has no `domain` set.
+- [ ] No `entityType: journey` and no `journeyService` block for a fleet (that path is broken).
+- [ ] The fleet entity is an entity-engine type with a `domain`, states per leg/stop, and
+      `computed.position.waypoints` lists for every state it should appear in.
 - [ ] If routes should be visible, matching `line` shapes are added to `background.shapes`.
 
 ### Checklist E — Images
@@ -422,6 +432,19 @@ the authoring prompt but consistently fail the validator or break the live demo:
      → you meant `{ from: "<field>" }`, not a bare string
    - `entities.service_request is redefined (non-null)` → give your entity a new
      key instead and null `service_request` (Rule P8)
+   - `... uses 'when.faultGate' (removed)` → follow the message: `exception: <gate>` if
+     the target is an isError state, otherwise keep only `when: { probability }`
+   - `... declares exception "<x>" but its target state ... is not isError: true` → point
+     it at an `isError: true` state (add one if needed)
+   - `... exception "<x>" is declared after the unconditional transition ...` → move the
+     exception transition above its success sibling
+   - `... reuses exception name "<x>"` → exception names must be unique industry-wide
+   - `failures.catalog...: unknown business exception "<x>"` → declare it as
+     `exception: <x>` on a transition, or fix the name
+   - `entities.<type>.linkOnCreate.<field>.query.entity "<x>" is not a key in entities`
+     → link to an entity type you kept (you may have nulled the target)
+   - `...linkOnCreate.<field>.query.filter.stateNotIn "<s>" is not a state of "<x>"` →
+     use the target's own state names, or drop `filter` to use the terminal-state default
    - any `/<path> must ...` message (no leading entity/field name) is a raw
      AJV schema error — check it against `docs/industry-config.schema.json`
      directly if the message alone isn't clear
@@ -477,9 +500,7 @@ and Claude itself when generating industry configs. Read this list before writin
 | `computed.position.waypoints.<state>` as a bare `{x, "y"}` object | Must be a list, even for one point: `[{x, "y"}]` — a bare object crashes the backend on startup |
 | A required field generated with no `default` and no `generator.fields.<field>` hint | Add a `generator.fields` entry (needed even for `enum` fields with their own `values:`) — otherwise it's `null` on every record, forever |
 | `effects[].fields.<x>: "<x>"` expecting it to copy the entity's own field | A plain string is always a literal — use `{ from: "<x>" }` to copy a value |
-| Fleet/moving-map entity given a custom `entityType` (e.g. `truck`) | Must be `entityType: journey` — only that name is routed to journey-service |
-| Inventing `journey` status names (`loading`, `customs`, `delivered`) | Only `initiated`/`in_progress`/`completed` exist — fixed globally, not per-industry |
-| `computed.position` added to `entities.journey` | Ignored — position comes from `journeyService.generator.routes`, not waypoints |
-| Fleet map defined with no top-level `journeyService.generator.routes` | Map renders empty (or shows flights/passengers) — the block is required, outside `industry:` |
-| Fleet map defined without `journeyService.enabled: true` | journey-service is OFF by default in the base chart — the pod never even runs |
-| `domain` set on `entities.journey` | Wrong — journey-service is a separate microservice, not the generic entity engine |
+| Fleet/moving map built on `entityType: journey` / `journeyService` | Broken today (no routing without `domain: journey`, no list endpoint, no generator, no movement) — use an entity-engine entity with `computed.position` waypoints (Rule P6) |
+| `when: { faultGate: ..., probability: ... }` for an error branch | Removed — use `exception: <name>` into an `isError` state, listed before its success sibling; it's 0% until a failure targets it |
+| Exceptions declared but no `failures.catalog` entry targets them | Add an industry-specific failure with a `business_exception` action naming them, or the exception can never be demoed |
+| `linkOnCreate` pointing at a nulled-out / renamed entity, or `stateNotIn` with the wrong entity's states | Target must be a kept entity type; `stateNotIn` lists the *target's* states (or omit `filter` for the terminal-state default) |
