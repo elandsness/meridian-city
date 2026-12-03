@@ -1782,7 +1782,11 @@ trafficBot:
       storePurchase: true
       payTax: true
       injectAnomaly: true  # auto-inject/clear IoT anomalies so incidents flow without an operator
-      chatbot: true   # low-weight (lowest journey weight) steady chat traffic so the llm-latency scenario has a `meridian.chat` baseline to deviate from; set false to avoid real LLM API cost
+      # Chat traffic makes REAL, PAID LLM API calls, so it's off by default. true
+      # sends low-weight steady chat on every deploy (a `meridian.chat` baseline for
+      # the llm-latency scenario). Demo Control's chat-traffic toggle turns it on
+      # just until the pod restarts.
+      chatbot: false
   resources:
     requests:
       cpu: "100m"

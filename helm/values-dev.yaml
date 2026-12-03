@@ -31,9 +31,10 @@ trafficBot:
   config:
     requestsPerMinute: 10
     scenarios:
-      # On for local dev too: local typically targets in-cluster Ollama (no API
-      # cost), and it lets the llm-latency scenario be tested end-to-end locally.
-      chatbot: true
+      # Off like everywhere else: this overlay is layered with values-custom.yaml,
+      # which may point at a paid LLM. With in-cluster Ollama (free), set true to
+      # test the llm-latency scenario end to end, or use Demo Control's toggle.
+      chatbot: false
 
 # Smaller resource footprints for local clusters
 postgresql:

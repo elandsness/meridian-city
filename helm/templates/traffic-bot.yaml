@@ -35,6 +35,9 @@ spec:
               value: {{ .Values.trafficBot.config.requestsPerMinute | quote }}
             - name: INDUSTRY_CONFIG
               value: {{ .Values.industry | toJson | quote }}
+            # Chat traffic = real, paid LLM calls. Only an explicit `true` turns it on.
+            - name: SCENARIO_CHATBOT
+              value: {{ eq (toString (.Values.trafficBot.config.scenarios | default dict).chatbot) "true" | quote }}
           livenessProbe:
             httpGet:
               path: /health
