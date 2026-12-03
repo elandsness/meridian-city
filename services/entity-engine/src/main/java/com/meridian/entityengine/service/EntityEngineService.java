@@ -8,12 +8,16 @@ import com.meridian.entityengine.domain.EntityEventRecord;
 import com.meridian.entityengine.domain.EntityRecord;
 import com.meridian.entityengine.repository.EntityEventRecordRepository;
 import com.meridian.entityengine.repository.EntityRecordRepository;
+import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -54,16 +58,38 @@ public class EntityEngineService {
         // out terminal states client-side and end up rendering nothing despite a
         // non-empty table.
         var pageRequest = PageRequest.of(page, size, Sort.by("createdAt").descending());
-        List<EntityRecord> records = stateFilter == null
-                ? repository.findByEntityType(entityType, pageRequest)
-                : repository.findByEntityTypeAndState(entityType, stateFilter, pageRequest);
-        if (fieldFilters == null || fieldFilters.isEmpty()) return records;
-        return records.stream()
-                .filter(r -> fieldFilters.entrySet().stream().allMatch(e -> {
-                    Object val = "owner_id".equals(e.getKey()) ? r.getOwnerId() : r.getField(e.getKey());
-                    return val != null && e.getValue().equals(String.valueOf(val));
-                }))
-                .toList();
+        if (fieldFilters == null || fieldFilters.isEmpty()) {
+            return stateFilter == null
+                    ? repository.findByEntityType(entityType, pageRequest)
+                    : repository.findByEntityTypeAndState(entityType, stateFilter, pageRequest);
+        }
+        // Field filters run in SQL, BEFORE paging. They used to be applied in memory to
+        // the newest page only, so a filtered lookup (e.g. a customer's "my journey",
+        // ?owner_id=...) silently came back empty once `size` newer instances of the
+        // type existed.
+        return repository.findAll(filteredSpec(entityType, stateFilter, fieldFilters), pageRequest).getContent();
+    }
+
+    /** entity_type [AND state] AND each field filter; `owner_id` is the built-in column,
+     * anything else is a top-level key in the `data` JSONB, compared as text (the same
+     * String.valueOf comparison the in-memory filter used). */
+    private static Specification<EntityRecord> filteredSpec(String entityType, String stateFilter,
+                                                            Map<String, String> fieldFilters) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("entityType"), entityType));
+            if (stateFilter != null) predicates.add(cb.equal(root.get("state"), stateFilter));
+            for (Map.Entry<String, String> e : fieldFilters.entrySet()) {
+                if ("owner_id".equals(e.getKey())) {
+                    predicates.add(cb.equal(root.get("ownerId"), e.getValue()));
+                } else {
+                    Expression<String> value = cb.function("jsonb_extract_path_text", String.class,
+                            root.get("data"), cb.literal(e.getKey()));
+                    predicates.add(cb.equal(value, e.getValue()));
+                }
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
     }
 
     public EntityRecord get(String entityType, String id) {
