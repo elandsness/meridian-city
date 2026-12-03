@@ -57,7 +57,10 @@ async def load_funnel_definitions() -> dict[str, dict]:
                 derived_flows = {}
                 for entity_type, defn in entities.items():
                     sequence = defn.get("sequence")
-                    if sequence and isinstance(sequence, list):
+                    if not (sequence and isinstance(sequence, list)):
+                        # Most overlays declare no `sequence`.
+                        sequence = _happy_path(defn)
+                    if sequence:
                         derived_flows[entity_type] = {
                             "entityType": entity_type,
                             "stages": sequence
@@ -67,6 +70,36 @@ async def load_funnel_definitions() -> dict[str, dict]:
         logger.error(f"Failed to load business flow definitions: {e}")
     
     return {}
+
+def _happy_path(defn: dict) -> list[str]:
+    """Funnel stages for an entity with no explicit `sequence`: a breadth-first walk
+    from `initial` along `transitions` (a list, so declared order survives -- the
+    `states` map does not: Helm's toJson sorts its keys). Error outcomes (isError)
+    and dead-end drop-offs (terminal without isKpi, e.g. abandoned/withdrawn) are
+    left out; they are exits from the funnel, not stages of it."""
+    states = defn.get("states") or {}
+    initial = defn.get("initial")
+    if initial not in states:
+        return []
+
+    def is_stage(s: str) -> bool:
+        sd = states.get(s) or {}
+        if sd.get("isError"):
+            return False
+        return not sd.get("terminal") or bool(sd.get("isKpi"))
+
+    order, queue, seen = [], [initial], {initial}
+    while queue:
+        s = queue.pop(0)
+        if is_stage(s):
+            order.append(s)
+        for t in defn.get("transitions") or []:
+            nxt = t.get("to")
+            if t.get("from") == s and nxt in states and nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return order
+
 
 async def get_funnel(funnel_name: str) -> List[dict]:
     funnels = await load_funnel_definitions()
@@ -86,7 +119,9 @@ async def _query_entity_event_funnel(pool, entity_type: str, stages: list[str]) 
             count = await safe_fetchval(conn, 
                 "SELECT COUNT(DISTINCT entity_id) FROM entities.entity_event "
                 "WHERE entity_type = $1 AND event_type = $2 "
-                "AND occurred_at >= NOW() - ($3 || ' hours')::INTERVAL", 
-                entity_type, stage, WINDOW_HOURS)
+                "AND occurred_at >= NOW() - ($3 || ' hours')::INTERVAL",
+                # entity-engine writes event_type as "<entity_type>.<to_state>"
+                # (EntityEventRecord.of); a bare stage name never matched.
+                entity_type, f"{entity_type}.{stage}", WINDOW_HOURS)
             result.append({"stage": stage, "count": int(count)})
     return result

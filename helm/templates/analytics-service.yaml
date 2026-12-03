@@ -14,6 +14,9 @@ spec:
       app: analytics-service
   template:
     metadata:
+      annotations:
+        # KPIs/funnels are derived from the industry config -- roll on change.
+        checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}
       labels:
         app: analytics-service
         {{- include "meridian.labels" . | nindent 8 }}
@@ -26,7 +29,16 @@ spec:
           ports:
             - name: http
               containerPort: 8084
+          volumeMounts:
+            - name: industry-config
+              mountPath: /etc/meridian/industry-config
+              readOnly: true
           env:
+            # Industry config (entities/terminology/flows) for the KPI snapshot and
+            # the config-derived Business Analytics funnels. Without it both fall
+            # back to empty and every funnel 404s.
+            - name: INDUSTRY_CONFIG_PATH
+              value: "/etc/meridian/industry-config/config.json"
             - name: OTEL_SERVICE_NAME
               value: "analytics-service{{- with (include "meridian.instanceHash" .) }}-{{ . }}{{- end }}"
             # Exclude the k8s liveness/readiness probes from FastAPI server spans
@@ -50,6 +62,10 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.analyticsService.resources | nindent 12 }}
+      volumes:
+        - name: industry-config
+          configMap:
+            name: industry-config
 ---
 apiVersion: v1
 kind: Service
