@@ -202,30 +202,39 @@ If the industry has a device/asset fleet at all, just give every entry in
 `iot.deviceTypes` a `displayName` that fits the industry — there is no
 separate terminology block to populate.
 
-### Rule P3 — `iotZonePositions` is required when using `status-map` with `clusterBy: zone`
+### Rule P3 — a zone-clustered `status-map` needs device `zones` and zone positions
 
-If `screens.public` has a `status-map` screen with `clusterBy: zone`, the component reads
-`terminology.iotZonePositions` to know where to cluster each device zone on the map.
-Without it the map renders with zero sprites (no dots, "No data available").
+A `status-map` with no `entityType` shows the IoT fleet from `GET /api/v1/iot/devices`.
+Each dot is colored by the device's `status`: `ok` when every reading is inside its
+metric's `min`/`max`, `warning` when one is outside, and `alert` when one is more than a
+quarter of that metric's span outside (what an `iot_anomaly` failure produces).
+`deviceType: <type>` limits the map to one device type.
 
-Add this to terminology:
+To cluster by zone, give each device type a `zones` list. Instances are assigned to the
+zones in rotation, and child devices inherit their parent's zone. Then place each zone:
 
 ```yaml
+iot:
+  deviceTypes:
+    - type: "atm"
+      zones: ["downtown", "airport", "harbor"]     # atm-001 -> downtown, atm-002 -> airport, ...
 terminology:
-  iotZonePositions:
-    <zone-id>: { x: 400,  y: 300 }    # each key = a zone from data.zones
-    <zone-id>: { x: 800,  y: 200 }    # coordinates in the status-map's viewBox space
-    <zone-id>: { x: 1200, y: 500 }    # spread them across the viewBox — they become cluster centers
+  iotZonePositions:                  # or a `zonePositions:` prop on the status-map screen (it wins)
+    downtown: { x: 400, y: 300 }     # {x, y} in the status-map's viewBox; these become cluster centers
+    airport:  { x: 800, y: 200 }
+    harbor:   { x: 1200, y: 500 }
 ```
 
-The `data.zones` list determines which zones exist. Every zone that should show on the map
-needs an entry here. Zones with no position entry are silently skipped.
+`clusterBy` can name any device field (`zone`, `type`, `parent_id`). A device whose value
+has no position is scattered across the whole map rather than dropped, so a missing
+position looks like random dots, not an empty map.
 
 ### Rule P5 — `work_order` is reserved — never redefine it
 
-Defining `work_order` as a custom entity drops the incident-cascade chain. Any IoT anomaly
-incident will never auto-resolve, leaving permanent warning dots on every device map.
-Use domain-specific names: `field_order`, `crew_job`, `repair_task`, `maintenance_ticket`.
+Like every base key (Rule P8), a `work_order` you define deep-merges with the city's,
+which brings its `incident_id` ref and the `transition` effects that cascade into a
+linked `incident`. Null it and use a domain-specific name: `field_order`, `crew_job`,
+`repair_task`, `maintenance_ticket`.
 
 ### Rule P7 — Lead the public home with a generated flavor ticker
 
@@ -242,6 +251,7 @@ read like a hospital's or a bank's.
 - id: "<short-industry-id>band"       # e.g. "airportband", "bankband"
   template: "ticker"
   height: "slim"
+  position: "full"                    # span both home columns (works on any object module)
   label: "<emoji> <SHORT ALL-CAPS LABEL>"   # e.g. "✈️ TERMINAL BUZZ"
   items:
     - "<generated headline 1>"
@@ -265,8 +275,8 @@ interpolates position. Until that is rebuilt, **don't use `entityType: journey` 
 `journeyService` block for a fleet.**
 
 What works: an ordinary entity-engine entity (with a `domain`, Rule P1) whose states are
-legs/stops, plus `computed.position` waypoints. movement-service eases each instance
-along the state's waypoint *path* over that state's duration, so a multi-point list per
+legs/stops, plus `computed.position` waypoints. movement-service moves each instance
+along the state's waypoint *path* (`linear` or the default `easeInOut`) over that state's duration, so a multi-point list per
 state is a moving route, not a fixed spot:
 
 ```yaml
@@ -280,7 +290,7 @@ state is a moving route, not a fixed spot:
       computed:
         position:
           type: point2d
-          interpolation: linear
+          interpolation: linear        # constant speed; omit for easeInOut (the default)
           waypoints:
             at_rotterdam:  [{ "x": 412, "y": 118 }]
             north_sea_leg: [{ "x": 412, "y": 118 }, { "x": 398, "y": 160 }, { "x": 430, "y": 230 }]
@@ -307,12 +317,15 @@ the authoring prompt but consistently fail the validator or break the live demo:
 - [ ] `routing:` is a **top-level key** inside `industry:`, at the same indentation as
       `terminology:`, `entities:`, `data:`, `dynatrace:`. Never nested inside `terminology:`.
 - [ ] Every key in `routing` exists in `terminology.requestCategories`, and vice versa.
-      This is bidirectional — a category with no routing entry causes a 500 on form submit.
+      A category with no routing entry causes a 500 on form submit. The validator checks
+      only that direction (category → routing), so check the other one yourself.
 - [ ] `other` is both in `requestCategories` and in `routing`.
 - [ ] `version: 1` at the top of the `industry:` block.
 - [ ] No invented top-level keys inside `industry:` (valid, per the schema: `version`, `id`,
       `primaryFlow`, `company`, `theme`, `terminology`, `screens`, `home`, `entities`, `data`,
-      `routing`, `dynatrace`, `failures`, `iot`).
+      `routing`, `dynatrace`, `failures`, `iot`). The base chart's `analytics` block is
+      legacy: only traffic-bot reads `analytics.flows`, and only when `dynatrace.flows` is
+      empty. Set `dynatrace.flows` and leave `analytics` out.
 
 ### Checklist B — Dynatrace
 
@@ -328,18 +341,20 @@ the authoring prompt but consistently fail the validator or break the live demo:
       removed from the provisioner entirely — confirmed live:
       `helm/files/provision-dynatrace-business-config.py`'s `FLOW_SPECS`/`DEFAULT_FLOW_KEYS`
       are both now `[]`). Any string that isn't a real entity type key is silently ignored.
-- [ ] If `billing` is in `screens.public` and you're keeping a bill-like entity
-      (under its own key, not a `bill` redefinition — see Rule P8), that
-      entity's key is in `dynatrace.flows` with a matching `dynatrace.flowLabels`
-      entry. (`tax-payment` is **not** a valid flow id anymore — it was one of
-      the legacy ids removed from the provisioner; see Checklist B.)
+- [ ] No `billing` or `store` in `screens.public`. Both are city-only: `billing` reads
+      `/api/v1/entities/bill` and posts its `paid` action, and `store` calls
+      `/api/v1/store/cart`, which the gateway doesn't route. A bill-like entity under its
+      own key can't drive them; show it with `entity-list` and list it in `dynatrace.flows`.
+      (`tax-payment` is **not** a valid flow id anymore.)
 - [ ] `dynatrace.flowLabels` has an entry for every id listed in `dynatrace.flows`.
 
 ### Checklist C — Entities
 
-- [ ] No `entity-journey` + `ownerField` in `screens.public` for custom entity types.
-      The portal has no mechanism to create custom entities from user actions.
-      Use `entity-list` (no `ownerField`) instead — shows the live pipeline.
+- [ ] An `entity-journey` + `ownerField` screen shows only instances the logged-in user
+      started with its Start button, never generated ones. Use it only for an entity with
+      a `name` field and no other `required: true` field, or with `startPath` set (see
+      `ownerField` in the authoring prompt). Set `emptyTitle`/`emptyMessage`/`startLabel`
+      (and `emptyIcon`) to industry copy. For the live pipeline, use `entity-list` (no `ownerField`).
 - [ ] Every entity with a `generator` appears in at least one `screens` entry or `home` module.
 - [ ] Every auto-advancing transition has a `timer`. A `when: { probability }` alone never fires.
 - [ ] All `"y"` keys in `waypoints` are quoted: `"y": 280` not `y: 280`.
@@ -378,7 +393,8 @@ the authoring prompt but consistently fail the validator or break the live demo:
       just by eyeballing the overlay file.
 - [ ] If the industry has a device/asset fleet: every `industry.iot.deviceTypes[]` entry
       has its own `displayName` set (not `terminology.iotCategory1/2/3`, which isn't real).
-- [ ] If `status-map` with `clusterBy: zone`: `iotZonePositions` in `terminology`.
+- [ ] If `status-map` with `clusterBy: zone`: the device types declare `zones`, and every
+      zone has a position in `terminology.iotZonePositions` or the screen's `zonePositions`.
 
 ### Checklist E' — Fleet / moving-map entities (Rule P6)
 
@@ -482,20 +498,22 @@ and Claude itself when generating industry configs. Read this list before writin
 |---------|-----------------|
 | `routing:` nested inside `terminology:` | `routing:` is a sibling of `terminology:`, not a child |
 | Missing `other` in `routing:` | Always add `other: "General Support"` or equivalent |
-| `entity-journey + ownerField` in `screens.public` | Replace with `entity-list` (no `ownerField`) |
+| `entity-journey + ownerField` for a generated pipeline | It only shows user-started instances — use `entity-list` (no `ownerField`) for the pipeline |
 | Invented `serviceNames` keys (`grid-operations`, `field-service`) | Use only the ten fixed keys (Checklist B) — note `customer-entity-service`/`ops-entity-service`/etc. ARE valid, they're the current real service names |
 | Invented `flows` ids, or using an old legacy id (`service-request`, `tax-payment`, `aircraft-turnaround`, ...) | The legacy ids were removed entirely — every `dynatrace.flows` entry must be the exact key of a real `industry.entities` type with `states`/`initial` |
-| `dynatrace.flows` missing an entry for a bill-like entity when a billing screen is active | Add that entity's own key (not `tax-payment`, which no longer works) + a matching `flowLabels` entry |
+| `billing` / `store` in `screens.public` of a non-city industry | Remove them — they're wired to the city's `bill`/`cart` (Checklist B) |
 | Entity with generator but no screen | Add `entity-list` screen, or remove the generator |
 | Transition with only `when: { probability }`, no `timer` | Add `timer:` — `when` is a filter, not a trigger |
 | Unquoted `y:` in waypoints | Always write `"y": 280` |
 | Entity missing `domain` | Add `domain: "customer"` or `domain: "ops"` right after `idPrefix` — including base types |
 | City's `citizen`/`bill`/`cart`/`incident`/`work_order` left active in a non-city industry | `null` out every one you don't reuse — the chart's base `values.yaml` merges in underneath your overlay, it doesn't get replaced |
-| `status-map clusterBy: zone` with no `iotZonePositions` | Add `iotZonePositions` to terminology with zone → {x,y} centers |
+| `status-map clusterBy: zone` with no `zones` / zone positions | Add `iot.deviceTypes[].zones`, plus `terminology.iotZonePositions` (or the screen's `zonePositions`) with zone → {x, y} centers. Otherwise the dots scatter randomly (Rule P3) |
 | Adding `terminology.iotCategory1/2/3` / `iotIdPrefix1/2/3` | **Don't** — this isn't a real mechanism (confirmed: nothing in the codebase reads these keys). Set `displayName` directly on each `industry.iot.deviceTypes[]` entry instead |
-| `billing` screen without `billingTitle/Subtitle/billNoun` | Always include all three when billing is active |
 | Fabricated image URLs | Unsplash URLs or omit — never invent GitHub raw paths |
-| `analytics.flows`/`flowLabels` left as the city defaults, or omitted | Not validator-enforced (no check exists for this key), but mirror whatever entity-type keys you put in `dynatrace.flows` here too — this block isn't unified with `dynatrace.flows` yet and drifts silently otherwise |
+| Mirroring `dynatrace.flows` into `analytics.flows`/`flowLabels` | Not needed — `analytics` is legacy, read only by traffic-bot as a fallback when `dynatrace.flows` is empty |
+| Setting only `brand`/`accent`, or omitting `company.assistant` / some `terminology` nouns | Those maps deep-merge too: the city's other shades, "Meri", and city nouns show through. Set them all (authoring prompt, "THE BASE CONFIG") |
+| `when: { field: ..., equals: ... }` meant to test a *linked* entity | Add `link: <ref_field>` — `{ link, field, equals\|notEquals }` reads `field` on the linked entity; without `link` it reads this one |
+| `generator.fields.<f>: { values: [...] }` on an `enum`/`number` field, or expecting `unique` from it | Map `values` work only on `string` fields, without `unique`. Use `[{ values: [...] }]` for `unique`, `{}` for an enum's own `values:`, `{ min, max }` for numbers |
 | Claiming validator passes without running it | Always run and show the output |
 | `computed.position.waypoints.<state>` as a bare `{x, "y"}` object | Must be a list, even for one point: `[{x, "y"}]` — a bare object crashes the backend on startup |
 | A required field generated with no `default` and no `generator.fields.<field>` hint | Add a `generator.fields` entry (needed even for `enum` fields with their own `values:`) — otherwise it's `null` on every record, forever |
