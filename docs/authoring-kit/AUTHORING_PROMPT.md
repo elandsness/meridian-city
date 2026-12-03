@@ -35,7 +35,7 @@ Search for:
 - The "Error Paths" (where things typically fail/drop off).
 - Industry-specific terminology (e.g., "Patient" in health, "Shipper" in logistics).
 
-**DESIGN REQUIREMENT:** You must define a common **Unifying ID** for every flow (e.g., `claim_id`, `tracking_no`, `patient_id`). This ID must be used as the `correlationId` in every signal in that flow.
+**DESIGN REQUIREMENT:** Each flow is one entity type, and its **Unifying ID** is that entity's own id (`claim.id`, `shipment.id`, `patient.id`). Use it as the `correlationId` in every signal of that entity.
 
 ---
 
@@ -43,10 +43,17 @@ Search for:
 You are designing a state machine. For every entity, you define its fields, its states, and most importantly, the **Signals** fired during transitions.
 
 ### ⚠️ THE OBSERVABILITY CONTRACT (MANDATORY)
-To ensure Dynatrace Business Flows work, every transition MUST map to a specific semantic signal.
-1. **Correlation ID:** Every signal must be tied to the entity's unifying ID (e.g., `passenger.id`).
-2. **Event Names:** Use a `type.state` pattern (e.g., `passenger.boarded`).
-3. **No Invention:** Do not invent arbitrary logs. The goal is to produce a signal stream that matches the "Gold Standard" for a business process.
+The business events Dynatrace builds flows from are derived from the **state
+machine itself**, not from `signal`:
+1. **Event name = `<entity>.<state>`.** Every transition logs `event.type:
+   <entity_type>.<to_state>` (e.g. `passenger.boarded`), and each flow step is one of
+   these. So name your states as the business steps you want on the flow.
+2. **Correlation = `<entity>.id`.** Every event carries the instance id under
+   `<entity_type>.id`, and every derived flow correlates on it, automatically.
+3. **`signal` is required by the schema but secondary.** `signal.eventType` is only
+   logged as an extra `event.signal` attribute, and `signal.correlationId` only adds
+   one more attribute. Set them to `<entity_type>.<to_state>` and `<entity_type>.id`.
+4. **No Invention:** Do not invent arbitrary logs. The goal is to produce a signal stream that matches the "Gold Standard" for a business process.
 
 ### ⚠️ THE BASE CONFIG YOU ARE OVERLAYING (MANDATORY READING)
 
@@ -95,6 +102,20 @@ key** that doesn't collide with any base-chart entity (e.g. `claim`,
 adding. Only skip nulling an entity if your industry is genuinely reusing it
 completely as-is, unmodified.
 
+**The same merge applies to every other map in the base config.** Anything you
+don't override keeps its city value:
+- `company.assistant`: the chat assistant stays "Meri, Meridian City's virtual
+  assistant" unless you set `name` and `persona`.
+- `terminology`: each noun you omit (`customer`, `request`, `incident`, `workOrder`,
+  `asset`, and their plurals) stays the city word.
+- `theme.colors`: set all seven (`brand`, `brandDeep`, `brandSoft`, `brandTint`,
+  `accent`, `accentSoft`, `accentInk`), or the shades you skip stay city blue/orange.
+- `failures.catalog`: the defaults stay unless nulled. Redefining a default's id
+  merges your keys into it, and its `steps` list is replaced.
+
+Lists (`screens.public`, `home.public`, `iot.deviceTypes`, `requestCategories`) are
+replaced whole.
+
 ### Entity type DSL
 ```yaml
 entities:
@@ -107,9 +128,12 @@ entities:
       <field_name>:                # snake_case (e.g. claim_number)
         type: string|number|boolean|date|enum|ref
         required: true|false
-        default: <value>
+        default: <value>           # wins over any generator hint
         values: [...]              # enum type only
         entity: <other_type_key>   # ref type only
+        label: "<Column header>"   # OPTIONAL: portal list/detail column header
+        unique: true               # OPTIONAL: no two active instances share a value
+                                   # (only with the list hint form, see below)
     initial: <state_key>           # must be a key in states
     states:
       <state_key>:                 # snake_case
@@ -118,6 +142,10 @@ entities:
         terminal: true             # final state
         isError: true              # error terminal state
         isKpi: true                # count this as a business KPI
+        kpiField: <number_field>   # OPTIONAL, on the success terminal: the flow KPI
+                                   # becomes the sum of this field (e.g. amount_cents)
+        externallyTriggered: true  # reached only by another entity's `transition`
+                                   # effect -- keeps it as a flow step anyway
         notify: true               # publish an owner-facing notification on reaching
                                     # this state -- REQUIRES generator.ownerField below
         glyph: "<emoji>"
@@ -128,36 +156,56 @@ entities:
         userTriggerable: true|false
         timer: { minSeconds: 30, maxSeconds: 120 } # MUST be present for auto-advance
         when: { probability: 0.15 }      # OPTIONAL realistic branching (e.g. drop-offs) -- a filter, not a trigger
+                                         # or { field: <f>, equals|notEquals: <v> } on this entity.
+                                         # One condition per `when`. ({link, field, equals} is
+                                         # broken: it reads THIS entity's field -- don't use it.)
         exception: "<kebab-name>"        # OPTIONAL: a business exception -- fires ONLY while a failure
                                          # targets it (0% otherwise). `to` must be isError: true, the
                                          # name unique across the industry, and the transition listed
                                          # BEFORE its success sibling. (`when.faultGate` was removed --
                                          # the validator rejects it.) See docs/failures.md.
-        signal:                            # THE SEMANTIC BRIDGE
-          eventType: "<event.type>"       # e.g. "passenger.boarded"
-          correlationId: "<field_key>"    # e.g. "passenger.id"
-        effects:                           # Side effects (e.g. spawn linked entity)
-          - { action: "spawnLinked", entityType: "...", fields: { ... } }
+        signal:                            # schema-required; see the contract above
+          eventType: "<entity>.<to_state>" # e.g. "passenger.boarded" (logged as event.signal)
+          correlationId: "<entity>.id"     # e.g. "passenger.id"
+        effects:                           # Side effects, run in order:
+          - { action: "spawnLinked", entityType: "...", fields: { ... } }   # new entity, same service
+          - { action: "set", target: self, field: "<f>", value: "<v>" }     # "${now}" = timestamp
+          - { action: "increment", target: "link.<ref_field>", field: "<f>", by: 1 }
+          - { action: "transition", target: "link.<ref_field>", to: "<state>" }  # force a linked entity's state
+          - { action: "callService", url: "...", method: POST, body: { ... } }   # best-effort HTTP
     computed:
-      position: { type: point2d, interpolation: linear, waypoints: { <state>: [{x: 1, "y": 2}] } }
+      position: { type: point2d, waypoints: { <state>: [{x: 1, "y": 2}] } }
+      # movement-service always eases in/out along a state's path over that state's
+      # timer (an `interpolation` key is ignored).
       # Each state's value is a LIST of points, even for a single-point state --
       # the backend deserializes this as a List, and a bare {x, "y"} object
       # (no enclosing []) fails to parse and crashes the service on startup.
       # A state a moving entity passes *through* along a path can list several
       # points (e.g. an aircraft's taxi route); most states just need one: [{x, "y"}].
     generator:
-      strategy: simpleSteadyState
-      intervalMs: 20000
+      strategy: simpleSteadyState  # omit it (keep only `fields`) for an entity that is only
+                                   # spawned/created by others: the hints still fill its fields
+      intervalMs: 20000            # average spawn gap; the engine ticks every 5s and creates at
+                                   # most one per tick, so anything under 5000 acts like 5000
       maxActive: 10
       ownerField: "<field_name>"   # OPTIONAL -- see below
       fields:                      # REQUIRED for every generated field -- see below
-        <field_name>:
-          values: [...]            # string/enum fields: list of sample values to pick from
-          # OR, for number fields: { min: <n>, max: <n> }
-          # OR, for boolean fields: { probability: 0.5 }
-          # OR, for string fields needing a realistic person's name instead of a
-          # fixed list: { faker: "fullName" | "firstName" | "lastName" | "streetAddress" }
+        <string_field>: [{ values: ["A", "B", "B"] }]  # list form: the ONLY form that honors
+                                                       # `unique`; repeat a value to weight it
+        <enum_field>: {}           # picks from the field's own `values:` (any map works;
+                                   # a `values` list inside it is ignored)
+        <number_field>: { min: <n>, max: <n> }   # rounded to a whole number
+        <boolean_field>: { probability: 0.5 }
+        <name_field>: { faker: "fullName" }      # | firstName | lastName | streetAddress
 ```
+
+Hint rules the engine actually applies (`EntityFactory`):
+- `{ values: [...] }` (map form) works only on `string` fields, without `unique`. On a
+  `number` field it yields `0`; on an `enum` field its list is ignored.
+- The list form returns a **string** whatever the field type, so don't use it for
+  numbers or booleans.
+- There is no `date` hint. A `date` field gets a value only from `default:`, a fixed
+  list, or a `set` effect with `value: "${now}"`.
 
 **`generator.ownerField`** names the field on this entity (must be one of the
 keys under `fields:` above) that holds whoever "owns" each instance — e.g.
@@ -168,6 +216,14 @@ keys under `fields:` above) that holds whoever "owns" each instance — e.g.
   (a `screens.public`/`home.public` entry using `template: "entity-journey"`
   also takes its own `ownerField:` — use the **same field name** in both
   places).
+
+An `entity-journey` screen lists the logged-in user's instances by its `ownerField`,
+and its Start button creates one with `{ <ownerField>: <user id>, name: <user name> }`.
+So declare a `name` field, and give the entity no other `required: true` field (a client
+create missing one is rejected). `ownerField: "owner_id"` is a built-in owner column that
+needs no field (`values-airport.yaml` uses it), but notifications can't read it. If any
+state sets `notify: true`, declare a real field instead and use it in both places.
+Generated instances have no owner, so they never show on this screen.
 
 If an entity genuinely has no per-user owner (e.g. a vehicle, a shipment with
 no individual account behind it), omit `ownerField` and don't set
@@ -206,6 +262,9 @@ account that reached its terminal `funded` state, so exclude only the
 not-yet-open states instead (see `values-bank.yaml`). With `required: true`, creates of this
 entity wait (the generator retries each tick) until a candidate exists — so
 the target entity needs its own generator or other source of instances.
+`linkOnCreate` runs for generator and client creates only. An entity made by
+`spawnLinked` skips it, so set the ref in that effect's `fields` instead
+(`fields: { incident_id: { from: "id" } }`).
 
 **`effects[].fields` values are literals unless you explicitly say
 otherwise.** `{ action: "spawnLinked", entityType: "...", fields: { x: "y" } }`
@@ -222,8 +281,8 @@ looks like it should copy the value, but actually writes the literal string
 1. **THE NORWAY PROBLEM:** Always quote `"y"` in waypoints (e.g., `"y": 280`). Unquoted `y` is read as boolean `true` and crashes the app.
 2. **ID HYGIENE:** `idPrefix` must be `[a-z][a-z0-9]*` (no hyphens).
 3. **AUTO-ADVANCE:** Every transition that is not `userTriggerable` MUST have a `timer` block, or the entity will stay stuck forever.
-4. **RESERVED NAMES:** `work_order` and `journey` are reserved. Do not redefine them (you may still `null` out `work_order` if unused).
-5. **CORRELATION:** Ensure the `correlationId` in the signal block exactly matches a field name defined in the `fields` block.
+4. **RESERVED NAMES:** `work_order` and `journey` are reserved. Do not redefine them: `work_order` would deep-merge with the city's (null it instead), and `journey` is special-cased by the gateway and validator.
+5. **CORRELATION:** Use `correlationId: "<entity_type>.id"`. A field name also works (it logs that field's value), but flows always correlate on `<entity_type>.id` regardless.
 6. **WAYPOINTS ARE LISTS:** every `computed.position.waypoints.<state>` value
    MUST be wrapped in `[...]`, even for a single point (`[{x: 1, "y": 2}]`,
    never `{x: 1, "y": 2}`) — confirmed live: a bare object crashes the
@@ -278,6 +337,9 @@ Continue with the standard Meridian sections:
   `frontends/public-portal/src/config/componentRegistry.jsx` — an id that isn't a key
   there renders "Unknown component". `values-bank.yaml` and `values-shipping.yaml`
   are further worked examples. Do not invent your own module shape.
+  The `billing` and `store` screens are city-only: `billing` is hard-wired to the
+  `bill` entity and its `paid` action, and `store` to a `/api/v1/store/cart` API the
+  gateway doesn't route. Leave both out once you null `bill`/`cart`.
   ops-dashboard is a fixed Command Center + Demo Control app — there's no `screens.ops`/
   `home.ops` to compose.
 - **home**: Define the public portal's home layout (same `screenList` shape as
@@ -291,6 +353,10 @@ Continue with the standard Meridian sections:
 - **routing**: Map request categories to departments (MUST include `other: "General Support"`,
   and MUST have one key for every entry in `terminology.requestCategories`).
 - **dynatrace**: Map fixed platform service keys to industry labels and list the flows to enable.
+  Each flow is derived from its entity: steps are the non-terminal states plus the
+  last `isKpi` state, ordered **breadth-first** from `initial`. So a side branch's state
+  sits between main-path steps, and a funnel reads best when the main path is a straight
+  line and drop-offs go to terminal states.
 - **failures**: The demoable problems Demo Control offers (`failures.catalog`).
   The industry-neutral defaults are inherited from the base chart; add at
   least one failure that tells this industry's story, staged in steps, ending
@@ -304,10 +370,12 @@ Continue with the standard Meridian sections:
 ## Step 5 — Validation Checklist
 Before outputting, verify:
 1. **Signal Completeness:** Does every transition have a `signal` block?
-2. **Correlation Integrity:** Does every `correlationId` exist as a field in the entity?
+2. **Correlation Integrity:** Is every `correlationId` `<entity_type>.id`, and every `signal.eventType` `<entity_type>.<to_state>`?
 3. **Timer Check:** Do all auto-transitions have timers?
 4. **Y-Quoting:** Are all `"y"` keys quoted?
-5. **Routing Sync:** Does every key in `routing` exist in `terminology.requestCategories`?
+5. **Routing Sync:** Does every `terminology.requestCategories` entry have a `routing` key,
+   and every `routing` key appear in `requestCategories`? (The validator checks only the
+   first direction.)
 6. **Domain Completeness:** Does every entity you defined have a `domain: customer` or `domain: ops`?
 7. **Base Entity Cleanup:** Is every one of `citizen`/`service_request`/`bill`/`cart`/
    `incident`/`work_order` that your industry does NOT reuse **completely as-is**
@@ -372,8 +440,8 @@ Before outputting, verify:
        # auto-generates an on-brand logo (colors.brand + company.name) at deploy
        # time for any non-"city" industry, and it's wired in as the default
        # automatically. Only set `logo`/`favicon` to a direct-download `http(s)://`
-       # URL (downloaded at pod startup); never a bare local path like
-       # "/foo-logo.svg" -- nothing serves that path and it 404s in-browser.
+       # URL (downloaded at pod startup), or a local path like "/foo-logo.svg" only
+       # if that file is committed in both frontends' `public/` -- otherwise it 404s.
      terminology: { ... }
      entities: { ... }
      screens: { ... }

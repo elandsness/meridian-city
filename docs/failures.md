@@ -144,9 +144,9 @@ failures:
 | `type` | The fault type (table below). |
 | `target` | A service name, or `"$param"`. Not needed for `business_exception` or `iot_anomaly`, which are routed automatically. |
 | `rate` | 0 to 1, rolled once per request or unit of work. |
-| `match.route` | Glob: `*` matches one segment, `**` matches any depth. |
-| `match.method` | HTTP method. |
-| `match.entity_type` | entity-engine services only. |
+| `match.route` | Glob: `*` matches one segment, `**` matches any depth. HTTP requests only. |
+| `match.method` | HTTP method. HTTP requests only. |
+| `match.entity_type` | entity-engine services only. Matches `/entities/<type>/...` requests **and** that type's background work (generator creates and scheduled transitions), so a DB fault also slows or stalls that flow itself. |
 | `params` | Depend on the type. |
 
 | type | params (defaults) | Supported by |
