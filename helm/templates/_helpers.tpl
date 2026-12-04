@@ -335,6 +335,38 @@ Usage (inside a pod spec, before containers:):
 {{- end }}
 
 {{/*
+Init container that blocks until the CloudNativePG read-write Service accepts
+TCP connections. The Service exists (and resolves) as soon as the Cluster CR
+is applied, but the primary takes ~2-4 minutes to come up on a fresh install;
+until then connections are refused, Flyway fails at context start, and every
+DB-backed Java service CrashLoops a few times before settling.
+
+Usage (inside a pod spec's initContainers:):
+  {{- include "meridian.dbWaitInitContainer" . | nindent 8 }}
+*/}}
+{{- define "meridian.dbWaitInitContainer" -}}
+{{- $db := include "meridian.dbRwService" . -}}
+- name: wait-for-db
+  image: busybox:1.36
+  resources:
+    requests:
+      cpu: "10m"
+      memory: "32Mi"
+    limits:
+      cpu: "100m"
+      memory: "64Mi"
+  command:
+    - sh
+    - -c
+    - |
+      until nc -z {{ $db }} 5432; do
+        echo "Waiting for Postgres ({{ $db }}:5432)...";
+        sleep 3;
+      done
+      echo "Postgres ready."
+{{- end }}
+
+{{/*
 Fault-agent targets for demo-control-api's failure orchestrator: JSON
 {"<service>": "http://<service>:<port>"} for every ENABLED service that embeds
 the uniform fault agent (libs/fault-agent). Workload/Service names are plain

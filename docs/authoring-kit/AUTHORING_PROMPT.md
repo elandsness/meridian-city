@@ -371,9 +371,16 @@ Continue with the standard Meridian sections:
     "Ask me anything about <company.name>").
   - `status-map`: see the IoT notes in `.claude/agents/generate-industry-config.md` Rule P3. `values-bank.yaml` and `values-shipping.yaml`
   are further worked examples. Do not invent your own module shape.
-  The `billing` and `store` screens are city-only: `billing` is hard-wired to the
-  `bill` entity and its `paid` action, and `store` to a `/api/v1/store/cart` API the
-  gateway doesn't route. Leave both out once you null `bill`/`cart`.
+  The `billing` screen is city-only: it's hard-wired to the `bill` entity and its
+  `paid` action, so leave it out once you null `bill`.
+  The `store` screen is config-driven: `store.title`/`tagline` are the copy,
+  `store.products` the catalog (`id`, `name`, `description`, `price_cents`,
+  `image_key`), and `store.entity` (default `cart`) the entity an order becomes.
+  That entity needs fields `total_cents`, `item_count`, `items` (`type: list`), a
+  `generator.ownerField`, and a `userTriggerable` transition labelled `Checkout`
+  out of its initial state; its later states are the order timeline the portal
+  shows. Keep `store` only if the industry has something to sell, and then
+  retheme the catalog; otherwise null `cart`/`store` and drop the screen.
   ops-dashboard is a fixed Command Center + Demo Control app — there's no `screens.ops`/
   `home.ops` to compose.
 - **home**: Define the public portal's home layout (same `screenList` shape as

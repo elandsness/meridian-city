@@ -89,6 +89,18 @@ industry:
   screens:
     public: ["home", "service-requests", "store", "billing", "messages"]
     disabled: []
+  # Portal Store screen. Catalog + copy are config; an order is an instance of
+  # `entity` (its states/transitions are the order lifecycle). image_key picks a
+  # built-in illustration (mug/tee/sticker/dog) or falls back to a gift icon.
+  store:
+    title: "City store"
+    tagline: "Show your Meridian pride. Every checkout is simulated — no payment needed."
+    entity: cart
+    products:
+      - { id: prd-mug, name: "Meridian mug", description: "Start your morning with Meridian City pride.", price_cents: 1400, image_key: mug }
+      - { id: prd-tee, name: "City t-shirt", description: "Soft cotton tee with the Meridian skyline.", price_cents: 2400, image_key: tee }
+      - { id: prd-sticker, name: "Bumper sticker", description: "Show your civic spirit on the go.", price_cents: 500, image_key: sticker }
+      - { id: prd-dog, name: "Sweater for your dog", description: "Keep your best friend warm and stylish.", price_cents: 2800, image_key: dog }
   # Home-page module composition for the public portal (module ids/templates from
   # frontends/public-portal/src/config/componentRegistry.jsx, rendered by
   # PageComposer; `position: full` spans both columns). Absent falls back to the
@@ -670,10 +682,10 @@ industry:
 
     # -----------------------------------------------------------------------
     # CART (collapses cart + order) — shopping and fulfillment lifecycle
-    # Replaces commerce-service's CartService + OrderService + FulfillmentScheduler.
-    # Cart item management (add/remove items) stays in a thin compatibility
-    # layer on customer-entity-service for Stage 6; the state machine below
-    # handles checkout and fulfillment only.
+    # The portal Store screen (industry.store) keeps the cart in the browser,
+    # then at checkout creates one of these with the line items + totals and
+    # fires its "Checkout" action. The states below are the order lifecycle the
+    # Orders page renders (badge/timeline come straight from this config).
     # -----------------------------------------------------------------------
     cart:
       displayName: "Order"
@@ -684,6 +696,9 @@ industry:
         citizen_id: { type: string }
         total_cents: { type: number, default: 0 }
         item_count: { type: number, default: 0 }
+        # Line items snapshotted from the browser cart at checkout:
+        # [{product_id, product_name, unit_price_cents, quantity}]
+        items: { type: list }
       initial: open
       states:
         open: { label: "Open", tone: slate }
