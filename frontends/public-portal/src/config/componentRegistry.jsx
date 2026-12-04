@@ -16,7 +16,6 @@ import EntityMapPage from '../components/entity/EntityMapPage'
 import EntityAnalyticsPage from '../components/entity/EntityAnalyticsPage'
 import EntityJourneyPage from '../components/entity/EntityJourneyPage'
 import StatusMapPage from '../components/entity/StatusMapPage'
-import TransitMapCard from '../components/home/TransitMapCard'
 
 // Home-page components (bare-string module ids, e.g. `- city-home`)
 import CityHome from '../components/home/CityHome'
@@ -38,19 +37,13 @@ import ClockWidget from '../components/home/ClockWidget'
 import WelcomeHero from '../components/home/WelcomeHero'
 import ChatTeaser from '../components/home/ChatTeaser'
 
-// `transit-map` serves two shapes: with an entityType it is a generic entity
-// network map; without one (the city home's bare `- transit-map`) it is the
-// schematic transit panel. NetworkMapWidget alone would render an empty,
-// untitled map for the city default.
-function TransitMap(props) {
-  return props.entityType ? <NetworkMapWidget {...props} /> : <TransitMapCard {...props} />
-}
-
 export const COMPONENT_REGISTRY = {
   // Generic components
   'weather': WeatherWidget,
   'news-ticker': NewsTicker,
-  'transit-map': TransitMap,
+  // Live network map of an entity type (`entityType` required). Draws the
+  // network from that entity's computed.position.routes when it has them.
+  'transit-map': NetworkMapWidget,
   'chat-widget': ChatWidget,
   'entity-list': EntityListPage,
   'entity-detail': EntityDetailPage,

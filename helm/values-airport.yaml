@@ -189,6 +189,7 @@ industry:
     cart: null
     incident: null
     work_order: null
+    transit_trip: null
     service_request: null
 
     passenger:

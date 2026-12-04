@@ -18,8 +18,12 @@ import (
 // coordinate could be determined at all (false if the current state has no
 // declared waypoint).
 func Compute(entity config.MovableEntity, state string, stateEnteredAt time.Time, nextTransitionAt *time.Time, now time.Time) (config.Waypoint, bool) {
-	path, ok := entity.Paths[state]
-	if !ok || len(path) == 0 {
+	return ComputeOn(entity, entity.PathFor(state, ""), stateEnteredAt, nextTransitionAt, now)
+}
+
+// ComputeOn is Compute along an already-resolved path (see MovableEntity.PathFor).
+func ComputeOn(entity config.MovableEntity, path []config.Waypoint, stateEnteredAt time.Time, nextTransitionAt *time.Time, now time.Time) (config.Waypoint, bool) {
+	if len(path) == 0 {
 		return config.Waypoint{}, false
 	}
 

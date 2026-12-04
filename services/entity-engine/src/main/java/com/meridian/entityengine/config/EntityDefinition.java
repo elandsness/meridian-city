@@ -138,7 +138,13 @@ public class EntityDefinition {
     public static class PositionDef {
         private String type; // "point2d"
         private String interpolation; // linear | easeInOut
-        private Map<String, java.util.List<Waypoint>> waypoints; // state -> {x,y}
+        // state -> [{x,y}...], or a route token ("route" | "reverse" | "start" | "end")
+        // resolved against `routes[<pathField value>]`. Positions are computed by
+        // movement-service, not here, so this stays untyped: a typed List would
+        // fail to deserialize a token and crash startup.
+        private Map<String, Object> waypoints;
+        private String pathField;
+        private Map<String, Object> routes;
     }
 
     @Data

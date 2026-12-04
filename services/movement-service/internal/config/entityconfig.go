@@ -28,12 +28,30 @@ type Waypoint struct {
 	Y float64 `json:"y"`
 }
 
+type route struct {
+	Waypoints []Waypoint `json:"waypoints"`
+}
+
 type position struct {
-	// Use interface{} to capture either a single Waypoint or a slice of Waypoints
+	// Per state: a single Waypoint, a slice of Waypoints, or -- with `routes` --
+	// one of the route tokens below.
 	Waypoints map[string]interface{} `json:"waypoints"`
+	// Optional named routes, chosen per instance by the value of the entity
+	// field named in PathField (e.g. a transit trip's `route`). Lets one entity
+	// type move along many different geometries from config alone.
+	PathField string           `json:"pathField"`
+	Routes    map[string]route `json:"routes"`
 	// "linear" | "easeInOut" (default when absent or unrecognised).
 	Interpolation string `json:"interpolation"`
 }
+
+// Route tokens usable as a state's waypoints when the entity declares routes.
+const (
+	RouteFull    = "route"   // the whole route, first stop to last
+	RouteReverse = "reverse" // the whole route, last stop to first
+	RouteStart   = "start"   // parked at the route's first stop
+	RouteEnd     = "end"     // parked at the route's last stop
+)
 
 const (
 	InterpolationLinear    = "linear"
@@ -50,8 +68,14 @@ type entityDefinition struct {
 }
 
 type MovableEntity struct {
-	Paths     map[string][]Waypoint
-	NextState map[string]string
+	// Paths are fixed per-state geometries.
+	Paths map[string][]Waypoint
+	// RouteStates maps a state to a route token, resolved per instance against
+	// Routes[<value of PathField>]; see PathFor.
+	RouteStates map[string]string
+	Routes      map[string][]Waypoint
+	PathField   string
+	NextState   map[string]string
 	// Interpolation is computed.position.interpolation; see the Interpolation* constants.
 	Interpolation string
 }
@@ -73,7 +97,16 @@ func Load(path string) (map[string]MovableEntity, error) {
 		}
 
 		paths := make(map[string][]Waypoint)
+		routeStates := make(map[string]string)
 		for state, val := range def.Computed.Position.Waypoints {
+			// Case 0: a route token ("route", "reverse", "start", "end")
+			if tok, ok := val.(string); ok {
+				switch tok {
+				case RouteFull, RouteReverse, RouteStart, RouteEnd:
+					routeStates[state] = tok
+				}
+				continue
+			}
 			// Case 1: It's already a slice ([]interface{})
 			if slice, ok := val.([]interface{}); ok {
 				pts := make([]Waypoint, 0, len(slice))
@@ -95,7 +128,17 @@ func Load(path string) (map[string]MovableEntity, error) {
 			}
 		}
 
-		if len(paths) == 0 {
+		routes := make(map[string][]Waypoint)
+		for key, r := range def.Computed.Position.Routes {
+			if len(r.Waypoints) > 0 {
+				routes[key] = r.Waypoints
+			}
+		}
+		if len(routes) == 0 || def.Computed.Position.PathField == "" {
+			routeStates = map[string]string{} // tokens need both routes and a pathField
+		}
+
+		if len(paths) == 0 && len(routeStates) == 0 {
 			continue
 		}
 
@@ -120,11 +163,46 @@ func Load(path string) (map[string]MovableEntity, error) {
 		}
 		result[entityType] = MovableEntity{
 			Paths:         paths,
+			RouteStates:   routeStates,
+			Routes:        routes,
+			PathField:     def.Computed.Position.PathField,
 			NextState:     nextState,
 			Interpolation: interpolation,
 		}
 	}
 	return result, nil
+}
+
+// PathFor returns the geometry for an instance in `state`. A fixed per-state
+// path wins; otherwise a route token resolves against the route named by the
+// instance's PathField value (routeKey). nil = no position in this state.
+func (e MovableEntity) PathFor(state, routeKey string) []Waypoint {
+	if p, ok := e.Paths[state]; ok && len(p) > 0 {
+		return p
+	}
+	tok, ok := e.RouteStates[state]
+	if !ok {
+		return nil
+	}
+	r := e.Routes[routeKey]
+	if len(r) == 0 {
+		return nil
+	}
+	switch tok {
+	case RouteFull:
+		return r
+	case RouteReverse:
+		rev := make([]Waypoint, len(r))
+		for i, p := range r {
+			rev[len(r)-1-i] = p
+		}
+		return rev
+	case RouteStart:
+		return r[:1]
+	case RouteEnd:
+		return r[len(r)-1:]
+	}
+	return nil
 }
 
 func castFloat(i interface{}) float64 {

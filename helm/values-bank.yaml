@@ -381,6 +381,7 @@ industry:
     cart: null
     incident: null
     work_order: null
+    transit_trip: null
 
     # -----------------------------------------------------------------------
     # Digital account opening + KYC. Golden path: started -> identity

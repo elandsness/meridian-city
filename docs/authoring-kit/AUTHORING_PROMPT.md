@@ -60,9 +60,9 @@ machine itself**, not from `signal`:
 Your output YAML is NOT deployed alone. The platform always deploys its own
 built-in "city" config underneath yours (standard Helm chart behavior: the
 chart's default values are the base layer, your file is an overlay merged on
-top — not a replacement). That base config already defines six entity types:
+top — not a replacement). That base config already defines seven entity types:
 `citizen`, `service_request`, `bill`, `cart` (customer-facing) and `incident`,
-`work_order` (ops-facing).
+`work_order`, `transit_trip` (ops-facing; the city's live transit map).
 
 **If you don't explicitly remove the ones you're not using, they stay active
 underneath your industry** — the backend will keep generating and tracking
@@ -72,7 +72,7 @@ irrelevant flows mixed in with yours. This is not cosmetic — it is a real,
 previously-shipped bug.
 
 **Fix:** at the very top of your `entities:` block, explicitly delete **all
-six** of those by setting each to YAML `null` (the standard idiom for
+seven** of those by setting each to YAML `null` (the standard idiom for
 removing a key from a merged map):
 
 ```yaml
@@ -83,6 +83,7 @@ entities:
   cart: null
   incident: null
   work_order: null
+  transit_trip: null
 ```
 
 **⚠️ Null `service_request` too, even if your industry wants an equivalent
@@ -192,6 +193,19 @@ entities:
       # (no enclosing []) fails to parse and crashes the service on startup.
       # A state a moving entity passes *through* along a path can list several
       # points (e.g. an aircraft's taxi route); most states just need one: [{x, "y"}].
+      # NAMED ROUTES -- one entity type moving on many geometries (transit lines,
+      # delivery runs, conveyor lanes): set `pathField` to a field whose value
+      # names a route, declare the routes once, and give states a route token
+      # instead of points:
+      #   position:
+      #     pathField: route                 # an enum field; generator.fields.route: {}
+      #     routes:
+      #       red: { name: "Red Line", subtitle: "Subway", color: "#E24B4A",
+      #              waypoints: [{x: 10, "y": 20, name: "Park St", label: {dx: 0, dy: -10}}, ...] }
+      #     waypoints: { boarding: start, outbound: route, inbound: reverse, parked: end }
+      # Tokens: route (first->last stop), reverse, start, end. Point lists still work
+      # per state alongside tokens. A `transit-map` home module for that entity
+      # draws the routes + labelled stations and a per-route status list from this.
     generator:
       strategy: simpleSteadyState  # omit it (keep only `fields`) for an entity that is only
                                    # spawned/created by others: the hints still fill its fields

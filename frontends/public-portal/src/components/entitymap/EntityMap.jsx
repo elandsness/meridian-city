@@ -5,8 +5,7 @@
 // internal setInterval tick. Position for each sprite comes from the backend
 // (movement-service computes+persists it) — this component just renders the
 // coordinate it's given and lets a CSS transition handle the visual glide
-// between polls, the same way the old TransitPanel always trusted backend
-// state rather than inventing client-side timing.
+// between polls, trusting backend state rather than inventing client-side timing.
 //
 // Duplicated into ops-dashboard's tree too (see that copy) — this repo has no
 // shared build/workspace tooling between the two SPAs (ConfigContext.jsx/
@@ -32,7 +31,19 @@ export default function EntityMap({
           <Guide key={g.id} guide={g} />
         ))}
         {waypoints.map((w) => (
-          <circle key={w.id} cx={w.x} cy={w.y} r={4} fill={w.color || '#94a3b8'} />
+          <g key={w.id}>
+            <circle cx={w.x} cy={w.y} r={w.r ?? 4} fill={w.fill || '#fff'}
+                    stroke={w.color || '#94a3b8'} strokeWidth={w.fill ? 0 : 2}>
+              {w.name && <title>{w.name}</title>}
+            </circle>
+            {/* Optional station label: {text, dx, dy, anchor} (e.g. from a route waypoint's `label`). */}
+            {w.label && (
+              <text x={w.x + (w.label.dx ?? 0)} y={w.y + (w.label.dy ?? 0)}
+                    textAnchor={w.label.anchor || 'middle'} fontSize="11" fill="#475569">
+                {w.label.text ?? w.name}
+              </text>
+            )}
+          </g>
         ))}
         {sprites.map((s) => (
           <Sprite key={s.id} sprite={s} transitionMs={transitionMs} />
@@ -110,7 +121,7 @@ function Guide({ guide }) {
 }
 
 // One moving entity. `glyph` absent -> a plain colored dot + pulsing halo
-// (preserves TransitPanel's exact look); `glyph` present -> an emoji/unicode
+// (the classic transit-map vehicle look); `glyph` present -> an emoji/unicode
 // character via <text> (satisfies "sprites are emoji/glyph only" for now).
 // Position glides via a CSS transform transition -- no client-invented tick.
 function Sprite({ sprite, transitionMs }) {

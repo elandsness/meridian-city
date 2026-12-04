@@ -20,6 +20,19 @@ type EntityRow struct {
 	State            string
 	StateEnteredAt   time.Time
 	NextTransitionAt *time.Time
+	// Data is the entity's top-level fields, for route selection (pathField).
+	Data map[string]interface{}
+}
+
+// Field returns a top-level data field as a string ("" when absent).
+func (r EntityRow) Field(name string) string {
+	if name == "" || r.Data == nil {
+		return ""
+	}
+	if v, ok := r.Data[name]; ok && v != nil {
+		return fmt.Sprint(v)
+	}
+	return ""
 }
 
 func Open(host, port, user, password, dbname string) (*sql.DB, error) {
@@ -33,7 +46,8 @@ func Open(host, port, user, password, dbname string) (*sql.DB, error) {
 // no longer polled by the frontend).
 func FetchActive(db *sql.DB, entityTypes []string) ([]EntityRow, error) {
 	rows, err := db.Query(
-		`SELECT id, entity_type, state, state_entered_at, next_transition_at
+		`SELECT id, entity_type, state, state_entered_at, next_transition_at,
+		        COALESCE(data - 'position', '{}'::jsonb)
 		   FROM entities.entity
 		  WHERE entity_type = ANY($1)`,
 		pq.Array(entityTypes),
@@ -47,8 +61,12 @@ func FetchActive(db *sql.DB, entityTypes []string) ([]EntityRow, error) {
 	for rows.Next() {
 		var r EntityRow
 		var nextTransitionAt sql.NullTime
-		if err := rows.Scan(&r.ID, &r.EntityType, &r.State, &r.StateEnteredAt, &nextTransitionAt); err != nil {
+		var data []byte
+		if err := rows.Scan(&r.ID, &r.EntityType, &r.State, &r.StateEnteredAt, &nextTransitionAt, &data); err != nil {
 			return nil, err
+		}
+		if len(data) > 0 {
+			_ = json.Unmarshal(data, &r.Data)
 		}
 		if nextTransitionAt.Valid {
 			r.NextTransitionAt = &nextTransitionAt.Time

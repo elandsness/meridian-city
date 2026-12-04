@@ -318,14 +318,37 @@ function checkRuntimeOwnership(parsed, cfg) { return []; }
 // service on startup. AUTHORING_PROMPT.md's own example used to show this
 // wrong shape -- fixed there too, but keep this check so a stale/cached
 // prompt copy can't reintroduce it silently.
+const ROUTE_TOKENS = new Set(['route', 'reverse', 'start', 'end'])
+
 function checkWaypoints(entities) {
   const errors = []
   for (const [entityId, def] of Object.entries(entities || {})) {
     if (!def) continue
-    const waypoints = def.computed?.position?.waypoints
+    const pos = def.computed?.position
+    const waypoints = pos?.waypoints
     if (!waypoints || typeof waypoints !== 'object') continue
+    const where = `entities.${entityId}.computed.position`
+    const routes = pos.routes && typeof pos.routes === 'object' ? pos.routes : null
     for (const [state, val] of Object.entries(waypoints)) {
-      if (!Array.isArray(val)) errors.push(`entities.${entityId}.computed.position.waypoints.${state} must be an array of points (e.g. [{x: 1, "y": 2}]), not a bare object -- the backend deserializes this as a List and crashes on startup otherwise`)
+      if (typeof val === 'string') {
+        if (!ROUTE_TOKENS.has(val)) errors.push(`${where}.waypoints.${state}: "${val}" is not a route token (${[...ROUTE_TOKENS].join(', ')})`)
+        else if (!routes || !pos.pathField) errors.push(`${where}.waypoints.${state}: route token "${val}" needs both ${where}.routes and ${where}.pathField`)
+        continue
+      }
+      if (!Array.isArray(val)) errors.push(`${where}.waypoints.${state} must be an array of points (e.g. [{x: 1, "y": 2}]) or a route token, not a bare object`)
+    }
+    if (routes) {
+      if (!pos.pathField) errors.push(`${where}.routes needs ${where}.pathField (the field whose value picks the route)`)
+      else if (!def.fields?.[pos.pathField]) errors.push(`${where}.pathField "${pos.pathField}" is not a field of ${entityId}`)
+      for (const [key, r] of Object.entries(routes)) {
+        if (!Array.isArray(r?.waypoints) || r.waypoints.length < 2) errors.push(`${where}.routes.${key}.waypoints needs at least 2 points`)
+      }
+      // Every value the field can take must name a route, or those instances never move.
+      const possible = [def.fields?.[pos.pathField]?.values, def.generator?.fields?.[pos.pathField]?.values]
+        .filter(Array.isArray).flat()
+      for (const v of new Set(possible)) {
+        if (!routes[v]) errors.push(`${entityId}.${pos.pathField} value "${v}" has no matching ${where}.routes entry`)
+      }
     }
   }
   return errors
