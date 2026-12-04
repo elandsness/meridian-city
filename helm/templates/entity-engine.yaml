@@ -38,6 +38,7 @@ spec:
             name: entity-config
       initContainers:
         {{- include "meridian.kafkaWaitInitContainer" . | nindent 8 }}
+        {{- include "meridian.dbWaitInitContainer" . | nindent 8 }}
       containers:
         - name: customer-entity-service
           image: {{ include "meridian.image" (dict "repository" .Values.customerEntityService.image.repository "tag" .Values.customerEntityService.image.tag "context" $) }}
@@ -157,6 +158,9 @@ spec:
         - name: entity-config
           configMap:
             name: entity-config
+      initContainers:
+        {{- include "meridian.kafkaWaitInitContainer" . | nindent 8 }}
+        {{- include "meridian.dbWaitInitContainer" . | nindent 8 }}
       containers:
         - name: ops-entity-service
           image: {{ include "meridian.image" (dict "repository" .Values.opsEntityService.image.repository "tag" .Values.opsEntityService.image.tag "context" $) }}
@@ -271,6 +275,9 @@ spec:
         - name: entity-config
           configMap:
             name: entity-config
+      initContainers:
+        {{- include "meridian.kafkaWaitInitContainer" . | nindent 8 }}
+        {{- include "meridian.dbWaitInitContainer" . | nindent 8 }}
       containers:
         - name: entity-engine
           image: {{ include "meridian.image" (dict "repository" .Values.entityEngine.image.repository "tag" .Values.entityEngine.image.tag "context" $) }}

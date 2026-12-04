@@ -21,6 +21,8 @@ spec:
         {{- include "meridian.selectorLabels" (dict "component" "identity-service" "context" $) | nindent 8 }}
         app.kubernetes.io/component: identity-service
     spec:
+      initContainers:
+        {{- include "meridian.dbWaitInitContainer" . | nindent 8 }}
       containers:
         - name: identity-service
           image: {{ include "meridian.image" (dict "repository" .Values.identityService.image.repository "tag" .Values.identityService.image.tag "context" $) }}
