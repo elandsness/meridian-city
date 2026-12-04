@@ -490,7 +490,10 @@ Continue with the standard Meridian sections:
 - **home**: Define the public portal's home layout (same `screenList` shape as
   `screens`, under `home.public`). Signed-out visitors see it, so it follows contract
   rule 2. Home modules sit in a two-column grid; give an
-  object module `position: "full"` to span both columns. Lead it with a full-width
+  object module `position: "full"` to span both columns. The grid fills row by row, so to put
+  one module directly under another in the same column, wrap both in
+  `{ id, template: "stack", modules: [ ... ] }`. The stack takes the grid cell, and its
+  modules render top to bottom inside it. Lead it with a full-width
   `template: ticker` module carrying 6-8 GENERATED, light/funny,
   industry-flavored headlines — a cheap, high-charm touch for almost any demo.
   Generate the tone and content yourself from the industry's own flavor (an
