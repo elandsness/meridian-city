@@ -86,11 +86,11 @@ industry:
     # iot.deviceTypes[atm].zones and the neighborhood shapes on that map.
     iotZonePositions:
       old-mill: { x: 180, "y": 140 }
-      uptown: { x: 500, "y": 120 }
+      uptown: { x: 500, "y": 140 }
       airport-plaza: { x: 830, "y": 140 }
       riverbend: { x: 180, "y": 400 }
-      downtown: { x: 500, "y": 380 }
-      harborside: { x: 830, "y": 410 }
+      downtown: { x: 500, "y": 400 }
+      harborside: { x: 830, "y": 400 }
 
   # ATM fleet + branch environment sensors. ATMs are public in real life (every
   # bank site has an ATM locator), so their live status is on the home page.
@@ -227,6 +227,7 @@ industry:
         template: "status-map"
         deviceType: "atm"
         clusterBy: "zone"
+        clusterRadius: 88
         title: "Find an ATM -- live status"
         position: "full"
         viewBox: "0 0 1000 520"
@@ -238,18 +239,44 @@ industry:
             - { type: "line", x1: 340, "y1": 0, x2: 340, "y2": 520, stroke: "#FFFFFF", strokeWidth: 10 }
             - { type: "line", x1: 665, "y1": 0, x2: 665, "y2": 520, stroke: "#FFFFFF", strokeWidth: 10 }
             - { type: "text", x: 980, "y": 245, text: "Wick River", fill: "#6B8FAF", fontSize: 12, textAnchor: "end" }
-            - { type: "circle", cx: 180, cy: 140, r: 88, fill: "#FFFFFF", stroke: "#E3A15F", strokeWidth: 1.5 }
-            - { type: "circle", cx: 500, cy: 120, r: 88, fill: "#FFFFFF", stroke: "#E3A15F", strokeWidth: 1.5 }
-            - { type: "circle", cx: 830, cy: 140, r: 88, fill: "#FFFFFF", stroke: "#E3A15F", strokeWidth: 1.5 }
-            - { type: "circle", cx: 180, cy: 400, r: 88, fill: "#FFFFFF", stroke: "#E3A15F", strokeWidth: 1.5 }
-            - { type: "circle", cx: 500, cy: 380, r: 88, fill: "#FFFFFF", stroke: "#E3A15F", strokeWidth: 1.5 }
-            - { type: "circle", cx: 830, cy: 410, r: 88, fill: "#FFFFFF", stroke: "#E3A15F", strokeWidth: 1.5 }
-            - { type: "text", x: 180, "y": 42, text: "Old Mill", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
-            - { type: "text", x: 500, "y": 22, text: "Uptown", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
-            - { type: "text", x: 830, "y": 42, text: "Airport Plaza", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
-            - { type: "text", x: 180, "y": 302, text: "Riverbend", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
-            - { type: "text", x: 500, "y": 300, text: "Downtown", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
-            - { type: "text", x: 830, "y": 312, text: "Harborside", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
+            # Each neighborhood is a "#" street grid (190x190, centered on its
+            # iotZonePositions entry); ATMs scatter inside it (clusterRadius).
+            # Old Mill (180,140)
+            - { type: "line", x1: 148, "y1": 45, x2: 148, "y2": 235, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 212, "y1": 45, x2: 212, "y2": 235, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 85, "y1": 108, x2: 275, "y2": 108, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 85, "y1": 172, x2: 275, "y2": 172, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            # Uptown (500,140)
+            - { type: "line", x1: 468, "y1": 45, x2: 468, "y2": 235, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 532, "y1": 45, x2: 532, "y2": 235, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 405, "y1": 108, x2: 595, "y2": 108, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 405, "y1": 172, x2: 595, "y2": 172, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            # Airport Plaza (830,140)
+            - { type: "line", x1: 798, "y1": 45, x2: 798, "y2": 235, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 862, "y1": 45, x2: 862, "y2": 235, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 735, "y1": 108, x2: 925, "y2": 108, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 735, "y1": 172, x2: 925, "y2": 172, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            # Riverbend (180,400)
+            - { type: "line", x1: 148, "y1": 305, x2: 148, "y2": 495, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 212, "y1": 305, x2: 212, "y2": 495, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 85, "y1": 368, x2: 275, "y2": 368, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 85, "y1": 432, x2: 275, "y2": 432, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            # Downtown (500,400)
+            - { type: "line", x1: 468, "y1": 305, x2: 468, "y2": 495, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 532, "y1": 305, x2: 532, "y2": 495, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 405, "y1": 368, x2: 595, "y2": 368, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 405, "y1": 432, x2: 595, "y2": 432, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            # Harborside (830,400)
+            - { type: "line", x1: 798, "y1": 305, x2: 798, "y2": 495, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 862, "y1": 305, x2: 862, "y2": 495, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 735, "y1": 368, x2: 925, "y2": 368, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "line", x1: 735, "y1": 432, x2: 925, "y2": 432, stroke: "#E3A15F", strokeWidth: 5, strokeLinecap: "round" }
+            - { type: "text", x: 180, "y": 33, text: "Old Mill", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
+            - { type: "text", x: 500, "y": 33, text: "Uptown", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
+            - { type: "text", x: 830, "y": 33, text: "Airport Plaza", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
+            - { type: "text", x: 180, "y": 296, text: "Riverbend", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
+            - { type: "text", x: 500, "y": 296, text: "Downtown", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
+            - { type: "text", x: 830, "y": 296, text: "Harborside", fill: "#3B1F4A", fontSize: 14, textAnchor: "middle" }
       - id: "notices"
         template: "announcements"
         title: "Lanternwick notices"

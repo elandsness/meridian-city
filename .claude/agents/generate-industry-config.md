@@ -231,6 +231,11 @@ terminology:
     harbor:   { x: 1200, y: 500 }
 ```
 
+Devices in a zone are spread evenly over a disk of `clusterRadius` (screen prop,
+default 75) around the center. Size any zone artwork in `background.shapes` (a street
+grid, a block outline) to about that radius. `values-bank.yaml`'s `atm-finder` draws a
+`#` street grid per zone.
+
 `clusterBy` can name any device field (`zone`, `type`, `parent_id`). A device whose value
 has no position is scattered across the whole map rather than dropped, so a missing
 position looks like random dots, not an empty map.
