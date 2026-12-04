@@ -235,25 +235,6 @@ industry:
       - id: "lanternwick-hero"
         template: "welcome-hero"
         position: "full"
-      # Public "check your application status" (like a real bank's status page):
-      # one reference in, one application out, never a list. Looks up by id only
-      # and shows just the product and its progress.
-      - id: "application-status"
-        template: "entity-tracker"
-        title: "Check an application"
-        description: "Applied for an account or a loan? Enter the reference from your confirmation (e.g. acct-7K2QX or loan-3MZ8P)."
-        placeholder: "Application reference"
-        buttonLabel: "Check status"
-        notFoundMessage: "We couldn't find that reference. Check your confirmation, or sign in to see all your applications."
-        lookups:
-          - entityType: "customer_account"
-            field: "id"
-            fields: ["product"]
-            steps: ["application_started", "identity_submitted", "kyc_screening", "approved", "funded"]
-          - entityType: "loan_application"
-            field: "id"
-            fields: ["product"]
-            steps: ["application_received", "credit_check", "underwriting", "approved", "closing", "funded"]
       - id: "todays-rates"
         template: "announcements"
         title: "Today's rates"
@@ -335,10 +316,34 @@ industry:
           - { title: "Holiday hours", body: "Branches close at noon on December 24 and 31 and are closed December 25 and January 1. ATMs and online banking stay open.", tone: "slate" }
           - { title: "Free shredding and coffee at Riverbend", body: "Saturday 9am-noon. Bring old statements, leave with a latte.", tone: "blue" }
           - { title: "Harborside branch has reopened", body: "New lobby, two new drive-up ATMs, and the goldfish is back at the teller line.", tone: "green" }
-      - id: "ask-wick"
-        template: "chat-teaser"
-        title: "Ask Wick"
-        subtitle: "Rates, routing numbers, lost cards, loan questions. Wick is up all night."
+      # Ask Wick with "Check an application" directly beneath it in the same
+      # column: a `stack` renders its modules top-to-bottom in one grid cell.
+      - id: "help-column"
+        template: "stack"
+        modules:
+          - id: "ask-wick"
+            template: "chat-teaser"
+            title: "Ask Wick"
+            subtitle: "Rates, routing numbers, lost cards, loan questions. Wick is up all night."
+          # Public "check your application status" (like a real bank's status page):
+          # one reference in, one application out, never a list. Looks up by id only
+          # and shows just the product and its progress.
+          - id: "application-status"
+            template: "entity-tracker"
+            title: "Check an application"
+            description: "Applied for an account or a loan? Enter the reference from your confirmation (e.g. acct-7K2QX or loan-3MZ8P)."
+            placeholder: "Application reference"
+            buttonLabel: "Check status"
+            notFoundMessage: "We couldn't find that reference. Check your confirmation, or sign in to see all your applications."
+            lookups:
+              - entityType: "customer_account"
+                field: "id"
+                fields: ["product"]
+                steps: ["application_started", "identity_submitted", "kyc_screening", "approved", "funded"]
+              - entityType: "loan_application"
+                field: "id"
+                fields: ["product"]
+                steps: ["application_received", "credit_check", "underwriting", "approved", "closing", "funded"]
 
   data:
     zones: ["downtown", "harborside", "uptown", "old-mill", "riverbend", "airport-plaza", "digital"]
