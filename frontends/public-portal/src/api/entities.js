@@ -21,3 +21,11 @@ export function createEntity(entityType, fields) {
 export function unwrapEntities(d) {
   return Array.isArray(d) ? d : d?.entities ?? d?.items ?? []
 }
+
+// Public "track by reference": exactly one instance by id or a `unique: true`
+// field (entity-engine GET /{type}/lookup). 404 when nothing matches.
+export function lookupEntity(entityType, field, value) {
+  return client
+    .get(`/api/v1/entities/${entityType}/lookup`, { params: { field: field || 'id', value } })
+    .then((r) => r.data)
+}

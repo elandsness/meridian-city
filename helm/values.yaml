@@ -87,7 +87,7 @@ industry:
     assetPlural: "Assets"
     requestCategories: [infrastructure, utilities, safety, environment, transport, other]
   screens:
-    public: ["home", "service-requests", "store", "billing", "messages"]
+    public: ["home", "service-requests", "billing", "store", "messages", "my-account"]
     disabled: []
   # Portal Store screen. Catalog + copy are config; an order is an instance of
   # `entity` (its states/transitions are the order lifecycle). image_key picks a
@@ -115,11 +115,14 @@ industry:
         position: full
         label: "🏙️ CITY NEWS"
         items:
-          - "City Hall announces $2M parks renovation starting Spring 2026"
-          - "Transit expansion: Blue Line extended to North Heights — opens June 2026"
-          - "Meridian Central Station wins Best Urban Infrastructure award"
-          - "Community solar program now open for residential sign-ups"
-          - "Water main upgrade complete — service fully restored citywide"
+          - "Pothole on Elm Street Filled Within 48 Hours; Neighbors Hold Brief, Confused Celebration"
+          - "Blue Line Train Arrives Exactly On Time, Commuters Suspect Clocks Were Changed"
+          - "Library Waives Late Fee For Book Returned 31 Years Overdue, Asks If It Was Any Good"
+          - "City Pigeon Census Concludes; Pigeons Decline To Comment"
+          - "Snowplow Naming Contest Winner 'Sir Plows-a-Lot' Begins Official Duties"
+          - "Water Main Upgrade Complete — Taps Report Feeling Refreshed"
+          - "Parks Department Plants 400 Trees, Squirrels Submit Formal Thank-You Note"
+          - "Resident Pays Parking Ticket Online In Under A Minute, Briefly Considers Running For Council"
       - city-home
       - id: transit-map
         entityType: transit_trip

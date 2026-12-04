@@ -23,6 +23,7 @@ import QuickActions from '../components/home/QuickActions'
 import FlightStatus from '../components/home/FlightStatus'
 import MyJourneyCard from '../components/home/MyJourneyCard'
 import EntitySummaryCard from '../components/home/EntitySummaryCard'
+import TrackByReference from '../components/home/TrackByReference'
 // NOTE: AirfieldMapCard.jsx was superseded by the generic 'entity-map' (EntityMapPage)
 // template and no longer exists -- reskin an airfield/fleet map via
 // { type: 'entity-map', entityType: '<your entity>', viewBox, background }.
@@ -58,6 +59,8 @@ export const COMPONENT_REGISTRY = {
   'flight-status': FlightStatus,
   'my-journey': MyJourneyCard,
   'entity-summary-card': EntitySummaryCard,
+  // Public "track by reference": one instance by id or a unique field, no sign-in.
+  'entity-tracker': TrackByReference,
 
   // Schema `template:` widget keys
   'ticker': Ticker,

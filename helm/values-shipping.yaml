@@ -1,20 +1,40 @@
 # =============================================================================
 # Tidewright Ocean Lines -- integrated ocean container carrier (fictional brand)
 # =============================================================================
-# Worked-example industry overlay. Deploy:
 #   ./scripts/deploy.sh install -f helm/values-custom.yaml -f helm/values-shipping.yaml
 #
-# Business flows (each one is an entity type, see `entities:` at the bottom):
+# THE PORTAL is Tidewright's customer website (docs/authoring-kit/AUTHORING_PROMPT.md,
+# "THE PORTAL EXPERIENCE CONTRACT"). Persona: the logistics coordinator at a small
+# importer/exporter who books a few containers a month (coffee, furniture, solar
+# panels) and signs in as themselves. Top tasks, each a signed-in screen:
+#   1. Quote & book a container, then follow it to delivery -> "My shipments"        (entity-journey booking)
+#   2. Track my containers by box (incl. reefer alarms)     -> "Track my containers" (entity-journey container)
+#   3. Check import customs status / duty                   -> "Import clearance"    (entity-journey customs_entry)
+#   4. Look up sailing schedules                            -> "Sailing schedules"   (entity-list vessel_voyage, public data)
+#   5. Amend a booking, fix a B/L, dispute D&D, file a claim -> "Help & claims"      (service-requests)
+#   plus "Shipment alerts" (messages inbox) and "Profile & settings" (my-account).
+# The public home page is a carrier homepage: ticker, hero, the live fleet map on
+# the Lantern Pendulum service (carriers publish vessel positions/schedules, and no
+# customer owns a vessel), service advisories, getting started, rates & surcharges,
+# port clocks, and Bosun. No portal module lists anyone's bookings, boxes or entries.
+#
+# THE FLOWS (Dynatrace), each one an entity type:
 #   booking         customer  Booking -> space confirmed -> SI/VGM -> on board -> delivered
 #                             exception: cargo-rolled (overbooked sailing)
-#   container       ops       Physical box move, linked to a booking via linkOnCreate
+#   container       ops       Physical box move. Spawned by its booking at "confirmed"
 #                             exception: reefer-temperature-excursion (40RF boxes only)
-#   customs_entry   ops       Import customs clearance, linked to an in-transit booking
+#   customs_entry   ops       Import clearance. Spawned by its booking at "in_transit"
 #                             exception: customs-hold
 #   vessel_voyage   ops       Vessels gliding along the Lantern Pendulum service on a
 #                             world map (computed.position waypoints -> movement-service)
-#
 # Industry failures: reefer-power-failure (IoT -> business), peak-season-overbooking.
+#
+# Ownership: booking, container and customs_entry carry a declared `customer_id`
+# string field. A shipper who books from "My shipments" owns that booking; when it
+# confirms it spawns the shipper's container, and when it sails it spawns their
+# customs entry, both copying customer_id, so all three screens fill in and the
+# notifications reach the right inbox. Background (generated) bookings have no
+# customer_id, so they and their boxes never show on anyone's screen.
 # =============================================================================
 
 industry:
@@ -50,9 +70,8 @@ industry:
     # on-brand mark from colors.brand + company.name (and `icon`, below) at deploy time.
     icon: "⚓"
 
-  # `terminology` is a MAP, so Helm deep-merges it with the city base: every city
-  # noun not overridden here (customer, incident, workOrder, asset, ...) would leak
-  # through. Override all of them.
+  # `terminology` is a MAP, so Helm deep-merges it with the city base: override
+  # every city noun or the city's wording leaks through.
   terminology:
     customer: "Shipper"
     customerPlural: "Shippers"
@@ -65,7 +84,8 @@ industry:
     assetPlural: "Equipment"
     requestCategories: ["booking-amendment", "cargo-tracking", "documentation", "demurrage-detention", "reefer-support", "cargo-claim", "other"]
 
-  # `iot.deviceTypes` is a LIST, so it replaces the city fleet wholesale.
+  # `iot.deviceTypes` is a LIST, so it replaces the city fleet wholesale. Terminal
+  # equipment feeds Dynatrace and ops-dashboard; it has no portal module.
   iot:
     enabled: true
     tickIntervalMs: 30000
@@ -112,37 +132,165 @@ industry:
           - { name: "iot.gate.transactions_per_hour", unit: "{trucks}/h", min: 30, max: 90, pattern: "cyclic", periodSeconds: 3600 }
           - { name: "iot.gate.ocr_read_accuracy", unit: "%", min: 95, max: 99.8, pattern: "steady" }
 
+  # Signed-in screens: the shipper's own things (entity-journey + ownerField
+  # customer_id), named after their tasks. Each starts empty for a new shipper --
+  # generated instances have no customer_id -- and its empty state invites the
+  # first booking. Demo it signed in as a registered shipper: the demo/dynatrace
+  # operator logins have no customer id and see every instance.
   screens:
     public:
       - "home"
-      - id: "bookings"
-        label: "Bookings"
-        template: "entity-list"
+      - id: "my-shipments"
+        label: "My shipments"
+        template: "entity-journey"
         entityType: "booking"
-        fields: ["shipper", "route", "commodity", "freight_charge_usd"]
-        filters:
-          - { id: "at-sea", label: "At sea", match: { field: "state", in: ["loaded_on_board", "in_transit"] } }
-          - { id: "rolled", label: "Rolled", match: { field: "state", equals: "rolled" } }
-      - id: "containers"
-        label: "Container tracking"
-        template: "entity-list"
+        ownerField: "customer_id"
+        description: "Every booking you've made with Tidewright, from space request to delivery at the door."
+        steps:
+          - { state: "requested", label: "Requested" }
+          - { state: "confirmed", label: "Space confirmed" }
+          - { state: "docs_submitted", label: "SI & VGM in" }
+          - { state: "loaded_on_board", label: "On board" }
+          - { state: "in_transit", label: "At sea" }
+          - { state: "arrived_pod", label: "Arrived" }
+          - { state: "released", label: "Released" }
+          - { state: "delivered", label: "Delivered" }
+        # Card details; "($)" labels format as money. next_transition_at is the
+        # engine's scheduled time for the next milestone (an honest ETA).
+        fields:
+          - "route"
+          - "commodity"
+          - "container_type"
+          - "container_count"
+          - "freight_charge_usd"
+          - { key: "next_transition_at", label: "next milestone" }
+        emptyIcon: "🚢"
+        emptyTitle: "No shipments on the water yet"
+        emptyMessage: "Get a rate and book a container in under a minute. We'll confirm space on the next Lantern Pendulum sailing and keep you posted at every port."
+        startLabel: "Book a container"
+        # Start asks for lane, cargo and box first; freight is quoted by the
+        # generator hint. Your booking reference (bkg-...) also works in
+        # "Track a shipment" on the home page.
+        startFormTitle: "Book a container"
+        startForm:
+          - { key: "route", label: "Lane", required: true }
+          - { key: "commodity", label: "What are you shipping?", required: true }
+          - { key: "container_type", label: "Container type", required: true }
+          - { key: "container_count", label: "How many containers?", placeholder: "1" }
+      - id: "track-containers"
+        label: "Track my containers"
+        template: "entity-journey"
         entityType: "container"
-        fields: ["container_number", "container_type", "booking_id", "terminal", "vgm_kg"]
-        filters:
-          - { id: "reefers", label: "Reefers", match: { field: "container_type", equals: "40RF" } }
-      - id: "customs"
-        label: "Customs"
-        template: "entity-list"
+        ownerField: "customer_id"
+        description: "Your boxes, from empty pick-up to empty return. Reefer alarms show up here and in Shipment alerts."
+        steps:
+          - { state: "empty_released", label: "Empty out" }
+          - { state: "gated_in", label: "Gated in" }
+          - { state: "yard_stacked", label: "In yard" }
+          - { state: "loaded", label: "Loaded" }
+          - { state: "discharged", label: "Discharged" }
+          - { state: "gated_out", label: "Gated out" }
+          - { state: "empty_returned", label: "Empty returned" }
+        fields:
+          - "container_number"
+          - "container_type"
+          - "route"
+          - "terminal"
+          - { key: "next_transition_at", label: "next move" }
+        emptyIcon: "📦"
+        emptyTitle: "No containers to track yet"
+        emptyMessage: "Your container appears here as soon as we confirm space on your booking and release the empty to your trucker."
+        startLabel: "Book a container"
+        startPath: "/my-shipments"
+      - id: "import-clearance"
+        label: "Import clearance"
+        template: "entity-journey"
         entityType: "customs_entry"
-        fields: ["booking_id", "hs_code", "port_of_entry", "broker", "duty_usd"]
-      - id: "fleet"
-        label: "Fleet map"
+        ownerField: "customer_id"
+        description: "Customs status and duty for cargo you're importing with Tidewright."
+        steps:
+          - { state: "filed", label: "Entry filed" }
+          - { state: "risk_screened", label: "Screened" }
+          - { state: "duty_assessed", label: "Duty assessed" }
+          - { state: "cleared", label: "Cleared" }
+        fields: ["hs_code", "port_of_entry", "broker", "declared_value_usd", "duty_usd"]
+        emptyIcon: "🛃"
+        emptyTitle: "Nothing in customs right now"
+        emptyMessage: "Once your cargo sails, we file the import entry and you can follow clearance here, so there are no surprises at the port of discharge."
+        startLabel: "See my shipments"
+        startPath: "/my-shipments"
+      # Vessel schedules are published by every real carrier and owned by no
+      # customer (contract rule 2), so a list of all voyages is fine here.
+      - id: "sailing-schedules"
+        label: "Sailing schedules"
+        template: "entity-list"
+        entityType: "vessel_voyage"
+        fields: ["vessel_name", "voyage_number", "vessel_class"]
+        filters:
+          - { id: "in-port", label: "In port", match: { field: "state", in: ["loading_rotterdam", "calling_singapore", "calling_shanghai", "arrived_los_angeles"] } }
+          - { id: "at-sea", label: "At sea", match: { field: "state", in: ["sailing_to_suez", "transiting_suez", "sailing_to_singapore", "sailing_to_shanghai", "crossing_pacific"] } }
+      - id: "service-requests"
+        label: "Help & claims"
+      - id: "messages"
+        label: "Shipment alerts"
+      - id: "my-account"
+        label: "Profile & settings"
+
+  # Public home page = a carrier homepage for a signed-out visitor.
+  home:
+    public:
+      # Rule P7: generated flavor ticker leads the home page.
+      - id: "harborband"
+        template: "ticker"
+        height: "slim"
+        position: "full"
+        label: "⚓ HARBOR BUZZ"
+        items:
+          - "Container Ship Parallel-Parks Into Berth 7 On First Try, Tugboats Applaud Politely"
+          - "Reefer Of Bananas Arrives At Exactly 13.0°C, Bananas Reportedly 'Thrilled To Be Here'"
+          - "Shipper Submits VGM Two Full Days Before Cut-Off; Documentation Team Requests A Moment To Process Their Feelings"
+          - "Ship's Cat Promoted To Chief Morale Officer After Flawless Suez Transit"
+          - "Crane Operator Logs 36 Moves In An Hour, Insists It Was 'Just Stretching'"
+          - "Empty Container Returned Clean, Dry And Early; Depot Staff Suspect A Prank"
+          - "Harbor Pilot Climbs Rope Ladder So Gracefully Crew Requests An Encore"
+          - "Bosun Explains Demurrage Versus Detention, Entire Call Center Finally Understands"
+      - id: "tidewright-hero"
+        template: "welcome-hero"
+        position: "full"
+      # Public "track a shipment" box, as on every carrier homepage: one booking
+      # or container number in, that one shipment's status out -- no sign-in,
+      # never a list. Tried in order; container_number is `unique: true`.
+      - id: "track-shipment"
+        template: "entity-tracker"
+        position: "full"
+        title: "Track a shipment"
+        description: "Enter a booking reference (bkg-...) or a container number (e.g. TDWU 418226 3)."
+        placeholder: "Booking or container number"
+        buttonLabel: "Track"
+        notFoundMessage: "No booking or container matches that number. Container numbers look like TDWU 418226 3."
+        lookups:
+          - entityType: "booking"
+            field: "id"
+            fields: ["route", "commodity", "container_type", { key: "next_transition_at", label: "next milestone" }]
+            steps: ["requested", "confirmed", "docs_submitted", "loaded_on_board", "in_transit", "arrived_pod", "released", "delivered"]
+          - entityType: "container"
+            field: "container_number"
+            fields: ["container_number", "container_type", "route", "terminal", { key: "next_transition_at", label: "next move" }]
+            steps: ["empty_released", "gated_in", "yard_stacked", "loaded", "discharged", "gated_out", "empty_returned"]
+          - entityType: "container"
+            field: "id"
+            fields: ["container_number", "container_type", "route", "terminal", { key: "next_transition_at", label: "next move" }]
+            steps: ["empty_released", "gated_in", "yard_stacked", "loaded", "discharged", "gated_out", "empty_returned"]
+      # Public vessel tracker: carriers publish where their ships are, and no
+      # customer owns a vessel (contract rule 2).
+      - id: "fleet-home"
         template: "entity-map"
         entityType: "vessel_voyage"
-        title: "Lantern Pendulum -- live fleet"
+        title: "Where our ships are -- Lantern Pendulum service"
         labelField: "vessel_name"
+        position: "full"
         viewBox: "30 40 770 280"
-        background: &lane_map
+        background:
           kind: "shapes"
           shapes:
             - { type: "rect", x: 30, "y": 40, width: 770, height: 280, fill: "#0A3440" }
@@ -192,45 +340,27 @@ industry:
             - { type: "text", x: 429, "y": 174, text: "Shanghai", fill: "#E3F1F3", fontSize: 10 }
             - { type: "circle", cx: 755.0, cy: 151.2, r: 4, fill: "#FF7A59" }
             - { type: "text", x: 748, "y": 168, text: "Los Angeles", fill: "#E3F1F3", fontSize: 10, textAnchor: "middle" }
-      - id: "service-requests"
-        label: "Help & claims"
-      - "messages"
-      - "my-account"
-
-  home:
-    public:
-      # Rule P7: generated flavor ticker leads the home page.
-      - id: "harborband"
-        template: "ticker"
-        height: "slim"
-        position: "full"
-        label: "⚓ HARBOR BUZZ"
-        items:
-          - "Container Ship Parallel-Parks Into Berth 7 On First Try, Tugboats Applaud Politely"
-          - "Reefer Of Bananas Arrives At Exactly 13.0°C, Bananas Reportedly 'Thrilled To Be Here'"
-          - "Shipper Submits VGM Two Full Days Before Cut-Off; Documentation Team Requests A Moment To Process Their Feelings"
-          - "Ship's Cat Promoted To Chief Morale Officer After Flawless Suez Transit"
-          - "Crane Operator Logs 36 Moves In An Hour, Insists It Was 'Just Stretching'"
-          - "Empty Container Returned Clean, Dry And Early; Depot Staff Suspect A Prank"
-          - "Harbor Pilot Climbs Rope Ladder So Gracefully Crew Requests An Encore"
-          - "Bosun Explains Demurrage Versus Detention, Entire Call Center Finally Understands"
-      - id: "tidewright-hero"
-        template: "welcome-hero"
-        position: "full"
-      - id: "fleet-home"
-        template: "entity-map"
-        entityType: "vessel_voyage"
-        title: "Live fleet -- Lantern Pendulum service"
-        position: "full"
-        viewBox: "30 40 770 280"
-        background: *lane_map
       - id: "service-advisories"
         template: "announcements"
-        title: "Service advisories"
+        title: "Customer advisories"
         items:
           - { title: "Lantern Pendulum on schedule", body: "Week 49 sailings from Rotterdam and Singapore are departing within their berth windows.", tone: "green" }
           - { title: "Reefer cut-off reminder", body: "Reefer cargo must gate in 24h before vessel cut-off with setpoint declared on the SI.", tone: "amber" }
-          - { title: "Peak season surcharge", body: "Transpacific eastbound bookings carry the seasonal PSS until further notice.", tone: "blue" }
+          - { title: "Suez transit windows", body: "Canal convoys are running normally. Allow one extra day on Rotterdam-Singapore transit times during the holiday peak.", tone: "blue" }
+      - id: "ship-with-us"
+        template: "announcements"
+        title: "Ship with Tidewright"
+        items:
+          - { title: "Book a container in under a minute", body: "Sign in, open My shipments and choose Book a container. You get an instant rate and space on the next sailing.", tone: "blue" }
+          - { title: "Track by booking or container number", body: "Every box you book appears under Track my containers, with alerts at each port and reefer temperature alarms.", tone: "blue" }
+          - { title: "Paperless import clearance", body: "We file your import entry while the ship is at sea. Follow it under Import clearance.", tone: "green" }
+      - id: "rates-surcharges"
+        template: "announcements"
+        title: "Rates & surcharges"
+        items:
+          - { title: "Peak season surcharge", body: "Transpacific eastbound bookings carry a $650/FEU PSS from December 1 until further notice.", tone: "amber" }
+          - { title: "Bunker adjustment, Q1", body: "The Q1 bunker factor is published. Quotes on the website already include it.", tone: "slate" }
+          - { title: "Free time at Los Angeles", body: "Import dry boxes get 5 free days of demurrage and 4 of detention. Reefers get 3 and 3.", tone: "slate" }
       - id: "port-clocks"
         template: "clock-widget"
         timezones:
@@ -238,12 +368,10 @@ industry:
           - { tz: "Asia/Singapore", label: "Singapore" }
           - { tz: "Asia/Shanghai", label: "Shanghai" }
           - { tz: "America/Los_Angeles", label: "Los Angeles" }
-      - id: "bookings-home"
-        template: "entity-list"
-        entityType: "booking"
-        position: "full"
-        fields: ["shipper", "route", "commodity"]
-      - "chat-teaser"
+      - id: "ask-bosun"
+        template: "chat-teaser"
+        title: "Ask Bosun"
+        subtitle: "Cut-offs, free time, reefer setpoints, customs holds. Bosun stands watch around the clock."
 
   # Backend-only demo-data pools (traffic-bot, workflow-service, ai-service).
   data:
@@ -294,20 +422,6 @@ industry:
       - "container"
       - "customs_entry"
       - "vessel_voyage"
-
-  # Browser-visible funnel list. `flows` is a list (replaced), but `flowLabels` is a
-  # MAP and deep-merges with the city base -- null the city labels explicitly.
-  analytics:
-    flows: ["booking", "container", "customs_entry", "vessel_voyage"]
-    flowLabels:
-      service-request: null
-      account-creation: null
-      purchase: null
-      tax-payment: null
-      booking: "Booking to Delivery"
-      container: "Container Move"
-      customs_entry: "Import Customs Clearance"
-      vessel_voyage: "Vessel Voyage (Lantern Pendulum)"
 
   # Industry-neutral defaults (slowdown, 5xx, DB, memory, LLM, IoT, generic
   # business-exceptions) are inherited from helm/values.yaml. This adds the
@@ -385,6 +499,13 @@ industry:
 
     # -------------------------------------------------------------------------
     # BOOKING -- the shipper's commercial flow, booking request to delivery.
+    # Portal: "My shipments" (entity-journey, ownerField customer_id). Start sends
+    # { customer_id, name } plus the startForm's route, commodity, container type
+    # and count, so no field here is required; the generator hints fill freight
+    # (and anything left blank) for a client create too.
+    # Confirmation spawns the box (container); sailing spawns the import customs
+    # entry. Both copy customer_id so a shipper's own booking fills all three of
+    # their screens.
     # -------------------------------------------------------------------------
     booking:
       displayName: "Booking"
@@ -392,32 +513,82 @@ industry:
       idPrefix: "bkg"
       domain: "customer"
       fields:
-        # traffic-bot POSTs "Random <field> <n>" for every plain string field of
-        # every flow in dynatrace.flows -- enums keep its data on-brand.
-        shipper:
-          type: enum
-          required: true
-          values: ["Kowloon Kite Works", "Brightfield Orchards", "Nordhavn Furniture", "Saguaro Solar", "Pinewick Pharma", "Velvet Bean Coffee Co.", "Ironbark Tools", "Mango Moon Fruit Exporters"]
+        # The shipper on the booking: the signed-in user's name for a portal
+        # booking, a company name from the hint list for generated ones.
+        name: { type: string, label: "shipper" }
+        customer_id: { type: string, label: "customer" }
         route:
           type: enum
-          required: true
           values: ["NLRTM → SGSIN", "NLRTM → CNSHA", "NLRTM → USLAX", "SGSIN → CNSHA", "SGSIN → USLAX", "CNSHA → USLAX"]
         commodity:
           type: enum
           values: ["Furniture", "Solar modules", "Frozen seafood", "Bananas", "Vaccines", "Auto parts", "Green coffee", "Toys"]
-        container_count: { type: number }
-        freight_charge_usd: { type: number }
+        # Picked on the portal's booking form; copied to the spawned container.
+        container_type:
+          type: enum
+          label: "container type"
+          values: ["20DV", "40DV", "40HC", "40RF"]
+        container_count: { type: number, label: "containers" }
+        freight_charge_usd: { type: number, label: "freight ($)" }
       initial: "requested"
       states:
-        requested: { label: "Booking Requested", tone: "slate", glyph: "📝" }
-        confirmed: { label: "Space Confirmed", tone: "blue", glyph: "✅", isKpi: true }
+        requested:
+          label: "Booking Requested"
+          tone: "slate"
+          glyph: "📝"
+          notification:
+            title: "We've got your booking request"
+            body: "Thanks, {name}. We're checking space for {commodity} on {route} and will confirm shortly."
+        confirmed:
+          label: "Space Confirmed"
+          tone: "blue"
+          glyph: "✅"
+          isKpi: true
+          notification:
+            title: "Space confirmed on {route}"
+            body: "Your booking is confirmed at ${freight_charge_usd} freight. We're releasing your empty container now; SI and VGM are due before documentation cut-off."
         docs_submitted: { label: "SI & VGM Submitted", tone: "blue", glyph: "📄" }
-        loaded_on_board: { label: "Loaded On Board", tone: "amber", glyph: "🏗️" }
+        loaded_on_board:
+          label: "Loaded On Board"
+          tone: "amber"
+          glyph: "🏗️"
+          notification:
+            title: "Your cargo is on board"
+            body: "Your {commodity} is loaded and sailing {route}. We'll file your import entry while the ship is at sea."
         in_transit: { label: "In Transit", tone: "amber", glyph: "🌊" }
-        arrived_pod: { label: "Arrived at Port of Discharge", tone: "amber", glyph: "⚓" }
-        released: { label: "Released for Delivery", tone: "blue", glyph: "🔓" }
-        delivered: { label: "Delivered", tone: "green", glyph: "📦", terminal: true, isKpi: true, kpiField: "freight_charge_usd" }
-        rolled: { label: "Rolled to Next Sailing", tone: "red", glyph: "↪️", terminal: true, isError: true }
+        arrived_pod:
+          label: "Arrived at Port of Discharge"
+          tone: "amber"
+          glyph: "⚓"
+          notification:
+            title: "Your shipment has arrived"
+            body: "The vessel carrying your {commodity} has berthed at the port of discharge ({route})."
+        released:
+          label: "Released for Delivery"
+          tone: "blue"
+          glyph: "🔓"
+          notification:
+            title: "Released for delivery -- free time has started"
+            body: "Your cargo is released. Book your trucker now to stay inside free time and avoid demurrage."
+        delivered:
+          label: "Delivered"
+          tone: "green"
+          glyph: "📦"
+          terminal: true
+          isKpi: true
+          kpiField: "freight_charge_usd"
+          notification:
+            title: "Delivered: {commodity} on {route}"
+            body: "Your shipment has been delivered. Thanks for sailing with Tidewright!"
+        rolled:
+          label: "Rolled to Next Sailing"
+          tone: "red"
+          glyph: "↪️"
+          terminal: true
+          isError: true
+          notification:
+            title: "Your cargo was rolled to the next sailing"
+            body: "We're sorry, {name}: the vessel on {route} was over capacity and your {commodity} will move on the next sailing. A Bookings agent will contact you with the new ETA."
         cancelled: { label: "Cancelled by Shipper", tone: "slate", terminal: true }
       transitions:
         # Realistic drop-off (not an error): ~6% of requests are withdrawn. Sibling
@@ -428,10 +599,22 @@ industry:
           when: { probability: 0.06 }
           timer: { minSeconds: 60, maxSeconds: 150 }
           signal: { eventType: "booking.cancelled", correlationId: "booking.id" }
+        # Confirming space releases the empty box to the shipper's trucker. The
+        # container lives in ops-entity-service; spawnLinked writes it to the
+        # shared store and ops picks it up. spawnLinked skips linkOnCreate, so
+        # the booking ref is set here.
         - from: "requested"
           to: "confirmed"
           timer: { minSeconds: 60, maxSeconds: 150 }
           signal: { eventType: "booking.confirmed", correlationId: "booking.id" }
+          effects:
+            - action: "spawnLinked"
+              entityType: "container"
+              fields:
+                booking_id: { from: "id" }
+                customer_id: { from: "customer_id" }
+                route: { from: "route" }
+                container_type: { from: "container_type" }
         - from: "confirmed"
           to: "docs_submitted"
           timer: { minSeconds: 90, maxSeconds: 180 }
@@ -446,10 +629,17 @@ industry:
           to: "loaded_on_board"
           timer: { minSeconds: 90, maxSeconds: 180 }
           signal: { eventType: "booking.loaded_on_board", correlationId: "booking.id" }
+        # Sailing triggers the import customs entry (filed while at sea).
         - from: "loaded_on_board"
           to: "in_transit"
           timer: { minSeconds: 60, maxSeconds: 120 }
           signal: { eventType: "booking.in_transit", correlationId: "booking.id" }
+          effects:
+            - action: "spawnLinked"
+              entityType: "customs_entry"
+              fields:
+                booking_id: { from: "id" }
+                customer_id: { from: "customer_id" }
         - from: "in_transit"
           to: "arrived_pod"
           timer: { minSeconds: 240, maxSeconds: 420 }
@@ -466,17 +656,25 @@ industry:
         strategy: "simpleSteadyState"
         intervalMs: 20000
         maxActive: 30
+        ownerField: "customer_id"
         fields:
-          shipper: {}                     # enum: an (empty) hint unlocks its declared values
-          route: {}
+          name: [{ values: ["Kowloon Kite Works", "Brightfield Orchards", "Nordhavn Furniture", "Saguaro Solar", "Pinewick Pharma", "Velvet Bean Coffee Co.", "Ironbark Tools", "Mango Moon Fruit Exporters"] }]
+          route: {}                       # enum: an (empty) hint unlocks its declared values
           commodity: {}
+          # Same reefer-heavy mix the container used to draw on its own, so the
+          # reefer-temperature-excursion exception keeps enough 40RF boxes.
+          container_type: [{ values: ["20DV", "40DV", "40HC", "40HC", "40RF", "40RF", "40RF"] }]
           container_count: { min: 1, max: 12 }
           freight_charge_usd: { min: 1800, max: 14500 }
 
     # -------------------------------------------------------------------------
-    # CONTAINER -- the physical box, empty release to empty return. Each one
-    # belongs to a live booking (linkOnCreate). Reefers can hit a temperature
-    # excursion while on board.
+    # CONTAINER -- the physical box, empty release to empty return. Spawned by
+    # its booking at "confirmed" (one tracked box per booking), so every box
+    # belongs to a booking and inherits its customer_id. No generator strategy:
+    # the generator block holds field hints and the ownerField for notifications.
+    # traffic-bot client creates still link via linkOnCreate. Reefers can hit a
+    # temperature excursion while on board.
+    # Portal: "Track my containers" (entity-journey, ownerField customer_id).
     # -------------------------------------------------------------------------
     container:
       displayName: "Container"
@@ -484,28 +682,57 @@ industry:
       idPrefix: "ctr"
       domain: "ops"
       fields:
-        booking_id: { type: ref, entity: booking }
+        booking_id: { type: ref, entity: booking, label: "booking" }
+        customer_id: { type: string, label: "customer" }
         container_number:
           type: enum
-          unique: true                   # no two active boxes share a number
+          label: "container no."
+          unique: true                   # honored for client creates (spawnLinked doesn't check it)
           values: ["TDWU 418226 3", "TDWU 502117 9", "TDWU 377410 2", "TDWU 645093 1", "TDWU 219884 6", "TDWU 731552 0", "TDWU 860247 5", "TDWU 154630 8", "TDWU 993371 4", "TDWU 287715 7", "TDWU 406582 2", "TDWU 578849 9", "TDWU 612034 1", "TDWU 745196 3", "TDWU 831470 6", "TDWU 920658 0", "TDWU 130927 5", "TDWU 264318 8", "TDWU 389051 4", "TDWU 473692 7", "TDWU 558203 2", "TDWU 699814 9", "TDWU 702466 1", "TDWU 816935 3", "TDWU 947120 6", "TDWU 051749 0", "TDWU 183262 5", "TDWU 326805 8", "TDWU 455378 4", "TDWU 590441 7", "TDWU 627903 2", "TDWU 768514 9", "TDWU 874036 1", "TDWU 905287 3", "TDWU 036690 6", "TDWU 142853 0", "TDWU 271946 5", "TDWU 398127 8", "TDWU 419560 4", "TDWU 584731 7", "TDWU 693028 2", "TDWU 720395 9", "TDWU 857642 1", "TDWU 968103 3", "TDWU 074516 6"]
         container_type:
           type: enum
+          label: "type"
           values: ["20DV", "40DV", "40HC", "40RF"]
         terminal:
           type: enum
           values: ["Rotterdam Maasvlakte", "Singapore Pasir Panjang", "Shanghai Yangshan", "Los Angeles San Pedro Bay"]
-        vgm_kg: { type: number }
+        # Copied from its booking by spawnLinked (shown on "Track my containers").
+        route:
+          type: enum
+          values: ["NLRTM → SGSIN", "NLRTM → CNSHA", "NLRTM → USLAX", "SGSIN → CNSHA", "SGSIN → USLAX", "CNSHA → USLAX"]
+        vgm_kg: { type: number, label: "VGM (kg)" }
       initial: "empty_released"
       states:
         empty_released: { label: "Empty Released", tone: "slate", glyph: "📤" }
         gated_in: { label: "Gated In (Full)", tone: "blue", glyph: "🚛" }
         yard_stacked: { label: "Stacked in Yard", tone: "blue", glyph: "🧱" }
         loaded: { label: "Loaded on Vessel", tone: "amber", glyph: "🏗️" }
-        discharged: { label: "Discharged", tone: "amber", glyph: "⚓" }
+        discharged:
+          label: "Discharged"
+          tone: "amber"
+          glyph: "⚓"
+          notification:
+            title: "Container {container_number} discharged"
+            body: "Your {container_type} is off the ship and waiting at the terminal for pick-up."
         gated_out: { label: "Gated Out to Consignee", tone: "blue", glyph: "🚚" }
-        empty_returned: { label: "Empty Returned", tone: "green", glyph: "✅", terminal: true, isKpi: true }
-        temperature_excursion: { label: "Reefer Temperature Excursion", tone: "red", glyph: "🌡️", terminal: true, isError: true }
+        empty_returned:
+          label: "Empty Returned"
+          tone: "green"
+          glyph: "✅"
+          terminal: true
+          isKpi: true
+          notification:
+            title: "Empty {container_number} returned -- detention stopped"
+            body: "We've received the empty box back. No further detention will accrue on this container."
+        temperature_excursion:
+          label: "Reefer Temperature Excursion"
+          tone: "red"
+          glyph: "🌡️"
+          terminal: true
+          isError: true
+          notification:
+            title: "Reefer alarm on {container_number}"
+            body: "Your reefer's supply-air temperature left its setpoint range on board. Our Reefer Management Center is on it and will contact you about the cargo."
       transitions:
         - from: "empty_released"
           to: "gated_in"
@@ -539,9 +766,8 @@ industry:
           to: "empty_returned"
           timer: { minSeconds: 120, maxSeconds: 240 }
           signal: { eventType: "container.empty_returned", correlationId: "container.id" }
-      # Each new box links to a booking that has space confirmed but isn't finished.
-      # stateNotIn lists states of the TARGET (booking). With required: true, creates
-      # wait until such a booking exists (booking has its own generator).
+      # For client creates (traffic-bot): link to a booking that has space
+      # confirmed but isn't finished. stateNotIn lists states of the TARGET.
       linkOnCreate:
         booking_id:
           query:
@@ -549,9 +775,7 @@ industry:
             filter: { stateNotIn: ["requested", "cancelled", "rolled", "delivered"] }
           required: true
       generator:
-        strategy: "simpleSteadyState"
-        intervalMs: 15000
-        maxActive: 40
+        ownerField: "customer_id"
         fields:
           # List form `[{ values: [...] }]`: the only hint form that honors `unique`,
           # and the only way to weight an enum (40RF listed 3x, about 40% reefers).
@@ -561,7 +785,11 @@ industry:
           vgm_kg: { min: 4200, max: 29800 }
 
     # -------------------------------------------------------------------------
-    # CUSTOMS ENTRY -- import clearance for cargo already on the water.
+    # CUSTOMS ENTRY -- import clearance, filed while the cargo is at sea.
+    # Spawned by its booking at "in_transit" and inherits its customer_id. No
+    # generator strategy (hints + ownerField only); traffic-bot client creates
+    # link via linkOnCreate.
+    # Portal: "Import clearance" (entity-journey, ownerField customer_id).
     # -------------------------------------------------------------------------
     customs_entry:
       displayName: "Customs Entry"
@@ -569,25 +797,51 @@ industry:
       idPrefix: "cus"
       domain: "ops"
       fields:
-        booking_id: { type: ref, entity: booking }
+        booking_id: { type: ref, entity: booking, label: "booking" }
+        customer_id: { type: string, label: "customer" }
         hs_code:
           type: enum
+          label: "HS code"
           values: ["0803.90 Bananas", "3002.41 Vaccines", "9403.60 Wooden furniture", "8541.43 Solar modules", "0901.11 Coffee, not roasted", "8708.99 Vehicle parts", "9503.00 Toys", "0303.89 Frozen fish"]
         port_of_entry:
           type: enum
+          label: "port of entry"
           values: ["USLAX Los Angeles", "CNSHA Shanghai", "SGSIN Singapore"]
         broker:
           type: enum
           values: ["Harborline Brokerage", "Quayside Customs Services", "Tidewright Customs Desk"]
-        declared_value_usd: { type: number }
-        duty_usd: { type: number }
+        declared_value_usd: { type: number, label: "declared value ($)" }
+        duty_usd: { type: number, label: "duty ($)" }
       initial: "filed"
       states:
         filed: { label: "Entry Filed", tone: "slate", glyph: "🗂️" }
         risk_screened: { label: "Risk Screened", tone: "blue", glyph: "🛰️" }
-        duty_assessed: { label: "Duty Assessed", tone: "amber", glyph: "🧾" }
-        cleared: { label: "Cleared", tone: "green", glyph: "✅", terminal: true, isKpi: true, kpiField: "duty_usd" }
-        held: { label: "Customs Hold", tone: "red", glyph: "🚫", terminal: true, isError: true }
+        duty_assessed:
+          label: "Duty Assessed"
+          tone: "amber"
+          glyph: "🧾"
+          notification:
+            title: "Import duty assessed: ${duty_usd}"
+            body: "Customs at {port_of_entry} assessed ${duty_usd} duty on your entry ({hs_code}). {broker} will settle it on your behalf."
+        cleared:
+          label: "Cleared"
+          tone: "green"
+          glyph: "✅"
+          terminal: true
+          isKpi: true
+          kpiField: "duty_usd"
+          notification:
+            title: "Your import has cleared customs"
+            body: "Customs at {port_of_entry} released your cargo. Nothing more is needed from you."
+        held:
+          label: "Customs Hold"
+          tone: "red"
+          glyph: "🚫"
+          terminal: true
+          isError: true
+          notification:
+            title: "Customs hold at {port_of_entry}"
+            body: "Customs has placed a hold on your import ({hs_code}) for examination. {broker} will contact you about documents; storage charges may apply until release."
       transitions:
         - from: "filed"
           to: "risk_screened"
@@ -608,7 +862,7 @@ industry:
           to: "cleared"
           timer: { minSeconds: 60, maxSeconds: 150 }
           signal: { eventType: "customs_entry.cleared", correlationId: "customs_entry.id" }
-      # Link only to bookings whose cargo is on the water or just arrived.
+      # For client creates: link only to bookings whose cargo is on the water or just arrived.
       linkOnCreate:
         booking_id:
           query:
@@ -616,9 +870,7 @@ industry:
             filter: { stateNotIn: ["requested", "confirmed", "docs_submitted", "released", "delivered", "rolled", "cancelled"] }
           required: true
       generator:
-        strategy: "simpleSteadyState"
-        intervalMs: 30000
-        maxActive: 15
+        ownerField: "customer_id"
         fields:
           hs_code: {}
           port_of_entry: {}
@@ -631,9 +883,9 @@ industry:
     # (Rotterdam > Suez > Singapore > Shanghai > Los Angeles). Each state is a
     # sea leg or port call; movement-service glides the vessel along that
     # state's waypoint path for the state's duration. Coordinates match the
-    # `line` shapes in the fleet map background (screens.public "fleet").
-    # No glyphs: the map rotates glyph sprites to their heading, so vessels
-    # render as tone-colored dots instead.
+    # `line` shapes in the home fleet map background. No glyphs: the map rotates
+    # glyph sprites to their heading, so vessels render as tone-colored dots.
+    # Public data (no owner): the home fleet map and "Sailing schedules" show it.
     # -------------------------------------------------------------------------
     vessel_voyage:
       displayName: "Vessel Voyage"
@@ -643,13 +895,16 @@ industry:
       fields:
         vessel_name:
           type: enum
+          label: "vessel"
           unique: true
           values: ["Tidewright Halcyon", "Tidewright Corvina", "Tidewright Larkspur", "Tidewright Saltmarsh", "Tidewright Kittiwake", "Tidewright Marram", "Tidewright Bellbuoy", "Tidewright Pennant", "Tidewright Sounding", "Tidewright Fathom", "Tidewright Spindrift", "Tidewright Gannet"]
         voyage_number:
           type: enum
+          label: "voyage"
           values: ["046E", "047E", "048E", "049E", "050E"]
         vessel_class:
           type: enum
+          label: "class"
           values: ["Neo-Panamax 13,000 TEU", "ULCV 18,000 TEU", "ULCV 24,000 TEU"]
       initial: "loading_rotterdam"
       states:

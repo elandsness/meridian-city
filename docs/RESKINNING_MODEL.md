@@ -138,6 +138,8 @@ The following home modules are now configurable:
 | `chat-teaser` | `title` (default `company.assistant.name`), `subtitle` (default "Ask me anything about <company.name>") | `{ id: assistant, template: chat-teaser, subtitle: "Card, loan and branch questions" }` |
 | `entity-summary-card` | `entityType`, `label` | `{ id: loans, template: entity-summary-card, entityType: loan_application }` |
 | `entity-journey` | `entityType`, `ownerField`, `label`, `description`; empty state `emptyIcon`, `emptyTitle`, `emptyMessage`, `startLabel`, `startPath` (navigate there instead of creating in place) | `{ id: my-permits, template: entity-journey, entityType: permit, ownerField: owner_id, startPath: "/service-requests/new" }` |
+| `entity-journey` (cont.) | `steps`; `fields` (card details: keys or `{ key, label, format }`); `startForm` (keys asked before creating: enum → select, number, text) + `startFormTitle` | `{ ..., fields: [merchant, amount], startForm: [{ key: product, required: true }] }` |
+| `entity-tracker` | public track-by-reference: `lookups: [{ entityType, field, fields, steps }]` (field = `id` or a `unique: true` field), `title`, `description`, `placeholder`, `buttonLabel`, `notFoundMessage` | `{ id: track, template: entity-tracker, lookups: [{ entityType: container, field: container_number }] }` |
 | `status-map` | `clusterBy` (any device field: `zone`, `type`, `parent_id`), `zonePositions` ({zone: {x, y}}, overrides `terminology.iotZonePositions`), `deviceType`, `locations`, `viewBox`, `background` | `{ id: atms, template: status-map, clusterBy: zone, deviceType: atm }` |
 
 Any object module also takes `position: "full"` to span both home columns.
@@ -162,6 +164,7 @@ The `COMPONENT_REGISTRY` maps component IDs to React components. This is the con
 | `entity-journey` | `EntityJourneyPage` | Generic entity journey tracker |
 | `status-map` | `StatusMapPage` | Generic status map (for IoT/asset fleet) |
 | `entity-summary-card` | `EntitySummaryCard` | Live per-state counts for one entity type |
+| `entity-tracker` | `TrackByReference` | Public lookup of one instance by reference (no sign-in) |
 | `city-home`, `quick-actions`, `flight-status`, `my-journey` | home cards | City/airport home cards |
 | `ticker`, `announcements`, `weather-widget`, `clock-widget`, `welcome-hero`, `chat-teaser` | home widgets | Schema `template:` widgets |
 
