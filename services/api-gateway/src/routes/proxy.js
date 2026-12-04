@@ -69,16 +69,6 @@ class RouteResolver {
         requiresAuth: false,
       },
       {
-        // Public transit map data (lives in demo-control-api, but unauthenticated and
-        // forwarded verbatim -- the portal home page's transit-map module renders it
-        // for logged-out visitors). Must stay ahead of the dynamic entity routing,
-        // which would otherwise treat "transit" as an entity type and 404.
-        prefix: '/api/v1/transit',
-        target: config.DEMO_CONTROL_API_URL,
-        serviceName: 'demo-control',
-        requiresAuth: false,
-      },
-      {
         prefix: '/api/v1/demo-control',
         target: config.DEMO_CONTROL_API_URL,
         serviceName: 'demo-control',
