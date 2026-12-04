@@ -47,6 +47,10 @@ Ask (or infer from context):
 - Company name and short name
 - Brand colors or a reference (infer professional ones if not given)
 - Anything to specifically showcase (a flow, entity, Dynatrace feature)
+- Who the portal is for. The default, used unless the SE says otherwise, is the company's
+  customer website for one end customer signed in as themselves. Infer the persona and
+  their 3–5 top tasks; don't ask about them. Build an internal, staff or partner portal
+  that shows everyone's data **only** if the SE asks for one (Rule P9).
 
 If the user already provided all of this, skip to Step 2.
 
@@ -56,7 +60,8 @@ If the user already provided all of this, skip to Step 2.
 
 Search the web before designing anything. Find:
 - Day-to-day operations and key KPIs
-- What end users need to do (the "citizen" analog)
+- What end users need to do (the "citizen" analog), and what 2–3 real companies'
+  customer websites show on the public homepage and behind sign-in (Rule P9)
 - Operational departments and roles
 - Physical assets / sensors the industry monitors
 - Industry-specific vocabulary for service request, incident, work order
@@ -237,6 +242,33 @@ which brings its `incident_id` ref and the `transition` effects that cascade int
 linked `incident`. Null it and use a domain-specific name: `field_order`, `crew_job`,
 `repair_task`, `maintenance_ticket`.
 
+### Rule P9 — the portal is one customer's website, not a data dump
+
+Read "THE PORTAL EXPERIENCE CONTRACT" in the authoring prompt (Step 4) before writing
+`screens` or `home`. Earlier generated configs (`values-bank.yaml`, `values-shipping.yaml`)
+broke it. Their public home page showed every customer's card payments and bookings, and
+their screens listed fraud alerts, customs entries and a lending pipeline. That is a
+back-office console in customer branding. What went wrong:
+
+- **Generators are for Dynatrace, not for display.** An entity having a generator is
+  *not* a reason to give it a screen. Back-office entities (fraud queue, KYC, customs,
+  underwriting, crew jobs, `domain: ops`) get a `dynatrace.flows` entry and no portal
+  module. ops-dashboard already shows them.
+- **`entity-list`, `entity-map`, `entity-analytics`, `entity-summary-card` and
+  `status-map` show every instance** to anyone who can open the page, and signing in
+  doesn't filter them. Point them only at things the real company publishes and no
+  customer owns (vessel schedules, outage maps, departure boards, branch/ATM status).
+- **Home is public.** Signed-out visitors see every `home.public` module.
+- **Personal screens use `entity-journey` + `ownerField`.** They start empty because
+  generated instances have no owner, and that is expected. Write empty-state copy that
+  invites the first task (`emptyTitle`/`emptyMessage`/`startLabel`); don't swap in an
+  `entity-list` to fill the space.
+- **Nav labels are customer tasks** ("My shipments", "Apply for a card"), not entity
+  plurals or queues ("Containers", "Fraud alerts", "Lending pipeline").
+
+If the SE explicitly asks for an internal, staff or partner portal, this rule doesn't
+apply. Note that choice in the Step 6 rationale.
+
 ### Rule P7 — Lead the public home with a generated flavor ticker
 
 Add a `template: ticker` module as the FIRST entry in `screens.home.public` (or
@@ -355,8 +387,12 @@ the authoring prompt but consistently fail the validator or break the live demo:
       started with its Start button, never generated ones. Use it only for an entity with
       a `name` field and no other `required: true` field, or with `startPath` set (see
       `ownerField` in the authoring prompt). Set `emptyTitle`/`emptyMessage`/`startLabel`
-      (and `emptyIcon`) to industry copy. For the live pipeline, use `entity-list` (no `ownerField`).
-- [ ] Every entity with a `generator` appears in at least one `screens` entry or `home` module.
+      (and `emptyIcon`) to industry copy. This is the right template for a customer's own
+      things (Rule P9). An empty state for a new customer is expected; don't replace it with
+      an `entity-list` of everyone's instances.
+- [ ] Every entity with a `generator` is listed in `dynatrace.flows`. It needs a portal
+      screen **only** if the persona would see it on the real website (Rule P9). Many
+      entities, especially every `domain: ops` one, should have none.
 - [ ] Every auto-advancing transition has a `timer`. A `when: { probability }` alone never fires.
 - [ ] All `"y"` keys in `waypoints` are quoted: `"y": 280` not `y: 280`.
 - [ ] `idPrefix` values match `[a-z][a-z0-9]*` — no hyphens.
@@ -375,6 +411,17 @@ the authoring prompt but consistently fail the validator or break the live demo:
       `filter` is fine — the engine links only to targets not yet in a terminal state.
       With `required: true`, the target needs its own generator, or this entity is never
       created.
+
+### Checklist C' — Customer experience (Rule P9; skip only for an SE-requested internal portal)
+
+- [ ] The persona and their 3–5 top tasks are written down, and each task has a screen
+      with a task-shaped nav label.
+- [ ] No `entity-list`/`entity-map`/`entity-analytics`/`entity-summary-card`/`status-map`,
+      on home or in screens, points at a private or back-office entity type.
+- [ ] No `domain: ops` entity appears in `screens.public` or `home.public`, unless it is a
+      genuinely public status view.
+- [ ] Every `home.public` module makes sense to a signed-out visitor on the real
+      company's homepage.
 
 ### Checklist D' — Flavor ticker (Rule P7)
 
@@ -485,6 +532,8 @@ After the validator passes, print:
    ./scripts/deploy.sh install -f helm/values-custom.yaml -f helm/values-<industry>.yaml
    ```
 2. A 3–5 bullet rationale: why these entity types, screens, and flows were chosen.
+   Include the portal persona, their top tasks mapped to screens, and which entities
+   feed Dynatrace only (no portal screen).
 3. Any manual steps needed (only if `theme.logo`/`theme.favicon` were explicitly set
    to a real brand asset URL rather than omitted).
 
@@ -499,11 +548,13 @@ and Claude itself when generating industry configs. Read this list before writin
 |---------|-----------------|
 | `routing:` nested inside `terminology:` | `routing:` is a sibling of `terminology:`, not a child |
 | Missing `other` in `routing:` | Always add `other: "General Support"` or equivalent |
-| `entity-journey + ownerField` for a generated pipeline | It only shows user-started instances — use `entity-list` (no `ownerField`) for the pipeline |
+| `entity-list` / `entity-map` / `entity-analytics` of a private or back-office entity (accounts, payments, fraud alerts, bookings, customs) on the portal | Those show every customer's data. Use `entity-journey` + `ownerField` for the customer's own things, and leave back-office entities to `dynatrace.flows` + ops-dashboard (Rule P9) |
+| Giving every generated entity a portal screen "so the data shows up" | Generators feed Dynatrace. Only entities the persona would see on the real website get a screen (Rule P9) |
+| Nav labels that are entity plurals or queues ("Containers", "Fraud alerts", "Lending pipeline") | Name screens after customer tasks: "My shipments", "Book a container", "Apply for a card" |
 | Invented `serviceNames` keys (`grid-operations`, `field-service`) | Use only the ten fixed keys (Checklist B) — note `customer-entity-service`/`ops-entity-service`/etc. ARE valid, they're the current real service names |
 | Invented `flows` ids, or using an old legacy id (`service-request`, `tax-payment`, `aircraft-turnaround`, ...) | The legacy ids were removed entirely — every `dynatrace.flows` entry must be the exact key of a real `industry.entities` type with `states`/`initial` |
 | `billing` / `store` in `screens.public` of a non-city industry | Remove them — they're wired to the city's `bill`/`cart` (Checklist B) |
-| Entity with generator but no screen | Add `entity-list` screen, or remove the generator |
+| Entity with generator but no `dynatrace.flows` entry | Add it to `dynatrace.flows`. A portal screen is optional and only for customer-visible entities (Rule P9) |
 | Transition with only `when: { probability }`, no `timer` | Add `timer:` — `when` is a filter, not a trigger |
 | Unquoted `y:` in waypoints | Always write `"y": 280` |
 | Entity missing `domain` | Add `domain: "customer"` or `domain: "ops"` right after `idPrefix` — including base types |
