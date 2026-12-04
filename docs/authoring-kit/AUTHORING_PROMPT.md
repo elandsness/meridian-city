@@ -24,6 +24,13 @@ Your job is to design a "Semantic Map" in a YAML config that tells the engine:
 2. **Company / brand name** and a **short name**.
 3. **Brand colors** (hex) or a reference (logo, website).
 4. Anything they specifically want to **showcase** (a particular flow, entity type, Dynatrace feature).
+5. **Who the portal is for, and what they come to do.** Unless the SE says otherwise,
+   assume the default: the portal is the company's **customer website**, used by one
+   end customer signed in as themselves. Name that persona in one line (e.g. "a small
+   importer shipping a few containers a month", "a retail customer with a checking
+   account and a credit card") and list their 3–5 top tasks. The alternative, only if
+   the SE asks for it: an internal, staff or partner portal that shows back-office views
+   of everyone's data. See "THE PORTAL EXPERIENCE CONTRACT" in Step 4.
 
 ---
 
@@ -34,6 +41,9 @@ Search for:
 - The "Ideal Path" for a customer/asset (e.g., for a hospital: Triage $\rightarrow$ Treatment $\rightarrow$ Discharge).
 - The "Error Paths" (where things typically fail/drop off).
 - Industry-specific terminology (e.g., "Patient" in health, "Shipper" in logistics).
+- What the company's real customer website looks like. Look at 2–3 real companies in
+  the industry: what is on the public homepage, and what a customer can see and do
+  after signing in. The portal you compose in Step 4 copies that shape.
 
 **DESIGN REQUIREMENT:** Each flow is one entity type, and its **Unifying ID** is that entity's own id (`claim.id`, `shipment.id`, `patient.id`). Use it as the `correlationId` in every signal of that entity.
 
@@ -346,13 +356,69 @@ looks like it should copy the value, but actually writes the literal string
 ---
 
 ## Step 4 — The Rest of the Config
+
+### ⚠️ THE PORTAL EXPERIENCE CONTRACT (MANDATORY unless the SE opted out in Step 1)
+
+Meridian has two front ends. **ops-dashboard** is the back office: Command Center,
+live flows and Demo Control, showing every instance of every entity. It is fixed, and
+you don't compose it. **public-portal**, which you compose with `screens` and `home`, is
+the company's **customer website**. Build it as that company's real site for one
+person: the customer signed in as themselves. It is not a window into the data the
+generators produce.
+
+Test every screen and home module against one question: *would this company's real
+website show this to this visitor?*
+
+1. **Nobody sees anyone else's records.** Accounts, balances, card payments, fraud
+   alerts, loans, bookings, shipments, customs entries, claims and patient records are
+   private. Never point `entity-list`, `entity-map`, `entity-analytics`,
+   `entity-summary-card` or `status-map` at a private entity type, on the home page or
+   in a screen. Those templates show **every** instance to everyone who can open the
+   page, and signing in does not filter them.
+2. **The home page (`/`) is the public front door.** Every `home.public` module renders
+   for signed-out visitors. Fill it with what the real company's homepage carries: the
+   hero and value proposition, the ticker, announcements, offers and rates, service
+   status, schedules or locations, the chat teaser. Live aggregate data belongs there
+   only when the real company publishes it and no customer owns it, such as a carrier's
+   vessel schedule, a utility's outage map or an airport's departures board.
+3. **Signed-in screens are "my" screens, named after the customer's tasks.** Turn each
+   of the persona's top tasks from Step 1 into a screen, for example "My accounts",
+   "Apply for a card", "My shipments" or "Book a container". Use `entity-journey` with
+   `ownerField`, which is the only template that shows just the signed-in customer's
+   instances, plus the built-in `my-account` (profile) and `messages` (inbox) screens.
+   Nav labels are things a customer would click ("My shipments", "Book a container").
+   They are not entity type plurals or back-office queues ("Containers",
+   "Fraud alerts", "Lending pipeline", "Customs entries").
+4. **Generated entities exist to feed Dynatrace, not the portal.** Background traffic
+   from the generators drives the flows, dashboards and failures. It does not need to be
+   on screen. An entity only a back office would watch (a fraud queue, KYC screening,
+   customs, loan underwriting, crew jobs) needs a `dynatrace.flows` entry and nothing in
+   `screens` or `home`. ops-dashboard already shows it.
+5. **`domain: ops` entities never get a portal screen or home module,** unless they are
+   a genuinely public status view under rule 2.
+
+**Known limitations. Explain them in the rationale; don't work around them by showing
+everyone's data:**
+- Generated instances have no owner. A personal `entity-journey` screen starts empty
+  and fills only with what the signed-in customer starts, either with its Start button
+  or through `startPath`. Write empty-state copy (`emptyIcon`, `emptyTitle`,
+  `emptyMessage`, `startLabel`) that invites the customer's first task, such as "No
+  shipments yet" with a "Book your first container" button.
+- The demo operator logins (`demo`/`dynatrace`) have no customer id, so an
+  `entity-journey` screen shows them every instance. The portal should be demoed as a
+  registered customer.
+
+**Opt-out:** if the SE asked for an internal, staff or partner portal in Step 1, rules 1,
+3 and 5 don't apply. Build the back-office view and say so in the rationale.
+
 Continue with the standard Meridian sections:
 - **terminology**: Map generic nouns to industry nouns (e.g. `customer` $\rightarrow$ `Patient`).
   `terminology.requestCategories` is a flat **array of category-key strings**
   (e.g. `["lost-item", "billing", "other"]`) — the human-readable label for
   each category goes in `routing` (same keys, label/department values), not
   inline here.
-- **screens**: Compose the public portal's UI using the module catalog (`screens.public`).
+- **screens**: Compose the public portal's UI using the module catalog (`screens.public`),
+  following the experience contract above. Every `screens.public` entry requires sign-in.
   Every entry is either a bare template-id string (e.g. `"home"`) or an
   object with a required `id` key plus `template` and whatever that template
   needs (`entityType`, `entities: [...]`, etc.) — see `values-airport.yaml`'s
@@ -363,14 +429,17 @@ Continue with the standard Meridian sections:
   is the authoritative list. A module's key is its `type`, else `template`, else `id`, and a
   key that isn't in the registry renders "Unknown component". Per-template props worth
   knowing:
-  - `entity-summary-card`: `entityType`, `label`. Shows a live count of instances per state.
+  - `entity-summary-card`: `entityType`, `label`. Shows a live count of all instances per
+    state, so use it only for an entity type that is public in real life (contract rule 2).
   - `entity-journey`: the empty-state copy is `emptyIcon`, `emptyTitle`, `emptyMessage`
     and `startLabel`. `startPath` makes Start navigate to that route (e.g. an existing
     form) instead of creating the entity in place.
   - `chat-teaser`: `title` (default `company.assistant.name`) and `subtitle` (default
     "Ask me anything about <company.name>").
   - `status-map`: see the IoT notes in `.claude/agents/generate-industry-config.md` Rule P3. `values-bank.yaml` and `values-shipping.yaml`
-  are further worked examples. Do not invent your own module shape.
+  are further worked examples of module *syntax*. Don't copy their screen *choices*:
+  both predate the experience contract and list private entities in public views. Do
+  not invent your own module shape.
   The `billing` screen is city-only: it's hard-wired to the `bill` entity and its
   `paid` action, so leave it out once you null `bill`.
   The `store` screen is config-driven: `store.title`/`tagline` are the copy,
@@ -384,7 +453,8 @@ Continue with the standard Meridian sections:
   ops-dashboard is a fixed Command Center + Demo Control app — there's no `screens.ops`/
   `home.ops` to compose.
 - **home**: Define the public portal's home layout (same `screenList` shape as
-  `screens`, under `home.public`). Home modules sit in a two-column grid; give an
+  `screens`, under `home.public`). Signed-out visitors see it, so it follows contract
+  rule 2. Home modules sit in a two-column grid; give an
   object module `position: "full"` to span both columns. Lead it with a full-width
   `template: ticker` module carrying 6-8 GENERATED, light/funny,
   industry-flavored headlines — a cheap, high-charm touch for almost any demo.
@@ -454,6 +524,13 @@ Before outputting, verify:
 14. **Link Targets:** Does every `linkOnCreate` point `query.entity` at an
     entity type that exists (not nulled out), and does every
     `filter.stateNotIn` entry name a real state of that target?
+15. **Experience Check** (skip only if the SE opted into an internal portal): Write
+    down the persona and their top tasks. For every `screens.public` entry and every
+    `home.public` module, ask whether this company's real website would show it to that
+    visitor. Does any module point `entity-list`/`entity-map`/`entity-analytics`/
+    `entity-summary-card`/`status-map` at a private entity type? Does any screen exist
+    only to watch a back-office process, or have an entity-type plural as its nav label?
+    Does every top task have a screen? Fix anything that fails.
 
 ---
 
@@ -498,4 +575,6 @@ Before outputting, verify:
    before handing the file back; a structurally-wrong file does not error
    when deployed, it just does nothing.
 2. A **Semantic Rationale**: Explain the chosen Signal Chain and how it represents the industry's "Golden Path."
+   Also name the portal persona, their top tasks and the screen that serves each one,
+   plus which entities feed Dynatrace only and have no portal screen.
 3. The **deploy command** (validate $\rightarrow$ install).
