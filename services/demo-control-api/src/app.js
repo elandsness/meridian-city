@@ -29,8 +29,6 @@ const fleetRoutes         = require('./routes/fleet')
 const trafficRoutes       = require('./routes/traffic')
 const failureRoutes       = require('./routes/failures')
 const scenarioRoutes      = require('./routes/scenarios')
-const transitRoutes       = require('./routes/transit')
-const { startTransitSimulation } = require('./transit')
 const { createFailureSystem } = require('./failures')
 
 async function build ({ failures } = {}) {
@@ -66,7 +64,6 @@ async function build ({ failures } = {}) {
   await app.register(trafficRoutes)
   await app.register(failureRoutes)
   await app.register(scenarioRoutes)
-  await app.register(transitRoutes)
 
   app.addHook('onClose', async () => system.orchestrator.shutdown())
 
@@ -77,8 +74,6 @@ async function start () {
   let app
   try {
     app = await build()
-    // In-memory transit simulation (vehicles + statuses for the public map).
-    startTransitSimulation()
     app.failures.orchestrator.startReconcileLoop()
     await app.listen({ port: config.PORT, host: '0.0.0.0' })
     app.log.info(`Demo Control API running on port ${config.PORT}`)

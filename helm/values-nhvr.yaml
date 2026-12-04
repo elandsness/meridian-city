@@ -62,6 +62,7 @@ industry:
     cart: null
     incident: null
     work_order: null
+    transit_trip: null
 
     # 1. Customer-Facing Entity: Access Permit
     permit:

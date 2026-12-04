@@ -83,12 +83,12 @@ func runTick(sqlDB *sql.DB, entities map[string]config.MovableEntity, entityType
 			continue
 		}
 
-		path, pathOk := entity.Paths[r.State]
-		if !pathOk || len(path) == 0 {
+		path := entity.PathFor(r.State, r.Field(entity.PathField))
+		if len(path) == 0 {
 			continue
 		}
 
-		wp, ok := position.Compute(entity, r.State, r.StateEnteredAt, r.NextTransitionAt, now)
+		wp, ok := position.ComputeOn(entity, path, r.StateEnteredAt, r.NextTransitionAt, now)
 		if !ok {
 			continue
 		}

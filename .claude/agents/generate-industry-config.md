@@ -138,6 +138,7 @@ industry:
     cart: null
     incident: null
     work_order: null
+    transit_trip: null
     # ... then your industry's own entities below
 ```
 

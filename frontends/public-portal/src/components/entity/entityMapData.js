@@ -55,3 +55,51 @@ export function toLegend(def) {
       color: TONE_COLOR[meta.tone] || TONE_COLOR.slate,
     }))
 }
+
+// Severity used to pick one status per route when several instances share it.
+const TONE_SEVERITY = { red: 5, orange: 4, amber: 3, blue: 2, slate: 1, green: 0 }
+
+// Routed entities (computed.position.pathField + routes; see movement-service)
+// carry their whole network in config. This turns it into EntityMap guides
+// (one polyline per route, in the route's color) and station waypoints, deduped
+// where routes share a stop (an interchange) so it's drawn and labelled once.
+export function routeOverlay(def) {
+  const routes = def?.computed?.position?.routes
+  if (!routes || typeof routes !== 'object') return { guides: [], waypoints: [] }
+  const guides = []
+  const stations = new Map()
+  for (const [id, r] of Object.entries(routes)) {
+    const pts = Array.isArray(r?.waypoints) ? r.waypoints : []
+    guides.push({ id, color: r.color, width: r.width ?? 5, dash: r.dash, waypoints: pts })
+    for (const p of pts) {
+      const key = `${p.x},${p.y}`
+      const prev = stations.get(key)
+      stations.set(key, {
+        id: key, x: p.x, y: p.y, name: p.name ?? prev?.name,
+        color: prev?.color ?? r.color,
+        label: prev?.label ?? (p.label ? { ...p.label } : undefined),
+      })
+    }
+  }
+  return { guides, waypoints: [...stations.values()] }
+}
+
+// One row per configured route: its name/subtitle/color plus the label + tone
+// of the most severe state any active (non-terminal) instance on it is in.
+export function routeStatus(def, entities) {
+  const pos = def?.computed?.position
+  if (!pos?.routes || !pos.pathField) return []
+  const active = entities.filter((e) => !getStateMeta(def, e.state).terminal)
+  return Object.entries(pos.routes).map(([id, r]) => {
+    const metas = active.filter((e) => String(e[pos.pathField]) === id).map((e) => getStateMeta(def, e.state))
+    const worst = metas.sort((a, b) => (TONE_SEVERITY[b.tone] ?? 0) - (TONE_SEVERITY[a.tone] ?? 0))[0]
+    return {
+      id,
+      name: r.name ?? id,
+      subtitle: r.subtitle,
+      color: r.color,
+      count: metas.length,
+      status: worst ? { label: worst.label, tone: worst.tone } : null,
+    }
+  })
+}

@@ -121,7 +121,10 @@ industry:
           - "Community solar program now open for residential sign-ups"
           - "Water main upgrade complete — service fully restored citywide"
       - city-home
-      - transit-map
+      - id: transit-map
+        entityType: transit_trip
+        title: "Meridian City transit"
+        viewBox: "0 0 720 470"
       - quick-actions
   # Backend-only demo-data pools + dispatch routing. NOT rendered into the browser
   # config.json (see industry-configmap.yaml). Empty = services use their built-in
@@ -911,6 +914,184 @@ industry:
         # Drop-off: ~15% of work orders loop (new timer) until resolved or
         # escalated -- no explicit abandoned state needed; scheduleNext
         # retries automatically when no transition matches.
+
+    # -----------------------------------------------------------------------
+    # TRANSIT TRIP — one vehicle's out-and-back run on a city line
+    # Drives the home page's live transit map (`transit-map` module). The
+    # network itself is computed.position.routes: each trip's `route` field
+    # picks its line, and each state maps to a token on it (start / route /
+    # end / reverse), so movement-service glides the vehicle along that
+    # line's stops. The map draws the lines + stations from the same routes.
+    # Delays are real states, so they show on the map AND as bizevents.
+    # -----------------------------------------------------------------------
+    transit_trip:
+      displayName: "Transit trip"
+      displayNamePlural: "Transit"
+      idPrefix: "trip"
+      domain: "ops"
+      fields:
+        route:
+          type: enum
+          values: [harbor, meridian, central, harborside, uptown, eastgate, riverwalk]
+      initial: boarding
+      states:
+        boarding: { label: "Boarding", tone: blue }
+        outbound: { label: "On time", tone: green }
+        outbound_delayed: { label: "Delayed", tone: amber }
+        layover: { label: "Layover", tone: slate }
+        inbound: { label: "On time", tone: green }
+        inbound_delayed: { label: "Delayed", tone: amber }
+        completed:
+          label: "Run complete"
+          tone: green
+          terminal: true
+          isKpi: true
+      transitions:
+        - from: boarding
+          to: outbound_delayed
+          when: { probability: 0.15 }
+          timer: { minSeconds: 20, maxSeconds: 45 }
+          signal: { eventType: "transit_trip.outbound_delayed", correlationId: "transit_trip.id" }
+        - from: boarding
+          to: outbound
+          timer: { minSeconds: 20, maxSeconds: 45 }
+          signal: { eventType: "transit_trip.outbound", correlationId: "transit_trip.id" }
+        - from: outbound
+          to: layover
+          timer: { minSeconds: 240, maxSeconds: 330 }
+          signal: { eventType: "transit_trip.layover", correlationId: "transit_trip.id" }
+        - from: outbound_delayed
+          to: layover
+          timer: { minSeconds: 360, maxSeconds: 480 }
+          signal: { eventType: "transit_trip.layover", correlationId: "transit_trip.id" }
+        - from: layover
+          to: inbound_delayed
+          when: { probability: 0.15 }
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "transit_trip.inbound_delayed", correlationId: "transit_trip.id" }
+        - from: layover
+          to: inbound
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "transit_trip.inbound", correlationId: "transit_trip.id" }
+        - from: inbound
+          to: completed
+          timer: { minSeconds: 240, maxSeconds: 330 }
+          signal: { eventType: "transit_trip.completed", correlationId: "transit_trip.id" }
+        - from: inbound_delayed
+          to: completed
+          timer: { minSeconds: 360, maxSeconds: 480 }
+          signal: { eventType: "transit_trip.completed", correlationId: "transit_trip.id" }
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          pathField: route
+          waypoints:
+            boarding: start
+            outbound: route
+            outbound_delayed: route
+            layover: end
+            inbound: reverse
+            inbound_delayed: reverse
+          # Keyed by `route` value. Points carry an optional `name` (station) and
+          # `label` (where to draw it); movement-service only reads x/y.
+          routes:
+            harbor:
+              name: "Harbor Line"
+              subtitle: "Regional rail"
+              color: "#1D9E75"
+              waypoints:
+                - { x: 70, "y": 250, name: "West Harbor", label: { dx: 0, dy: 18, anchor: middle } }
+                - { x: 135, "y": 232, name: "Dockyard" }
+                - { x: 200, "y": 222, name: "Cannery Row", label: { dx: 0, dy: -12, anchor: middle } }
+                - { x: 270, "y": 230, name: "Riverside Quay" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+                - { x: 440, "y": 228, name: "Forge St", label: { dx: 0, dy: 18, anchor: middle } }
+                - { x: 510, "y": 214, name: "Ironworks" }
+                - { x: 582, "y": 200, name: "Eastgate Jct" }
+                - { x: 650, "y": 186, name: "East Industrial", label: { dx: 4, dy: -18, anchor: end } }
+            meridian:
+              name: "Meridian Line"
+              subtitle: "Regional rail"
+              color: "#7F77DD"
+              waypoints:
+                - { x: 350, "y": 46, name: "North Heights", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 368, "y": 102, name: "Greenfield" }
+                - { x: 374, "y": 158, name: "Highbridge", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+                - { x: 352, "y": 300, name: "Market Sq", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 372, "y": 352, name: "Bellevue" }
+                - { x: 398, "y": 410, name: "South District", label: { dx: 12, dy: 4, anchor: start } }
+            central:
+              name: "Central Loop"
+              subtitle: "Subway"
+              color: "#E24B4A"
+              waypoints:
+                - { x: 188, "y": 128, name: "Civic Plaza", label: { dx: -10, dy: -8, anchor: end } }
+                - { x: 256, "y": 150, name: "University" }
+                - { x: 318, "y": 196, name: "Old Town" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+                - { x: 424, "y": 294, name: "Riverside", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 476, "y": 352, name: "Stadium" }
+                - { x: 520, "y": 416, name: "Quarry End", label: { dx: 12, dy: 4, anchor: start } }
+            harborside:
+              name: "Harborside"
+              subtitle: "Bus"
+              color: "#EF9F27"
+              waypoints:
+                - { x: 96, "y": 176, name: "Harborside 1" }
+                - { x: 132, "y": 150, name: "Harborside 2" }
+                - { x: 174, "y": 131, name: "Harborside 3" }
+                - { x: 220, "y": 122, name: "Harborside 4" }
+                - { x: 264, "y": 128, name: "Harborside 5" }
+                - { x: 304, "y": 160, name: "Harborside 6" }
+                - { x: 336, "y": 200, name: "Harborside 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+            uptown:
+              name: "Uptown"
+              subtitle: "Bus"
+              color: "#378ADD"
+              waypoints:
+                - { x: 618, "y": 214, name: "Uptown 5" }
+                - { x: 588, "y": 178, name: "Uptown 4" }
+                - { x: 548, "y": 148, name: "Uptown 3" }
+                - { x: 502, "y": 128, name: "Uptown 2" }
+                - { x: 452, "y": 118, name: "Uptown 1" }
+                - { x: 420, "y": 150, name: "Uptown 6" }
+                - { x: 388, "y": 195, name: "Uptown 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+            eastgate:
+              name: "Eastgate"
+              subtitle: "Bus"
+              color: "#D4537E"
+              waypoints:
+                - { x: 628, "y": 306, name: "Eastgate 5" }
+                - { x: 592, "y": 332, name: "Eastgate 4" }
+                - { x: 548, "y": 346, name: "Eastgate 3" }
+                - { x: 502, "y": 336, name: "Eastgate 2" }
+                - { x: 452, "y": 322, name: "Eastgate 1" }
+                - { x: 418, "y": 295, name: "Eastgate 6" }
+                - { x: 388, "y": 262, name: "Eastgate 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+            riverwalk:
+              name: "Riverwalk"
+              subtitle: "Bus"
+              color: "#639922"
+              waypoints:
+                - { x: 96, "y": 306, name: "Riverwalk 1" }
+                - { x: 134, "y": 336, name: "Riverwalk 2" }
+                - { x: 180, "y": 356, name: "Riverwalk 3" }
+                - { x: 230, "y": 360, name: "Riverwalk 4" }
+                - { x: 276, "y": 344, name: "Riverwalk 5" }
+                - { x: 312, "y": 312, name: "Riverwalk 6" }
+                - { x: 340, "y": 278, name: "Riverwalk 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+      generator:
+        strategy: simpleSteadyState
+        intervalMs: 20000
+        maxActive: 14
+        fields:
+          route: {}   # unlocks the enum's own values (one route per new trip)
 
 # ---------------------------------------------------------------------------
 # Dynatrace configuration
