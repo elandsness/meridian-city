@@ -20,14 +20,15 @@ const DEFAULT_STATUS_COLORS = {
   reserved: '#d97706',
 }
 
-// Scatter by device ID hash — zone-relative or canvas-wide depending on args.
-function scatterPosition(center, deviceId, radius = 75) {
-  let h = 5381
-  for (let i = 0; i < deviceId.length; i++) {
-    h = ((h << 5) + h + deviceId.charCodeAt(i)) & 0xffffffff
-  }
-  const angle = ((h >>> 0) % 3600) / 3600 * Math.PI * 2
-  const r = Math.sqrt(((h >>> 12) % 1000) / 1000) * radius
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
+
+// Even spread of the k-th of n devices sharing a zone center: a sunflower
+// (Vogel) spiral fills the disk uniformly with no overlaps. Callers sort the
+// zone's ids first so each device keeps its spot across refreshes. (Hashing the
+// id instead put near-identical ids -- atm-001, atm-007 -- on the same pixel.)
+function clusterPosition(center, k, n, radius = 75) {
+  const r = radius * Math.sqrt((k + 0.5) / n)
+  const angle = k * GOLDEN_ANGLE
   return { x: center.x + Math.cos(angle) * r, y: center.y + Math.sin(angle) * r }
 }
 
@@ -73,6 +74,8 @@ function scatterFull(deviceId, vbW = 1000, vbH = 580, margin = 30) {
 //     zonePositions: { <value>: { x, y } } on the screen, falling back to
 //     terminology.iotZonePositions. Devices whose value has no position are
 //     scattered across the canvas rather than dropped.
+//   - clusterRadius: how far (viewBox units) devices scatter around their zone
+//     center. Default 75.
 //   - deviceType: only show devices of this iot type.
 export default function StatusMapPage({
   viewBox,
@@ -86,6 +89,7 @@ export default function StatusMapPage({
   label,
   title,
   zonePositions: zonePositionsProp,
+  clusterRadius,
   deviceType,
 }) {
   const config = useConfig()
@@ -130,14 +134,28 @@ export default function StatusMapPage({
   } else if (isDevices) {
     const field = clusterBy || null
     const centers = (field && (zonePositionsProp ?? term.iotZonePositions)) || {}
+    const radius = Number.isFinite(clusterRadius) ? clusterRadius : undefined
+    // Rank each device within its zone (by id) so the spiral spreads them evenly.
+    const zoneIds = {}
+    for (const d of devices) {
+      const id = deviceId(d)
+      if (!id || !field) continue
+      const key = d?.[field]
+      if (!zoneIds[key]) zoneIds[key] = []
+      zoneIds[key].push(id)
+    }
+    for (const ids of Object.values(zoneIds)) ids.sort()
     for (const d of devices) {
       const id = deviceId(d)
       if (!id) continue
       const center = field ? centers[d?.[field]] : undefined
       const hasCenter = center && Number.isFinite(center.x) && Number.isFinite(center.y)
+      const peers = hasCenter ? zoneIds[d?.[field]] : null
       sprites.push({
         id,
-        coordinate: hasCenter ? scatterPosition(center, id) : scatterFull(id, vbW || 1000, vbH || 580),
+        coordinate: hasCenter
+          ? clusterPosition(center, peers.indexOf(id), peers.length, radius)
+          : scatterFull(id, vbW || 1000, vbH || 580),
         color: colorMap[d.status] ?? colorMap.slate,
         label: labelField ? d?.[labelField] : undefined,
       })
