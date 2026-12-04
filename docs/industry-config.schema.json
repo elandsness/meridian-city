@@ -157,6 +157,29 @@
         }
       }
     },
+    "store": {
+      "type": "object",
+      "description": "Public-portal Store screen. The cart lives in the browser; checkout creates one instance of `entity` (items, total_cents, item_count, owner_id) and fires its \"Checkout\" user action, so the order lifecycle is that entity's states/transitions.",
+      "properties": {
+        "title": { "type": "string", "description": "Page heading and nav label." },
+        "tagline": { "type": "string" },
+        "entity": { "type": "string", "default": "cart", "description": "Entity type an order is created as. Needs a userTriggerable transition labelled \"Checkout\" out of its initial state and fields total_cents, item_count and items (type list)." },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "price_cents"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "description": { "type": "string" },
+              "price_cents": { "type": "integer", "minimum": 0 },
+              "image_key": { "type": "string", "description": "Built-in illustration: mug, tee, sticker, dog; anything else shows a gift icon." }
+            }
+          }
+        }
+      }
+    },
     "entities": {
       "type": "object",
       "description": "A value of null deletes that key from the merged map -- the standard Helm idiom for an industry overlay to remove a base entity type it doesn't use (e.g. a non-city industry nulling out citizen/bill/cart/incident/work_order).",
