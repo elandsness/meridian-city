@@ -61,6 +61,15 @@ refs) and means the browser never depends on an external image host at runtime.
 {{- end -}}
 {{- $_ := set $ind "theme" $theme -}}
 
+{{- /* The base values.yaml's `store` (catalog + copy) deep-merges into every
+     overlay. An overlay that nulls its order entity (e.g. `entities.cart: null`)
+     has no store, so don't ship the base catalog to its browsers. */ -}}
+{{- if $ind.store -}}
+{{- if not (index (default (dict) $ind.entities) (default "cart" $ind.store.entity)) -}}
+{{- $_ := unset $ind "store" -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* --- Replace remote background.src in status-map public screens --- */}}
 {{- if (($ind.screens).public) -}}
 {{- $screensBlock := deepCopy $ind.screens -}}

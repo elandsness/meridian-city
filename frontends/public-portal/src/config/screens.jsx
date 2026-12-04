@@ -52,7 +52,9 @@ export const SCREENS = {
   },
   store: {
     path: '/store',
-    label: 'City store',
+    label: 'Store',
+    // Nav label follows industry.store.title unless the screen entry overrides it.
+    configLabel: (config) => config?.store?.title,
     component: Store,
     protected: true,
     subRoutes: [{ path: 'orders', component: Orders }],
@@ -94,7 +96,7 @@ export function getActiveScreens(config) {
         protected: def.protected,
         subRoutes: def.subRoutes || [],
         icon: it.icon ?? def.icon,
-        label: it.label ?? (def.termKey ? term(def.termKey, def.label) : def.label),
+        label: it.label ?? def.configLabel?.(config) ?? (def.termKey ? term(def.termKey, def.label) : def.label),
       }
     })
 }
