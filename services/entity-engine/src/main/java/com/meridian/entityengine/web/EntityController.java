@@ -41,6 +41,16 @@ public class EntityController {
                 .stream().map(EntityResponse::new).toList();
     }
 
+    /** Public "track by reference": one instance by `id` or a `unique: true` field,
+     * e.g. GET /api/v1/entities/container/lookup?field=container_number&value=TDWU%20418226%203.
+     * Literal path segment, so Spring prefers it over /{entityType}/{id}. */
+    @GetMapping("/{entityType}/lookup")
+    public EntityResponse lookup(@PathVariable String entityType,
+                                 @RequestParam(required = false) String field,
+                                 @RequestParam(required = false) String value) {
+        return new EntityResponse(service.lookup(entityType, field, value));
+    }
+
     @GetMapping("/{entityType}/{id}")
     public EntityResponse get(@PathVariable String entityType, @PathVariable String id) {
         return new EntityResponse(service.get(entityType, id));

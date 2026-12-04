@@ -92,6 +92,41 @@ public class EntityEngineService {
         };
     }
 
+    /**
+     * Public "track by reference" lookup: exactly one instance whose `id` or `field`
+     * equals `value` (case-insensitive, trimmed), the newest if several match. Only
+     * `id` or a field declared `unique: true` may be used, so the lookup can't be
+     * turned into a filter that pages through other customers' instances (e.g. by
+     * `customer_id`). Blank value / non-unique field -> 400, no match -> 404.
+     */
+    public EntityRecord lookup(String entityType, String field, String value) {
+        EntityDefinition def = configLoader.require(entityType);
+        String key = (field == null || field.isBlank()) ? "id" : field.trim();
+        String needle = value == null ? "" : value.trim();
+        if (needle.isEmpty()) {
+            throw new IllegalArgumentException("value is required");
+        }
+        if (!"id".equals(key)) {
+            EntityDefinition.FieldDef fieldDef = def.getFields().get(key);
+            if (fieldDef == null || !fieldDef.isUnique() || "ref".equals(fieldDef.getType())) {
+                throw new IllegalArgumentException(
+                        entityType + " can only be looked up by id or a unique field, not " + key);
+            }
+        }
+        String lowered = needle.toLowerCase(java.util.Locale.ROOT);
+        Specification<EntityRecord> spec = (root, query, cb) -> {
+            Expression<String> column = "id".equals(key)
+                    ? root.get("id")
+                    : cb.function("jsonb_extract_path_text", String.class, root.get("data"), cb.literal(key));
+            return cb.and(cb.equal(root.get("entityType"), entityType),
+                    cb.equal(cb.lower(column), lowered));
+        };
+        var firstNewest = PageRequest.of(0, 1, Sort.by("createdAt").descending());
+        return repository.findAll(spec, firstNewest).getContent().stream().findFirst()
+                .orElseThrow(() -> new NoSuchElementException(
+                        (def.getDisplayName() != null ? def.getDisplayName() : entityType) + " " + needle + " not found"));
+    }
+
     public EntityRecord get(String entityType, String id) {
         return repository.findByIdAndEntityType(id, entityType)
                 .orElseThrow(() -> new NoSuchElementException(entityType + " " + id + " not found"));

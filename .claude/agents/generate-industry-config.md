@@ -395,6 +395,20 @@ the authoring prompt but consistently fail the validator or break the live demo:
       (and `emptyIcon`) to industry copy. This is the right template for a customer's own
       things (Rule P9). An empty state for a new customer is expected; don't replace it with
       an `entity-list` of everyone's instances.
+- [ ] Every `entity-journey` screen has `steps` (main path only) and `fields` listing what
+      the customer would recognise on that card: merchant + amount on a payment; route,
+      commodity and freight on a booking; container number, route and next move on a box.
+      Every `fields`/`startForm` key is a field of that entity (or a built-in such as
+      `next_transition_at`). Money fields are `*_cents` or labelled `"... ($)"`.
+- [ ] Where the customer picks something to start (a product, an amount, a lane, a
+      container type), the screen has a `startForm` with those keys, and any field you
+      made `required: true` on the entity is in it with `required: true`.
+- [ ] `startLabel` reads well both as the empty-state button and as the header's
+      "+ <startLabel>".
+- [ ] An `entity-tracker` home module is used only where the real company has a public
+      tracking or status lookup. Each `lookups[].field` is `id` or a `unique: true` field of
+      that entity, and its `fields` show nothing private (no amounts, names or ids of
+      other people).
 - [ ] Every entity with a `generator` is listed in `dynatrace.flows`. It needs a portal
       screen **only** if the persona would see it on the real website (Rule P9). Many
       entities, especially every `domain: ops` one, should have none.

@@ -252,10 +252,12 @@ e.g. `citizen_id`, `passenger_id`, `operator_id`. Set it whenever either is true
   places).
 
 An `entity-journey` screen lists the logged-in user's instances by its `ownerField`,
-and its Start button creates one with `{ <ownerField>: <user id>, name: <user name> }`.
-So declare a `name` field, and give the entity no other `required: true` field (a client
-create missing one is rejected), or set the screen's `startPath` so Start opens a
-route instead of creating the entity. `ownerField: "owner_id"` is a built-in owner column that
+and its Start button creates one with `{ <ownerField>: <user id>, name: <user name> }`
+plus whatever the customer filled in on the screen's optional `startForm`. So declare a
+`name` field, and give the entity no other `required: true` field unless that field is
+in `startForm` with `required: true` (a client create missing one is rejected), or set
+the screen's `startPath` so Start opens a route instead of creating the entity. Fields
+left blank are filled from the entity's `generator.fields` hints. `ownerField: "owner_id"` is a built-in owner column that
 needs no field (`values-airport.yaml` uses it), and notifications fall back to it when
 `generator.ownerField`'s field is empty. Generated instances have no owner, so they never
 show on this screen.
@@ -432,8 +434,41 @@ Continue with the standard Meridian sections:
   - `entity-summary-card`: `entityType`, `label`. Shows a live count of all instances per
     state, so use it only for an entity type that is public in real life (contract rule 2).
   - `entity-journey`: the empty-state copy is `emptyIcon`, `emptyTitle`, `emptyMessage`
-    and `startLabel`. `startPath` makes Start navigate to that route (e.g. an existing
-    form) instead of creating the entity in place.
+    and `startLabel`; `startLabel` is also the header button ("+ Book a container") once
+    the customer has one. `startPath` makes Start navigate to that route (e.g. an
+    existing form) instead of creating the entity in place. Give every personal screen:
+    - `steps`: the main-path states for the stepper, `[{ state, label }]` or bare state
+      ids. Without it the stepper follows the entity's own state order, side branches
+      included.
+    - `fields`: what each card shows besides the reference, status and stepper, e.g.
+      merchant and amount on a card payment, or route, commodity and freight on a
+      booking. Each entry is a field key, or `{ key, label, format }`. The label defaults
+      to the entity field's `label`. `format` is `money`, `cents`, `number`, `date`,
+      `relative` or `text`. Keys ending in `_cents` format as cents, and a field labelled
+      `"... ($)"` formats as whole-unit money with the "($)" dropped. The built-in
+      `next_transition_at` with `{ format: relative }` (the default for it) reads "in ~4
+      min", an honest ETA for the next milestone. `created_at`, `updated_at`,
+      `state_entered_at`, `state` and `id` also work. A field with no value on an
+      instance is skipped.
+    - `startForm` (when Start creates in place): field keys, or `{ key, label, required,
+      placeholder }`, asked before creating, so the customer picks a product, amount,
+      lane or container type. An `enum` field renders a select of its `values`, `number`
+      a number input, anything else a text input (`ref`, `password`, `list` and
+      `boolean` fields are ignored). `startFormTitle` heads the form (default
+      `startLabel`). Fields you don't ask for are filled from the generator hints.
+  - `entity-tracker` (home): a public "track by reference" box. A signed-out visitor
+    types one reference and sees only that instance's status, stepper and `fields`,
+    never a list. Use it where the real company has a public tracking or "check your
+    application" page (a carrier's track-a-shipment, a bank's application status). Props:
+    `lookups: [{ entityType, field, fields, steps }]`, tried in order with the first hit
+    winning, or the single-lookup shorthand `entityType` + `lookupField` + `fields` +
+    `steps`. Copy props are `title`, `description`, `placeholder`, `buttonLabel` and
+    `notFoundMessage`. `field` is `id` (the default; engine ids look like `bkg-7K2QX`
+    and show in full on the customer's cards) or a field declared `unique: true` (e.g. a
+    container number). The engine rejects any other field, so the box can't be used to
+    filter for another customer's instances. Matching ignores case and surrounding
+    spaces. Keep `fields` to what the real public page shows: status and route, but not
+    amounts or names.
   - `chat-teaser`: `title` (default `company.assistant.name`) and `subtitle` (default
     "Ask me anything about <company.name>").
   - `status-map`: see the IoT notes in `.claude/agents/generate-industry-config.md` Rule P3. `values-bank.yaml` and `values-shipping.yaml`

@@ -1,8 +1,11 @@
 import React from 'react'
+import { getStateOrder } from './entityConfig.js'
 
 export default function JourneyStepper({ entity, def, stepsProp }) {
   const resolveSteps = (d, s) => {
-    const order = s ?? (d?.stages ? Object.keys(d.stages) : [])
+    // No `steps` prop: legacy `stages`, else the def's own declaration order
+    // (getStateOrder) -- without this a screen with no `steps` drew an empty stepper.
+    const order = s ?? (d?.stages && Object.keys(d.stages).length ? Object.keys(d.stages) : getStateOrder(d))
     return order
       .map((stateKey) => (typeof stateKey === 'string' ? { state: stateKey } : stateKey))
       .filter(({ state }) => !d?.states?.[state]?.isError)

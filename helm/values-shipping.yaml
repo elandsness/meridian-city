@@ -155,10 +155,28 @@ industry:
           - { state: "arrived_pod", label: "Arrived" }
           - { state: "released", label: "Released" }
           - { state: "delivered", label: "Delivered" }
+        # Card details; "($)" labels format as money. next_transition_at is the
+        # engine's scheduled time for the next milestone (an honest ETA).
+        fields:
+          - "route"
+          - "commodity"
+          - "container_type"
+          - "container_count"
+          - "freight_charge_usd"
+          - { key: "next_transition_at", label: "next milestone" }
         emptyIcon: "🚢"
         emptyTitle: "No shipments on the water yet"
         emptyMessage: "Get a rate and book a container in under a minute. We'll confirm space on the next Lantern Pendulum sailing and keep you posted at every port."
         startLabel: "Book a container"
+        # Start asks for lane, cargo and box first; freight is quoted by the
+        # generator hint. Your booking reference (bkg-...) also works in
+        # "Track a shipment" on the home page.
+        startFormTitle: "Book a container"
+        startForm:
+          - { key: "route", label: "Lane", required: true }
+          - { key: "commodity", label: "What are you shipping?", required: true }
+          - { key: "container_type", label: "Container type", required: true }
+          - { key: "container_count", label: "How many containers?", placeholder: "1" }
       - id: "track-containers"
         label: "Track my containers"
         template: "entity-journey"
@@ -173,6 +191,12 @@ industry:
           - { state: "discharged", label: "Discharged" }
           - { state: "gated_out", label: "Gated out" }
           - { state: "empty_returned", label: "Empty returned" }
+        fields:
+          - "container_number"
+          - "container_type"
+          - "route"
+          - "terminal"
+          - { key: "next_transition_at", label: "next move" }
         emptyIcon: "📦"
         emptyTitle: "No containers to track yet"
         emptyMessage: "Your container appears here as soon as we confirm space on your booking and release the empty to your trucker."
@@ -189,6 +213,7 @@ industry:
           - { state: "risk_screened", label: "Screened" }
           - { state: "duty_assessed", label: "Duty assessed" }
           - { state: "cleared", label: "Cleared" }
+        fields: ["hs_code", "port_of_entry", "broker", "declared_value_usd", "duty_usd"]
         emptyIcon: "🛃"
         emptyTitle: "Nothing in customs right now"
         emptyMessage: "Once your cargo sails, we file the import entry and you can follow clearance here, so there are no surprises at the port of discharge."
@@ -232,6 +257,30 @@ industry:
       - id: "tidewright-hero"
         template: "welcome-hero"
         position: "full"
+      # Public "track a shipment" box, as on every carrier homepage: one booking
+      # or container number in, that one shipment's status out -- no sign-in,
+      # never a list. Tried in order; container_number is `unique: true`.
+      - id: "track-shipment"
+        template: "entity-tracker"
+        position: "full"
+        title: "Track a shipment"
+        description: "Enter a booking reference (bkg-...) or a container number (e.g. TDWU 418226 3)."
+        placeholder: "Booking or container number"
+        buttonLabel: "Track"
+        notFoundMessage: "No booking or container matches that number. Container numbers look like TDWU 418226 3."
+        lookups:
+          - entityType: "booking"
+            field: "id"
+            fields: ["route", "commodity", "container_type", { key: "next_transition_at", label: "next milestone" }]
+            steps: ["requested", "confirmed", "docs_submitted", "loaded_on_board", "in_transit", "arrived_pod", "released", "delivered"]
+          - entityType: "container"
+            field: "container_number"
+            fields: ["container_number", "container_type", "route", "terminal", { key: "next_transition_at", label: "next move" }]
+            steps: ["empty_released", "gated_in", "yard_stacked", "loaded", "discharged", "gated_out", "empty_returned"]
+          - entityType: "container"
+            field: "id"
+            fields: ["container_number", "container_type", "route", "terminal", { key: "next_transition_at", label: "next move" }]
+            steps: ["empty_released", "gated_in", "yard_stacked", "loaded", "discharged", "gated_out", "empty_returned"]
       # Public vessel tracker: carriers publish where their ships are, and no
       # customer owns a vessel (contract rule 2).
       - id: "fleet-home"
@@ -451,8 +500,9 @@ industry:
     # -------------------------------------------------------------------------
     # BOOKING -- the shipper's commercial flow, booking request to delivery.
     # Portal: "My shipments" (entity-journey, ownerField customer_id). Start sends
-    # { customer_id, name }, so no field is required; the generator hints fill
-    # route, commodity, container count and freight for a client create too.
+    # { customer_id, name } plus the startForm's route, commodity, container type
+    # and count, so no field here is required; the generator hints fill freight
+    # (and anything left blank) for a client create too.
     # Confirmation spawns the box (container); sailing spawns the import customs
     # entry. Both copy customer_id so a shipper's own booking fills all three of
     # their screens.
@@ -473,6 +523,11 @@ industry:
         commodity:
           type: enum
           values: ["Furniture", "Solar modules", "Frozen seafood", "Bananas", "Vaccines", "Auto parts", "Green coffee", "Toys"]
+        # Picked on the portal's booking form; copied to the spawned container.
+        container_type:
+          type: enum
+          label: "container type"
+          values: ["20DV", "40DV", "40HC", "40RF"]
         container_count: { type: number, label: "containers" }
         freight_charge_usd: { type: number, label: "freight ($)" }
       initial: "requested"
@@ -558,6 +613,8 @@ industry:
               fields:
                 booking_id: { from: "id" }
                 customer_id: { from: "customer_id" }
+                route: { from: "route" }
+                container_type: { from: "container_type" }
         - from: "confirmed"
           to: "docs_submitted"
           timer: { minSeconds: 90, maxSeconds: 180 }
@@ -604,6 +661,9 @@ industry:
           name: [{ values: ["Kowloon Kite Works", "Brightfield Orchards", "Nordhavn Furniture", "Saguaro Solar", "Pinewick Pharma", "Velvet Bean Coffee Co.", "Ironbark Tools", "Mango Moon Fruit Exporters"] }]
           route: {}                       # enum: an (empty) hint unlocks its declared values
           commodity: {}
+          # Same reefer-heavy mix the container used to draw on its own, so the
+          # reefer-temperature-excursion exception keeps enough 40RF boxes.
+          container_type: [{ values: ["20DV", "40DV", "40HC", "40HC", "40RF", "40RF", "40RF"] }]
           container_count: { min: 1, max: 12 }
           freight_charge_usd: { min: 1800, max: 14500 }
 
@@ -636,6 +696,10 @@ industry:
         terminal:
           type: enum
           values: ["Rotterdam Maasvlakte", "Singapore Pasir Panjang", "Shanghai Yangshan", "Los Angeles San Pedro Bay"]
+        # Copied from its booking by spawnLinked (shown on "Track my containers").
+        route:
+          type: enum
+          values: ["NLRTM → SGSIN", "NLRTM → CNSHA", "NLRTM → USLAX", "SGSIN → CNSHA", "SGSIN → USLAX", "CNSHA → USLAX"]
         vgm_kg: { type: number, label: "VGM (kg)" }
       initial: "empty_released"
       states:

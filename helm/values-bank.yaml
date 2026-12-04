@@ -150,17 +150,36 @@ industry:
         template: "entity-journey"
         entityType: "customer_account"
         ownerField: "customer_id"
-        description: "Your Lanternwick accounts, from application to first deposit."
+        description: "Your Lanternwick accounts, from application to first deposit. Your account reference (e.g. acct-7K2QX) also works in \"Check an application\" on the home page."
+        steps:
+          - { state: "application_started", label: "Applied" }
+          - { state: "identity_submitted", label: "ID submitted" }
+          - { state: "kyc_screening", label: "Identity check" }
+          - { state: "approved", label: "Approved" }
+          - { state: "funded", label: "Funded" }
+        # Card details: labels come from the entity's fields; "($)" labels format as money.
+        fields: ["product", "opening_deposit", "branch"]
         emptyIcon: "🏮"
         emptyTitle: "No Lanternwick accounts yet"
         emptyMessage: "Open checking or savings online in about five minutes. No monthly fees, no fine print hiding in the footer."
         startLabel: "Open an account"
+        # Start asks for these first; blanks are filled by the generator hints.
+        startFormTitle: "Open a Lanternwick account"
+        startForm:
+          - { key: "product", label: "Account type", required: true }
+          - { key: "opening_deposit", label: "Opening deposit ($)", placeholder: "e.g. 250" }
       - id: "card-activity"
         label: "Card activity"
         template: "entity-journey"
         entityType: "card_payment"
         ownerField: "customer_id"
         description: "Purchases on your Lanternwick debit card, from authorization to settlement."
+        steps:
+          - { state: "auth_requested", label: "Swiped" }
+          - { state: "risk_scored", label: "Checked" }
+          - { state: "authorized", label: "Approved" }
+          - { state: "settled", label: "Posted" }
+        fields: ["merchant", "amount", "channel", "card_type"]
         emptyIcon: "💳"
         emptyTitle: "No card activity yet"
         emptyMessage: "Your debit card comes with your first account. Once that account is funded, your purchases show up here."
@@ -172,10 +191,22 @@ industry:
         entityType: "loan_application"
         ownerField: "customer_id"
         description: "Mortgages, home equity, auto and personal loans. Track every step from application to funding."
+        steps:
+          - { state: "application_received", label: "Received" }
+          - { state: "credit_check", label: "Credit check" }
+          - { state: "underwriting", label: "Underwriting" }
+          - { state: "approved", label: "Approved" }
+          - { state: "closing", label: "Closing" }
+          - { state: "funded", label: "Funded" }
+        fields: ["product", "loan_amount", { key: "next_transition_at", label: "next update" }]
         emptyIcon: "🏡"
         emptyTitle: "No loan applications yet"
         emptyMessage: "Apply online and get a credit decision in minutes. Checking customers get a 0.25% rate discount with autopay."
         startLabel: "Start a loan application"
+        startFormTitle: "Apply for a loan"
+        startForm:
+          - { key: "product", label: "Loan type", required: true }
+          - { key: "loan_amount", label: "How much do you need? ($)", required: true, placeholder: "e.g. 25000" }
       - id: "service-requests"
         label: "Help & disputes"
       - id: "messages"
@@ -204,6 +235,25 @@ industry:
       - id: "lanternwick-hero"
         template: "welcome-hero"
         position: "full"
+      # Public "check your application status" (like a real bank's status page):
+      # one reference in, one application out, never a list. Looks up by id only
+      # and shows just the product and its progress.
+      - id: "application-status"
+        template: "entity-tracker"
+        title: "Check an application"
+        description: "Applied for an account or a loan? Enter the reference from your confirmation (e.g. acct-7K2QX or loan-3MZ8P)."
+        placeholder: "Application reference"
+        buttonLabel: "Check status"
+        notFoundMessage: "We couldn't find that reference. Check your confirmation, or sign in to see all your applications."
+        lookups:
+          - entityType: "customer_account"
+            field: "id"
+            fields: ["product"]
+            steps: ["application_started", "identity_submitted", "kyc_screening", "approved", "funded"]
+          - entityType: "loan_application"
+            field: "id"
+            fields: ["product"]
+            steps: ["application_received", "credit_check", "underwriting", "approved", "closing", "funded"]
       - id: "todays-rates"
         template: "announcements"
         title: "Today's rates"
@@ -426,8 +476,8 @@ industry:
     # first step (plain probability = normal drop-off); KYC failure is a
     # business exception (0% unless a failure targets it).
     # Portal: "My accounts" (entity-journey, ownerField customer_id). Start sends
-    # { customer_id, name }, so `name` is the only field a client must supply
-    # and nothing else is required.
+    # { customer_id, name } plus the startForm's product and opening deposit,
+    # so no field here is required; blanks come from the generator hints.
     # -----------------------------------------------------------------------
     customer_account:
       displayName: "Account"
