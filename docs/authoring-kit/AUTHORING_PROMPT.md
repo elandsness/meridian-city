@@ -159,7 +159,16 @@ entities:
         kpiField: <number_field>   # OPTIONAL, on the success terminal: the flow KPI
                                    # becomes the sum of this field (e.g. amount_cents)
         externallyTriggered: true  # reached only by another entity's `transition`
-                                   # effect -- keeps it as a flow step anyway
+                                   # effect -- keeps it as a flow step anyway.
+                                   # Terminal or not: a non-terminal one (e.g. a
+                                   # "clearing" stage the back office advances) is a
+                                   # mid-flow step. These steps go AFTER the BFS steps,
+                                   # in declaration order. With isError: true it is NOT
+                                   # a step and NOT attached as an error to any step of
+                                   # this entity's flow (only local transitions into
+                                   # error states are) -- the event is still logged, and
+                                   # the error shows on the entity whose `exception:`
+                                   # transition caused the cascade.
         notify: true               # publish an owner-facing notification on reaching
                                     # (or being created in) this state -- REQUIRES
                                     # generator.ownerField below
@@ -471,6 +480,18 @@ Continue with the standard Meridian sections:
     amounts or names.
   - `chat-teaser`: `title` (default `company.assistant.name`) and `subtitle` (default
     "Ask me anything about <company.name>").
+  - `welcome-hero`: no props. Shows `company.name` and `company.tagline` on the brand
+    color, or over `theme.heroImage` (a direct-download `http(s)://` URL) when set.
+  - `announcements`: `title` (card heading, default "Announcements") and `items`. Each
+    item is a plain string, or `{ title, body, tone }`. With a `tone`, the item shows a
+    small colored pill containing the **tone word itself** ("green", "amber", ...)
+    before a bold title, so readers see that word. Leave `tone` out when the word would
+    read oddly; the title then renders as plain text above the body. The card scrolls
+    past about 300px.
+  - `clock-widget`: `timezones: [{ tz, label }]`, where `tz` is an IANA zone
+    (`America/New_York`) or `local`. At most 4 render, in a 2-column grid. The card
+    title is the label when there's one zone, and "Time" otherwise (not configurable).
+    Default: one local clock.
   - `status-map`: see the IoT notes in `.claude/agents/generate-industry-config.md` Rule P3. `values-bank.yaml` and `values-shipping.yaml`
   are further worked examples of module *syntax*. Don't copy their screen *choices*:
   both predate the experience contract and list private entities in public views. Do
@@ -503,8 +524,17 @@ Continue with the standard Meridian sections:
 - **routing**: Map request categories to departments (MUST include `other: "General Support"`,
   and MUST have one key for every entry in `terminology.requestCategories`).
 - **dynatrace**: Map fixed platform service keys to industry labels and list the flows to enable.
+  `serviceNames` keys are Kubernetes Deployment names (each becomes a Dynatrace
+  service-naming rule). Rename these for the story: `customer-entity-service`,
+  `ops-entity-service`, `identity-service`, `workflow-service`, `routing-service`,
+  `movement-service`, `notification-service`, `api-gateway`. Other valid keys:
+  `journey-service`, `transaction-service`, `analytics-service`, `ai-service`,
+  `demo-control-api`, `iot-simulator`, `news-ticker-service`, `weather-service`,
+  `traffic-bot`. Any other key (e.g. the removed `billing-service`) fails validation.
   Each flow is derived from its entity: steps are the non-terminal states plus the
-  last `isKpi` state, ordered **breadth-first** from `initial`. So a side branch's state
+  last `isKpi` state, ordered **breadth-first** from `initial`, then any
+  non-error `externallyTriggered` states in declaration order. Error states are
+  attached to the step whose local transition leads into them. So a side branch's state
   sits between main-path steps, and a funnel reads best when the main path is a straight
   line and drop-offs go to terminal states.
 - **failures**: The demoable problems Demo Control offers (`failures.catalog`).
@@ -589,9 +619,16 @@ Before outputting, verify:
        short: "<Short name>"
        tagline: "<Tagline>"
      theme:
+       icon: "<one emoji>"   # the center of the auto-generated logo + favicon
        colors:
          brand: "#RRGGBB"
          accent: "#RRGGBB"
+       # icon: the branding-provisioner Job draws it as SVG <text> (font-size 76, no
+       # fill, so black on non-emoji glyphs) centered on a circle filled with
+       # colors.accent. Use a single emoji: it renders in color from the browser's
+       # emoji font. A plain Unicode symbol (e.g. "⬢") renders black and depends on
+       # the viewer's fonts, so check that it reads on your accent color. Omit it for
+       # a generic chevron mark on colors.brand.
        # logo / favicon: omit both unless you have a real brand asset URL. Leaving
        # `logo` unset is NOT a missing feature -- the branding-provisioner Job
        # auto-generates an on-brand logo (colors.brand + company.name) at deploy

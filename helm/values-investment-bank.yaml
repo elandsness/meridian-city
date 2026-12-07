@@ -1,0 +1,1131 @@
+# Hawksbill Rowe & Co. -- investment bank industry overlay.
+#
+#   node scripts/validate-industry-config.mjs helm/values-investment-bank.yaml
+#   ./scripts/deploy.sh install -f helm/values-custom.yaml -f helm/values-investment-bank.yaml
+#
+# (A hawksbill is a sea turtle. The firm's motto, "Patient capital. Steady hands.",
+# is slow-and-steady in a pinstripe suit, and the logo mark is a hexagon: a shell scute.)
+#
+# THE PORTAL is the client site of Hawksbill Rowe's Private Wealth & Markets
+# division (docs/authoring-kit/AUTHORING_PROMPT.md, "THE PORTAL EXPERIENCE
+# CONTRACT"). Pure investment banking (M&A advisory, underwriting) has no
+# self-service website; a bank's client-facing site is its wealth/brokerage
+# arm, which also gives clients access to the IPOs the bank underwrites.
+# Persona: a self-directed, high-net-worth client with a brokerage account who
+# trades equities and ETFs, puts in for new issues, and moves cash in and out.
+# Top tasks, each a signed-in screen:
+#   1. Buy or sell a security and watch it execute and settle  -> "Trade"          (entity-journey trade_order)
+#   2. Open (another) account: brokerage, IRA, trust            -> "My accounts"    (entity-journey brokerage_account)
+#   3. Request shares in an IPO the firm is underwriting        -> "IPO access"     (entity-journey ipo_indication)
+#   4. Deposit or withdraw cash (ACH / wire)                    -> "Move money"     (entity-journey cash_transfer)
+#   5. Get help, read secure messages, update profile           -> service-requests, messages, my-account
+# Public home: ticker, hero, market clocks, markets at a glance, recent
+# transactions (deal tombstones -- what real IB homepages lead with), research
+# insights, the T+1 settlement notice, Ask Tessa + "Check an application".
+#
+# THE FLOWS (Dynatrace):
+#   trade_order            Order -> execution -> settlement   (customer)  PRIMARY. fill rate, venue rejects, settled notional
+#   settlement_instruction Post-trade: affirm -> CNS -> DVP   (ops)       spawned by trade_order, cascades back into it
+#   brokerage_account      Account opening, KYC + suitability (customer)  abandonment, KYC failures, assets gathered
+#   ipo_indication         IPO bookbuilding + allocation      (customer)  oversubscription, shares delivered
+#   cash_transfer          ACH / wire money movement           (customer)  sanctions holds, cash moved
+#   deal_mandate           M&A / ECM / DCM deal pipeline       (ops)       pitch win rate, fees from closed deals
+#
+# The trade lifecycle follows the US T+1 process (SEC rule effective May 28, 2024;
+# EU/UK/CH move on Oct 11, 2027):
+#   trade date (T):   order received -> pre-trade risk & compliance checks
+#                     (buying power, restricted list, fat-finger limits) -> smart
+#                     order router sends it to a venue -> executed (filled) -> trade
+#                     booked and confirmed to the client.
+#   post-trade (ops): settlement instruction generated -> enriched with standing
+#                     settlement instructions (SSIs) -> matched + affirmed in CTM
+#                     (DTC cutoff 9:00 PM ET on T) -> submitted to NSCC, which
+#                     novates it and nets it in CNS (the CCP guarantee) -> T+1
+#                     delivery-versus-payment at DTC -> settled.
+#   Real-world failure points modelled as business exceptions: a venue rejects
+#   the routed order, affirmation misses the 9 PM cutoff (trade drops to a costly
+#   manual delivery order), and the counterparty fails to deliver (lack of
+#   securities is the #1 cause of settlement fails).
+#
+# Ownership: every customer entity carries a declared `client_id` string (the
+# entity-journey ownerField), so spawnLinked can copy it onto the settlement
+# instruction. Generated instances have no client_id and never show on anyone's
+# screen -- they are background traffic for Dynatrace.
+industry:
+  version: 1
+  id: investment-bank
+  primaryFlow: "trade_order"
+
+  company:
+    name: "Hawksbill Rowe & Co."
+    short: "Hawksbill Rowe"
+    tagline: "Patient capital. Steady hands."
+    assistant:
+      name: "Tessa"
+      persona: "Hawksbill Rowe's client service concierge"
+      supportPhone: "1-555-HAWKSBL (1-555-429-5725)"
+      systemPrompt: |
+        You are Tessa, the virtual client service concierge for Hawksbill Rowe & Co.,
+        an investment bank whose Private Wealth & Markets division serves individual
+        investors. You help clients with placing and tracking trades, how settlement
+        works (US equities and ETFs settle T+1), opening brokerage and retirement
+        accounts, IPO access and allocations, moving money by ACH or wire, tax
+        documents, and general questions about the firm.
+        Be calm, precise and brief -- the firm's motto is "Patient capital. Steady
+        hands." Explain market mechanics in plain English.
+        You do NOT give personalized investment advice, recommend specific securities,
+        predict prices, or tell anyone whether to buy or sell; offer to connect them
+        with their Hawksbill Rowe advisor instead. Never ask for or repeat passwords,
+        one-time codes, or full account numbers. For suspected fraud or an unauthorized
+        trade, tell the client to call 1-555-HAWKSBL immediately.
+
+  # Logo and favicon intentionally omitted: the branding-provisioner Job
+  # generates the mark from colors.brand + company.name, with `icon` in the middle.
+  # The hexagon is a turtle-shell scute. Subtle. Very subtle.
+  theme:
+    icon: "⬢"
+    colors:
+      brand: "#0E3B43"       # deep-water teal
+      brandDeep: "#08262C"
+      brandSoft: "#2F6B73"
+      brandTint: "#E8F1F0"
+      accent: "#B8893B"      # tortoiseshell brass
+      accentSoft: "#D9B26E"
+      accentInk: "#3A2A0B"
+
+  # terminology is a MAP and deep-merges with the city base: set every base key.
+  terminology:
+    customer: "Client"
+    customerPlural: "Clients"
+    request: "Service request"
+    requestPlural: "Service requests"
+    incident: "Incident"
+    incidentPlural: "Incidents"
+    workOrder: "Operations task"
+    asset: "Trading server"
+    assetPlural: "Trading servers"
+    requestCategories: ["trade-question", "settlement", "transfers", "account-opening", "tax-documents", "fraud-report", "other"]
+
+  # No physical fleet a client would see, so no status-map on the portal. These
+  # are the firm's co-located trading servers and market-data feed handlers: they
+  # feed Dynatrace + ops-dashboard and make iot-sensor-anomaly demoable
+  # ("tick-to-trade latency spikes in the Secaucus colo").
+  iot:
+    enabled: true
+    tickIntervalMs: 30000
+    deviceTypes:
+      - type: "colo_server"
+        displayName: "Co-located Trading Server"
+        count: 12
+        zones: ["ny4-secaucus", "ny5-carteret", "ld4-slough", "ty3-tokyo"]
+        metrics:
+          - { name: "iot.colo.tick_to_trade_latency", unit: "us", min: 4, max: 40, pattern: "steady" }
+          - { name: "iot.colo.cpu_temp", unit: "Cel", min: 38, max: 78, pattern: "steady" }
+          - { name: "iot.colo.orders_per_second", unit: "{count}", min: 0, max: 4000, pattern: "cyclic", periodSeconds: 86400 }
+          - { name: "iot.colo.clock_offset_ptp", unit: "ns", min: 0, max: 250, pattern: "driftRandom" }
+        logs:
+          emitProbabilityPerTick: 0.06
+          messages:
+            - { level: "info", template: "Colo server {device_id} completed pre-open warmup, order gateway sessions up" }
+            - { level: "info", template: "Colo server {device_id} PTP grandmaster sync locked" }
+            - { level: "warn", template: "Colo server {device_id} kernel-bypass NIC queue depth above threshold" }
+            - { level: "warn", template: "Colo server {device_id} exchange session heartbeat missed, reconnecting" }
+        children:
+          - type: "feed_handler"
+            displayName: "Market Data Feed Handler"
+            countPerParent: 2
+            metrics:
+              - { name: "iot.feed.packet_gap_rate", unit: "%", min: 0, max: 0.5, pattern: "steady" }
+              - { name: "iot.feed.messages_per_second", unit: "{count}", min: 0, max: 900000, pattern: "cyclic", periodSeconds: 86400 }
+
+  screens:
+    public:
+      - "home"
+      # Task 1 -- THE main flow: the client hits Buy or Sell and watches the order
+      # execute, get confirmed, clear through NSCC and settle at DTC on T+1.
+      - id: "trade"
+        label: "Trade"
+        template: "entity-journey"
+        entityType: "trade_order"
+        ownerField: "client_id"
+        description: "Place a buy or sell order and follow it from execution to T+1 settlement. Orders are dollar-based: tell us how much to invest or raise and we handle the share math, fractional shares included."
+        steps:
+          - { state: "order_received", label: "Placed" }
+          - { state: "risk_checked", label: "Checked" }
+          - { state: "routed", label: "At market" }
+          - { state: "executed", label: "Filled" }
+          - { state: "confirmed", label: "Confirmed" }
+          - { state: "clearing", label: "Clearing" }
+          - { state: "settled", label: "Settled (T+1)" }
+        fields:
+          - "side"
+          - "symbol"
+          - "order_amount"
+          - "order_type"
+          - { key: "execution_venue", label: "venue" }
+          - { key: "next_transition_at", label: "next update" }
+        emptyIcon: "📈"
+        emptyTitle: "No orders yet"
+        emptyMessage: "Your first trade is a few clicks away. $0 commissions on US stocks and ETFs, and every order shows you exactly where it is, from the exchange to settlement."
+        startLabel: "Place an order"
+        startFormTitle: "Place an order"
+        startForm:
+          - { key: "side", label: "Buy or sell", required: true }
+          - { key: "symbol", label: "Security", required: true }
+          - { key: "order_amount", label: "Amount ($)", required: true, placeholder: "e.g. 5000" }
+          - { key: "order_type", label: "Order type" }
+          - { key: "account_type", label: "Account" }
+      # Task 2 -- account opening (KYC + Reg BI suitability) to first funding.
+      - id: "my-accounts"
+        label: "My accounts"
+        template: "entity-journey"
+        entityType: "brokerage_account"
+        ownerField: "client_id"
+        description: "Brokerage, retirement and trust accounts, from application to first funding. Your application reference (e.g. acct-7K2QX) also works in \"Check an application\" on the home page."
+        steps:
+          - { state: "application_submitted", label: "Applied" }
+          - { state: "kyc_screening", label: "Identity check" }
+          - { state: "suitability_review", label: "Suitability review" }
+          - { state: "approved", label: "Approved" }
+          - { state: "funded", label: "Funded" }
+        fields: ["account_type", "investment_objective", "initial_funding", "funding_method"]
+        emptyIcon: "⬢"
+        emptyTitle: "No Hawksbill Rowe accounts yet"
+        emptyMessage: "Open an individual, joint, IRA or trust account online in about ten minutes. No account minimums, no annual fees."
+        startLabel: "Open an account"
+        startFormTitle: "Open a Hawksbill Rowe account"
+        startForm:
+          - { key: "account_type", label: "Account type", required: true }
+          - { key: "investment_objective", label: "Investment objective", required: true }
+          - { key: "initial_funding", label: "Initial funding ($)", placeholder: "e.g. 25000" }
+          - { key: "funding_method", label: "Fund it by" }
+      # Task 3 -- IPO access: the client puts in an indication of interest on a deal
+      # the firm is underwriting, then waits for pricing and allocation.
+      - id: "ipo-access"
+        label: "IPO access"
+        template: "entity-journey"
+        entityType: "ipo_indication"
+        ownerField: "client_id"
+        description: "Request shares in IPOs and follow-on offerings Hawksbill Rowe is underwriting. An indication of interest is not an order: you confirm once the deal prices, and allocations are not guaranteed."
+        steps:
+          - { state: "indication_submitted", label: "Requested" }
+          - { state: "book_building", label: "Book building" }
+          - { state: "priced", label: "Priced" }
+          - { state: "allocated", label: "Allocated" }
+          - { state: "shares_delivered", label: "Shares delivered" }
+        fields: ["offering", "indication_amount", { key: "next_transition_at", label: "next update" }]
+        emptyIcon: "🔔"
+        emptyTitle: "No IPO requests yet"
+        emptyMessage: "Four deals are on the calendar right now. Put in an indication of interest before the book closes."
+        startLabel: "Request IPO shares"
+        startFormTitle: "Indication of interest"
+        startForm:
+          - { key: "offering", label: "Offering", required: true }
+          - { key: "indication_amount", label: "How much would you like to invest? ($)", required: true, placeholder: "e.g. 10000" }
+      # Task 4 -- move money.
+      - id: "move-money"
+        label: "Move money"
+        template: "entity-journey"
+        entityType: "cash_transfer"
+        ownerField: "client_id"
+        description: "Deposit or withdraw cash by ACH or wire. Wires sent before 4:00 PM ET arrive the same business day."
+        steps:
+          - { state: "transfer_requested", label: "Requested" }
+          - { state: "screening", label: "Security review" }
+          - { state: "submitted", label: "Sent" }
+          - { state: "completed", label: "Completed" }
+        fields: ["direction", "method", "amount", "external_bank"]
+        emptyIcon: "💸"
+        emptyTitle: "No transfers yet"
+        emptyMessage: "Link a bank account and move cash in or out. ACH is free; outgoing wires are free for Private Wealth clients."
+        startLabel: "Transfer money"
+        startFormTitle: "Transfer money"
+        startForm:
+          - { key: "direction", label: "Deposit or withdrawal", required: true }
+          - { key: "method", label: "Method", required: true }
+          - { key: "amount", label: "Amount ($)", required: true, placeholder: "e.g. 10000" }
+          - { key: "external_bank", label: "Linked bank" }
+      - id: "service-requests"
+        label: "Client service"
+      - id: "messages"
+        label: "Secure messages"
+      - id: "my-account"
+        label: "Profile & documents"
+
+  # Public home page = an investment bank's homepage for a signed-out visitor.
+  home:
+    public:
+      # Rule P7: a generated, light-hearted ticker leads the home page.
+      - id: "hawksbillband"
+        template: "ticker"
+        height: "slim"
+        position: "full"
+        label: "⬢ THE TAPE"
+        items:
+          - "Junior Analyst Finishes Pitch Book Before Midnight, Senior Banker Asks If Everything Is Okay"
+          - "Slow-And-Steady Index Fund Beats Hare-Themed Momentum ETF For 40th Straight Year; Hare Requests Rematch"
+          - "Trading Floor Coffee Machine Achieves Lower Latency Than Three Competitors' Order Gateways"
+          - "Settlement Team Celebrates First Fail-Free Friday With Sheet Cake Shaped Like A DTC Confirmation"
+          - "Client Reads Entire 312-Page IPO Prospectus, Underwriting Desk Sends Thank-You Card"
+          - "Bond Desk Pronounces 'Basis Point' Correctly 10,000 Times In One Day, Gains One Percentage Point Of Respect"
+          - "Lobby Aquarium's Resident Turtle Outperforms Office March Madness Bracket Pool Again"
+          - "T+1 Turns Two; Back Office Reports It Now Remembers What Weekends Look Like"
+      - id: "hawksbill-hero"
+        template: "welcome-hero"
+        position: "full"
+      - id: "markets-at-a-glance"
+        template: "announcements"
+        title: "Markets at a glance"
+        items:
+          - { title: "US equities open 9:30 AM - 4:00 PM ET", body: "Pre-market from 7:00 AM and after-hours until 8:00 PM ET for limit orders. US stocks and ETFs settle T+1.", tone: "blue" }
+          - { title: "$0 commissions on US stocks and ETFs", body: "Online orders, any size, including fractional shares. Options are $0.50 per contract.", tone: "green" }
+          - { title: "Cash sweep: 4.05% APY", body: "Uninvested cash in your brokerage account earns interest automatically. Rates can change daily.", tone: "green" }
+          - { title: "Margin rates from 6.25%", body: "For balances over $1M. Margin trading increases risk and is not suitable for every investor.", tone: "slate" }
+      - id: "market-clocks"
+        template: "clock-widget"
+        timezones:
+          - { tz: "America/New_York", label: "New York" }
+          - { tz: "Europe/London", label: "London" }
+          - { tz: "Asia/Hong_Kong", label: "Hong Kong" }
+      - id: "recent-transactions"
+        template: "announcements"
+        title: "Recent transactions"
+        items:
+          - { title: "$1.8B -- Kelpwise Robotics IPO", body: "Joint lead bookrunner. Priced above range; 14x oversubscribed.", tone: "green" }
+          - { title: "$4.2B -- Northshell Energy acquires Brightcurrent Grid", body: "Exclusive financial advisor to Northshell Energy.", tone: "blue" }
+          - { title: "$750M -- Carapace Cyber senior notes due 2033", body: "Active bookrunner. 5.875% coupon, investment-grade debut.", tone: "blue" }
+          - { title: "$2.1B -- Sale of Driftwood Logistics to Ironpine Capital", body: "Financial advisor to Driftwood Logistics on its take-private.", tone: "slate" }
+      - id: "insights"
+        template: "announcements"
+        title: "Hawksbill Rowe Insights"
+        items:
+          - { title: "2027 Outlook: patience pays", body: "Our strategists on rates, earnings and why a steady hand still beats a fast one.", tone: "blue" }
+          - { title: "Europe goes T+1 in October 2027", body: "What the shorter settlement cycle means for clients holding UK and EU securities.", tone: "amber" }
+          - { title: "The IPO window is open again", body: "Why our ECM desk expects the busiest new-issue calendar since 2021.", tone: "green" }
+      - id: "settlement-notice"
+        template: "announcements"
+        title: "Service notices"
+        items:
+          - { title: "US trades settle one business day after trade date (T+1)", body: "Sale proceeds are available to withdraw the next business day. Buying? Make sure cash is in your account by then.", tone: "blue" }
+          - { title: "Holiday trading schedule", body: "US markets close at 1:00 PM ET on December 24 and are closed December 25 and January 1. Trades on Dec 24 settle Dec 26.", tone: "slate" }
+          - { title: "We will never ask for your password", body: "Not by phone, text or email. Report suspicious contact to 1-555-HAWKSBL.", tone: "red" }
+      # Ask Tessa with "Check an application" right beneath it in the same column.
+      - id: "help-column"
+        template: "stack"
+        modules:
+          - id: "ask-tessa"
+            template: "chat-teaser"
+            title: "Ask Tessa"
+            subtitle: "Settlement dates, IPO access, wire cutoffs, tax forms. Tessa never sleeps (and never gives stock tips)."
+          # Public application-status lookup: one reference in, one application out.
+          - id: "application-status"
+            template: "entity-tracker"
+            title: "Check an application"
+            description: "Applied for an account? Enter the reference from your confirmation email (e.g. acct-7K2QX)."
+            placeholder: "Application reference"
+            buttonLabel: "Check status"
+            notFoundMessage: "We couldn't find that reference. Check your confirmation email, or sign in to see all your accounts."
+            entityType: "brokerage_account"
+            lookupField: "id"
+            fields: ["account_type"]
+            steps: ["application_submitted", "kyc_screening", "suitability_review", "approved", "funded"]
+
+  data:
+    zones: ["new-york", "london", "hong-kong", "san-francisco", "chicago", "digital"]
+    requestTemplates:
+      - { category: "trade-question", title: "Limit order didn't fill", description: "My limit order for NVTR expired at the close even though the price touched my limit." }
+      - { category: "trade-question", title: "Price I got vs. the quote", description: "My market order filled a few cents above the quote I saw. Can you explain the execution?" }
+      - { category: "settlement", title: "When can I withdraw sale proceeds?", description: "I sold shares this morning. When will the cash settle and be available to wire out?" }
+      - { category: "settlement", title: "Trade shows as settlement delayed", description: "One of my trades says settlement is delayed. Do I still own the shares?" }
+      - { category: "transfers", title: "Incoming account transfer (ACATS)", description: "I want to move my brokerage account from another firm to Hawksbill Rowe." }
+      - { category: "transfers", title: "Wire hasn't arrived", description: "I sent a wire yesterday and it's not showing in my account yet." }
+      - { category: "account-opening", title: "Trust account documents", description: "What documents do you need to open an account for my family trust?" }
+      - { category: "tax-documents", title: "Corrected 1099-B", description: "My 1099-B cost basis looks wrong for shares I transferred in." }
+      - { category: "fraud-report", title: "Trade I didn't place", description: "There's a sell order in my account I don't recognize." }
+      - { category: "other", title: "Update beneficiaries", description: "I need to update the beneficiaries on my IRA." }
+    chatQuestions:
+      - "When does my trade settle?"
+      - "What's the difference between a market and a limit order?"
+      - "How do IPO allocations work?"
+      - "What's the wire cutoff time today?"
+      - "Why does my trade say 'clearing'?"
+      - "When will my 1099 be available?"
+      - "How do I transfer an account from another firm?"
+
+  routing:
+    "trade-question": "Trading Desk Support"
+    "settlement": "Settlements & Asset Servicing"
+    "transfers": "Money Movement"
+    "account-opening": "Client Onboarding"
+    "tax-documents": "Tax Reporting"
+    "fraud-report": "Fraud & Financial Crimes"
+    "other": "General Support"
+
+  dynatrace:
+    serviceNames:
+      "customer-entity-service": "Client Trading Platform"
+      "ops-entity-service": "Post-Trade & Deal Operations"
+      "identity-service": "Client Identity & KYC"
+      "workflow-service": "Client Service Cases"
+      "routing-service": "Case Routing"
+      "movement-service": "Order Pipeline Tracker"
+      "api-gateway": "Hawksbill Rowe API Gateway"
+      "notification-service": "Client Alerts"
+    flowLabels:
+      "trade_order": "Trade Order to Settlement"
+      "settlement_instruction": "Post-Trade Settlement (T+1)"
+      "brokerage_account": "Client Onboarding"
+      "ipo_indication": "IPO Bookbuilding & Allocation"
+      "cash_transfer": "Money Movement"
+      "deal_mandate": "Investment Banking Deal Pipeline"
+    flows:
+      - "trade_order"
+      - "settlement_instruction"
+      - "brokerage_account"
+      - "ipo_indication"
+      - "cash_transfer"
+      - "deal_mandate"
+
+  failures:
+    catalog:
+      # City composite (cart/bill internals) -- doesn't exist here.
+      payment-processor-degradation: null
+
+      # Front-office story: a smart order router release adds latency, then
+      # venues start rejecting routed orders. Impact lands on the client's Trade screen.
+      order-routing-degradation:
+        name: "Smart Order Router Degradation"
+        description: "A new smart order router release slows order routing, then exchanges start rejecting routed orders."
+        category: business
+        params:
+          - { name: rate, label: "Orders rejected by venue", type: number, min: 5, max: 100, step: 5, default: 25, unit: "%" }
+          - { name: delay_ms, label: "Added routing latency", type: number, min: 200, max: 5000, step: 100, default: 900, unit: "ms" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: customer-entity-service, rate: 0.6, match: { entity_type: trade_order }, params: { delay_ms: "$delay_ms", jitter_ms: 250 } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [order-rejected-by-venue] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: customer-entity-service
+            title: "Smart order router v5.2.0 rollout"
+            properties: { "dt.event.deployment.version": "5.2.0", "dt.event.deployment.name": "smart-order-router" }
+          - phase: stop
+            event_type: CUSTOM_DEPLOYMENT
+            target: customer-entity-service
+            title: "Smart order router rolled back to v5.1.7"
+            properties: { "dt.event.deployment.version": "5.1.7", "dt.event.deployment.name": "smart-order-router" }
+
+      # The cross-flow T+1 story: the root cause is in the back office, the impact
+      # lands on clients' trades. The CTM affirmation gateway's DB starts failing,
+      # trades miss the 9 PM ET affirmation cutoff, and each miss cascades its
+      # trade_order to "Settlement delayed".
+      affirmation-cutoff-miss:
+        name: "T+1 Affirmation Cutoff Missed"
+        description: "The post-trade affirmation gateway database degrades, trades miss DTC's 9:00 PM ET affirmation cutoff, and clients' trades show settlement delayed."
+        category: database
+        params:
+          - { name: rate, label: "Trades missing the cutoff", type: number, min: 5, max: 100, step: 5, default: 40, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: ops-entity-service, rate: 0.4, match: { entity_type: settlement_instruction } }
+          - at: 90
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [trade-affirmation-missed] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: ops-entity-service
+            title: "CTM affirmation gateway connection pool reduced from 64 to 8"
+            properties: { "config.change": "ctm.gateway.pool.max: 64 -> 8 (change ticket CHG-20417)" }
+
+      # Settlement fails: a securities-lending recall leaves the firm short of
+      # shares to deliver, so DVP fails at DTC on T+1 (lack of securities is the
+      # most common cause of real settlement fails).
+      settlement-fail-spike:
+        name: "Settlement Fails Spike (Fail to Deliver)"
+        description: "A large securities-lending recall leaves the firm short of inventory; delivery-versus-payment starts failing at DTC on T+1."
+        category: business
+        params:
+          - { name: rate, label: "Trades failing to deliver", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: ops-entity-service, rate: 0.5, match: { entity_type: settlement_instruction }, params: { delay_ms: 1500, jitter_ms: 500 } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [settlement-fail-to-deliver] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_INFO
+            target: ops-entity-service
+            title: "Securities lending: recall of 2.4M shares across 37 CUSIPs"
+            properties: { "desk": "Securities Finance", "reason": "lender recall ahead of record date" }
+
+      # Onboarding story: the sanctions/KYC screening vendor times out.
+      kyc-vendor-outage:
+        name: "KYC & Sanctions Screening Vendor Outage"
+        description: "The third-party identity and sanctions screening vendor slows to a crawl, then new-account applications fail identity checks and outgoing wires land on compliance hold."
+        category: business
+        params:
+          - { name: rate, label: "Applications failing KYC", type: number, min: 5, max: 100, step: 5, default: 35, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: customer-entity-service, rate: 0.7, match: { entity_type: brokerage_account }, params: { delay_ms: 2500, jitter_ms: 800 } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [kyc-screening-failed, wire-sanctions-hold] }
+
+  # Generator field hints, as the engine reads them:
+  #   string -> { values: [...] } or { faker: fullName|firstName|lastName|streetAddress }
+  #   number -> { min, max }   enum -> {}
+  # Hints also fill anything a portal Start leaves out.
+  entities:
+    # The chart's base values.yaml (the city) merges underneath this overlay.
+    citizen: null
+    service_request: null
+    bill: null
+    cart: null
+    incident: null
+    work_order: null
+    transit_trip: null
+
+    # -----------------------------------------------------------------------
+    # THE PRIMARY FLOW. A client's buy or sell order, front to back.
+    # Local path (trade date): order_received -> risk_checked -> routed ->
+    # executed -> confirmed. On confirmation a settlement_instruction is spawned
+    # in ops-entity-service (the back office); it drives this order onward via
+    # `transition` effects: -> clearing when NSCC novates the trade, -> settled
+    # when DVP completes at DTC on T+1, or into settlement_delayed /
+    # settlement_failed. Those four states are externallyTriggered, so they
+    # remain flow steps / outcomes even though no local transition reaches them.
+    # Drop-offs: ~3% fail pre-trade checks (buying power, restricted list) and
+    # ~6% expire unfilled (limit orders) -- normal outcomes, not errors.
+    # Portal: "Trade" (entity-journey, ownerField client_id).
+    # -----------------------------------------------------------------------
+    trade_order:
+      displayName: "Trade Order"
+      displayNamePlural: "Trade Orders"
+      idPrefix: "ord"
+      domain: "customer"
+      fields:
+        name: { type: "string", label: "client" }
+        client_id: { type: "string", label: "client id" }
+        side: { type: "enum", values: ["Buy", "Sell"], label: "side" }
+        symbol:
+          type: "enum"
+          label: "security"
+          values:
+            - "NVTR - Novatra Semiconductor"
+            - "KELP - Kelpwise Robotics"
+            - "NSHL - Northshell Energy"
+            - "CRPC - Carapace Cyber"
+            - "TRTL - Terrapin Logistics"
+            - "LUMA - Lumen Atlas Bio"
+            - "BRKW - Breakwater Financial"
+            - "HRTF - HR Total Market ETF"
+            - "HRDV - HR Dividend Leaders ETF"
+            - "HRAG - HR Core Bond ETF"
+        order_amount: { type: "number", label: "amount ($)" }
+        order_type: { type: "enum", values: ["Market", "Limit", "Stop", "Limit on Close"], label: "order type" }
+        account_type: { type: "enum", values: ["Individual Brokerage", "Joint Brokerage", "Traditional IRA", "Roth IRA", "Trust"], label: "account" }
+        execution_venue: { type: "enum", values: ["NYSE", "Nasdaq", "Cboe BZX", "IEX", "MEMX", "Hawksbill Rowe ATS"], label: "venue" }
+        channel: { type: "enum", values: ["Web", "Mobile App", "Advisor Desk", "FIX API"] }
+      initial: "order_received"
+      states:
+        order_received: { label: "Order Received", tone: "slate", glyph: "📝" }
+        risk_checked: { label: "Pre-Trade Checks Passed", tone: "blue", glyph: "🛡️" }
+        risk_rejected:
+          label: "Rejected (Pre-Trade Check)"
+          tone: "slate"
+          glyph: "⛔"
+          terminal: true
+          notification:
+            title: "Your {side} order for {symbol} wasn't placed"
+            body: "The ${order_amount} order didn't pass our pre-trade checks (usually available cash or buying power). Nothing was traded. Check your balance and try again."
+        routed: { label: "Routed to Market", tone: "blue", glyph: "📡" }
+        venue_rejected:
+          label: "Rejected by Exchange"
+          tone: "red"
+          glyph: "❌"
+          terminal: true
+          isError: true
+          notification:
+            title: "Your {side} order for {symbol} was rejected by the exchange"
+            body: "{execution_venue} rejected your ${order_amount} order and nothing was traded. This was on our side, not yours. Please place it again or call 1-555-HAWKSBL."
+        expired: { label: "Expired Unfilled", tone: "slate", glyph: "⌛", terminal: true }
+        executed:
+          label: "Executed"
+          tone: "blue"
+          glyph: "✅"
+          isKpi: true
+          notification:
+            title: "Filled: {side} ${order_amount} of {symbol}"
+            body: "Your {order_type} order executed on {execution_venue}. It settles one business day after trade date (T+1)."
+        confirmed: { label: "Trade Confirmed", tone: "blue", glyph: "🧾" }
+        clearing: { label: "Clearing (NSCC)", tone: "amber", glyph: "🏛️", externallyTriggered: true }
+        settled:
+          label: "Settled"
+          tone: "green"
+          glyph: "🏦"
+          terminal: true
+          isKpi: true
+          kpiField: "order_amount"
+          externallyTriggered: true
+          notification:
+            title: "Settled: {side} {symbol}"
+            body: "Your ${order_amount} {side} of {symbol} has settled. Shares and cash are final in your {account_type} account."
+        settlement_delayed:
+          label: "Settlement Delayed"
+          tone: "orange"
+          glyph: "⏳"
+          terminal: true
+          isError: true
+          externallyTriggered: true
+          notification:
+            title: "Settlement of your {symbol} trade is delayed"
+            body: "Your trade executed and the price is locked in, but settlement is running late on our side. Your position is protected; we'll message you when it completes."
+        settlement_failed:
+          label: "Settlement Failed"
+          tone: "red"
+          glyph: "⚠️"
+          terminal: true
+          isError: true
+          externallyTriggered: true
+          notification:
+            title: "Your {symbol} trade didn't settle on time"
+            body: "The other side of your trade didn't deliver on the settlement date. Your trade stands at the executed price, and we're resolving it with the counterparty. No action needed."
+      transitions:
+        # ~3% fail buying-power / restricted-list checks.
+        - from: "order_received"
+          to: "risk_rejected"
+          when: { probability: 0.03 }
+          timer: { minSeconds: 3, maxSeconds: 8 }
+          signal: { eventType: "trade_order.risk_rejected", correlationId: "trade_order.id" }
+        - from: "order_received"
+          to: "risk_checked"
+          timer: { minSeconds: 3, maxSeconds: 8 }
+          signal: { eventType: "trade_order.risk_checked", correlationId: "trade_order.id" }
+        - from: "risk_checked"
+          to: "routed"
+          timer: { minSeconds: 3, maxSeconds: 8 }
+          signal: { eventType: "trade_order.routed", correlationId: "trade_order.id" }
+        # Business exception before its success siblings, same timer.
+        - from: "routed"
+          to: "venue_rejected"
+          exception: order-rejected-by-venue
+          timer: { minSeconds: 5, maxSeconds: 20 }
+          signal: { eventType: "trade_order.venue_rejected", correlationId: "trade_order.id" }
+        # ~6% are limit orders whose price never trades -- expire at the close.
+        - from: "routed"
+          to: "expired"
+          when: { probability: 0.06 }
+          timer: { minSeconds: 5, maxSeconds: 20 }
+          signal: { eventType: "trade_order.expired", correlationId: "trade_order.id" }
+        - from: "routed"
+          to: "executed"
+          timer: { minSeconds: 5, maxSeconds: 20 }
+          signal: { eventType: "trade_order.executed", correlationId: "trade_order.id" }
+        # Trade booked + client confirmation sent (SEC Rule 10b-10). Hands the
+        # trade to the back office: the settlement_instruction takes it from here.
+        - from: "executed"
+          to: "confirmed"
+          timer: { minSeconds: 15, maxSeconds: 40 }
+          signal: { eventType: "trade_order.confirmed", correlationId: "trade_order.id" }
+          effects:
+            - action: "spawnLinked"
+              entityType: "settlement_instruction"
+              fields:
+                trade_id: { from: "id" }
+                client_id: { from: "client_id" }
+                symbol: { from: "symbol" }
+                side: { from: "side" }
+                settlement_amount: { from: "order_amount" }
+                execution_venue: { from: "execution_venue" }
+      # movement-service ("Order Pipeline Tracker") follows each order along
+      # the front-to-back pipeline; no portal map shows it.
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          waypoints:
+            order_received: [{ x: 60, "y": 160 }, { x: 160, "y": 160 }]
+            risk_checked: [{ x: 160, "y": 160 }, { x: 280, "y": 160 }]
+            routed: [{ x: 280, "y": 160 }, { x: 420, "y": 160 }]
+            executed: [{ x: 420, "y": 160 }, { x: 540, "y": 160 }]
+            confirmed: [{ x: 540, "y": 160 }, { x: 660, "y": 160 }]
+            clearing: [{ x: 660, "y": 160 }, { x: 820, "y": 160 }]
+            settled: [{ x: 900, "y": 160 }]
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 5000
+        maxActive: 50
+        ownerField: "client_id"
+        fields:
+          name: { faker: "fullName" }
+          side: {}
+          symbol: {}
+          order_amount: { min: 500, max: 250000 }
+          order_type: {}
+          account_type: {}
+          execution_venue: {}
+          channel: {}
+
+    # -----------------------------------------------------------------------
+    # Post-trade settlement (ops, back office). Spawned only by trade_order on
+    # confirmation (no generator strategy). T+1 golden path:
+    #   instruction_generated -> enriched (SSIs) -> affirmed (CTM match agreed,
+    #   before DTC's 9 PM ET cutoff) -> novated (NSCC CNS: the CCP steps in) ->
+    #   dvp_pending (T+1 delivery-versus-payment at DTC) -> settled.
+    # Every outcome cascades into the linked trade_order. Exceptions:
+    #   trade-affirmation-missed  -> trade_order.settlement_delayed
+    #   settlement-fail-to-deliver -> trade_order.settlement_failed
+    # No portal module -- Dynatrace + ops-dashboard only.
+    # -----------------------------------------------------------------------
+    settlement_instruction:
+      displayName: "Settlement Instruction"
+      displayNamePlural: "Settlement Instructions"
+      idPrefix: "stl"
+      domain: "ops"
+      fields:
+        trade_id: { type: "ref", entity: "trade_order", label: "trade" }
+        client_id: { type: "string", label: "client id" }
+        symbol: { type: "string", label: "security" }
+        side: { type: "string", label: "side" }
+        settlement_amount: { type: "number", label: "settlement amount ($)" }
+        execution_venue: { type: "string", label: "venue" }
+        contra_broker:
+          type: "enum"
+          label: "contra broker"
+          values: ["Ironpine Securities", "Bluewater Clearing", "Granite Peak Markets", "Larkspur & Vane", "Meridian Prime Services", "Saltmarsh Brothers"]
+        clearing_model: { type: "enum", values: ["NSCC CNS", "NSCC CNS", "NSCC CNS", "DTC Bilateral"], label: "clearing" }
+        settlement_cycle: { type: "string", default: "T+1", label: "cycle" }
+      initial: "instruction_generated"
+      states:
+        instruction_generated: { label: "Instruction Generated", tone: "slate", glyph: "🧾" }
+        enriched: { label: "Enriched (SSIs Applied)", tone: "blue", glyph: "🗂️" }
+        affirmation_missed: { label: "Affirmation Cutoff Missed", tone: "red", glyph: "🕘", terminal: true, isError: true }
+        affirmed: { label: "Matched & Affirmed (CTM)", tone: "blue", glyph: "🤝" }
+        novated: { label: "Novated to NSCC (CNS)", tone: "amber", glyph: "🏛️" }
+        dvp_pending: { label: "DVP Pending at DTC", tone: "amber", glyph: "🔁" }
+        fail_to_deliver: { label: "Fail to Deliver", tone: "red", glyph: "⚠️", terminal: true, isError: true }
+        settled: { label: "Settled", tone: "green", glyph: "🏦", terminal: true, isKpi: true, kpiField: "settlement_amount" }
+      transitions:
+        - from: "instruction_generated"
+          to: "enriched"
+          timer: { minSeconds: 10, maxSeconds: 30 }
+          signal: { eventType: "settlement_instruction.enriched", correlationId: "settlement_instruction.id" }
+        # Business exception: the trade isn't affirmed by DTC's 9 PM ET cutoff.
+        - from: "enriched"
+          to: "affirmation_missed"
+          exception: trade-affirmation-missed
+          timer: { minSeconds: 20, maxSeconds: 50 }
+          signal: { eventType: "settlement_instruction.affirmation_missed", correlationId: "settlement_instruction.id" }
+          effects:
+            - { action: "transition", target: "link.trade_id", to: "settlement_delayed" }
+        - from: "enriched"
+          to: "affirmed"
+          timer: { minSeconds: 20, maxSeconds: 50 }
+          signal: { eventType: "settlement_instruction.affirmed", correlationId: "settlement_instruction.id" }
+        # NSCC novates the trade and nets it in CNS: the client's trade is now "Clearing".
+        - from: "affirmed"
+          to: "novated"
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "settlement_instruction.novated", correlationId: "settlement_instruction.id" }
+          effects:
+            - { action: "transition", target: "link.trade_id", to: "clearing" }
+        - from: "novated"
+          to: "dvp_pending"
+          timer: { minSeconds: 40, maxSeconds: 90 }
+          signal: { eventType: "settlement_instruction.dvp_pending", correlationId: "settlement_instruction.id" }
+        # Business exception: counterparty / firm short of shares at DVP.
+        - from: "dvp_pending"
+          to: "fail_to_deliver"
+          exception: settlement-fail-to-deliver
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "settlement_instruction.fail_to_deliver", correlationId: "settlement_instruction.id" }
+          effects:
+            - { action: "transition", target: "link.trade_id", to: "settlement_failed" }
+        - from: "dvp_pending"
+          to: "settled"
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "settlement_instruction.settled", correlationId: "settlement_instruction.id" }
+          effects:
+            - { action: "transition", target: "link.trade_id", to: "settled" }
+      generator:
+        ownerField: "client_id"
+        fields:
+          contra_broker: {}
+          clearing_model: {}
+
+    # -----------------------------------------------------------------------
+    # Client onboarding: application -> KYC/AML (CIP, OFAC) -> suitability
+    # (Reg BI / FINRA 2111) -> approved -> funded. ~12% abandon at the start;
+    # ~4% are declined at suitability (normal). KYC failure is the exception.
+    # Portal: "My accounts" + the public "Check an application" tracker.
+    # -----------------------------------------------------------------------
+    brokerage_account:
+      displayName: "Account"
+      displayNamePlural: "Accounts"
+      idPrefix: "acct"
+      domain: "customer"
+      fields:
+        name: { type: "string", label: "applicant" }
+        client_id: { type: "string", label: "client id" }
+        account_type: { type: "enum", values: ["Individual Brokerage", "Joint Brokerage", "Traditional IRA", "Roth IRA", "Trust"], label: "account type" }
+        investment_objective: { type: "enum", values: ["Growth", "Income", "Balanced", "Capital Preservation", "Speculation"], label: "objective" }
+        initial_funding: { type: "number", label: "initial funding ($)" }
+        funding_method: { type: "enum", values: ["ACH", "Wire", "ACATS Transfer"], label: "funding" }
+        channel: { type: "enum", values: ["Web", "Mobile App", "Advisor Referral"] }
+      initial: "application_submitted"
+      states:
+        application_submitted: { label: "Application Submitted", tone: "slate", glyph: "📝" }
+        kyc_screening: { label: "Identity & Sanctions Check", tone: "amber", glyph: "🔎" }
+        kyc_failed:
+          label: "Couldn't Verify Identity"
+          tone: "red"
+          glyph: "⛔"
+          terminal: true
+          isError: true
+          notification:
+            title: "We couldn't verify your identity"
+            body: "We weren't able to confirm the details on your {account_type} application. Please call 1-555-HAWKSBL and we'll finish it with you."
+        suitability_review: { label: "Suitability Review", tone: "blue", glyph: "⚖️" }
+        declined:
+          label: "Declined"
+          tone: "slate"
+          terminal: true
+          notification:
+            title: "An update on your {account_type} application"
+            body: "We can't open this account as requested. An advisor will reach out to talk through options that fit your objectives."
+        approved:
+          label: "Account Approved"
+          tone: "blue"
+          glyph: "✅"
+          isKpi: true
+          notification:
+            title: "Your {account_type} account is approved"
+            body: "Welcome to Hawksbill Rowe, {name}. We're moving your ${initial_funding} by {funding_method} now."
+        funded:
+          label: "Funded"
+          tone: "green"
+          glyph: "💰"
+          terminal: true
+          isKpi: true
+          kpiField: "initial_funding"
+          notification:
+            title: "Your {account_type} account is funded"
+            body: "${initial_funding} has arrived. You're ready to trade -- head to Trade to place your first order."
+        abandoned: { label: "Application Expired", tone: "slate", terminal: true }
+      transitions:
+        - from: "application_submitted"
+          to: "kyc_screening"
+          when: { probability: 0.88 }
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "brokerage_account.kyc_screening", correlationId: "brokerage_account.id" }
+        - from: "application_submitted"
+          to: "abandoned"
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "brokerage_account.abandoned", correlationId: "brokerage_account.id" }
+        - from: "kyc_screening"
+          to: "kyc_failed"
+          exception: kyc-screening-failed
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "brokerage_account.kyc_failed", correlationId: "brokerage_account.id" }
+        - from: "kyc_screening"
+          to: "suitability_review"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "brokerage_account.suitability_review", correlationId: "brokerage_account.id" }
+        - from: "suitability_review"
+          to: "declined"
+          when: { probability: 0.04 }
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "brokerage_account.declined", correlationId: "brokerage_account.id" }
+        - from: "suitability_review"
+          to: "approved"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "brokerage_account.approved", correlationId: "brokerage_account.id" }
+        - from: "approved"
+          to: "funded"
+          timer: { minSeconds: 45, maxSeconds: 150 }
+          signal: { eventType: "brokerage_account.funded", correlationId: "brokerage_account.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 20000
+        maxActive: 20
+        ownerField: "client_id"
+        fields:
+          name: { faker: "fullName" }
+          account_type: {}
+          investment_objective: {}
+          initial_funding: { min: 5000, max: 2500000 }
+          funding_method: {}
+          channel: {}
+
+    # -----------------------------------------------------------------------
+    # IPO bookbuilding & allocation (the ECM desk's retail tranche). Client
+    # submits an indication of interest -> book building -> deal prices ->
+    # allocated -> shares delivered (IPO shares settle T+1 after pricing).
+    # Hot deals are oversubscribed: ~30% get no allocation (normal, not an
+    # error); ~5% of deals are postponed during book building.
+    # Portal: "IPO access".
+    # -----------------------------------------------------------------------
+    ipo_indication:
+      displayName: "IPO Indication"
+      displayNamePlural: "IPO Indications"
+      idPrefix: "ioi"
+      domain: "customer"
+      fields:
+        name: { type: "string", label: "investor" }
+        client_id: { type: "string", label: "client id" }
+        offering:
+          type: "enum"
+          label: "offering"
+          values: ["Kelpwise Robotics (KELP) - IPO", "Lumen Atlas Bio (LUMA) - IPO", "Tidepool Payments (TIDE) - IPO", "Northshell Energy (NSHL) - Follow-on"]
+        indication_amount: { type: "number", label: "indication ($)" }
+        allocation_pct: { type: "number", label: "allocation filled (%)" }
+      initial: "indication_submitted"
+      states:
+        indication_submitted: { label: "Indication Submitted", tone: "slate", glyph: "🙋" }
+        book_building: { label: "Book Building", tone: "blue", glyph: "📚" }
+        deal_postponed:
+          label: "Deal Postponed"
+          tone: "slate"
+          terminal: true
+          notification:
+            title: "{offering} has been postponed"
+            body: "The issuer postponed the offering, so your indication is cancelled. No funds were committed."
+        priced:
+          label: "Deal Priced"
+          tone: "amber"
+          glyph: "🔔"
+          notification:
+            title: "{offering} has priced"
+            body: "The deal priced tonight. Allocations are being finalized and you'll hear from us before the open."
+        not_allocated:
+          label: "Not Allocated"
+          tone: "slate"
+          terminal: true
+          notification:
+            title: "No allocation in {offering}"
+            body: "Demand was many times the shares available and we couldn't fill your indication this time. No funds were committed."
+        allocated:
+          label: "Allocated"
+          tone: "blue"
+          glyph: "🎯"
+          isKpi: true
+          notification:
+            title: "You received shares in {offering}"
+            body: "We filled {allocation_pct}% of your ${indication_amount} indication. Shares settle to your account on T+1."
+        shares_delivered:
+          label: "Shares Delivered"
+          tone: "green"
+          glyph: "📦"
+          terminal: true
+          isKpi: true
+          kpiField: "indication_amount"
+      transitions:
+        - from: "indication_submitted"
+          to: "book_building"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "ipo_indication.book_building", correlationId: "ipo_indication.id" }
+        - from: "book_building"
+          to: "deal_postponed"
+          when: { probability: 0.05 }
+          timer: { minSeconds: 90, maxSeconds: 240 }
+          signal: { eventType: "ipo_indication.deal_postponed", correlationId: "ipo_indication.id" }
+        - from: "book_building"
+          to: "priced"
+          timer: { minSeconds: 90, maxSeconds: 240 }
+          signal: { eventType: "ipo_indication.priced", correlationId: "ipo_indication.id" }
+        - from: "priced"
+          to: "not_allocated"
+          when: { probability: 0.3 }
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "ipo_indication.not_allocated", correlationId: "ipo_indication.id" }
+        - from: "priced"
+          to: "allocated"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "ipo_indication.allocated", correlationId: "ipo_indication.id" }
+        - from: "allocated"
+          to: "shares_delivered"
+          timer: { minSeconds: 60, maxSeconds: 150 }
+          signal: { eventType: "ipo_indication.shares_delivered", correlationId: "ipo_indication.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 30000
+        maxActive: 15
+        ownerField: "client_id"
+        fields:
+          name: { faker: "fullName" }
+          offering: {}
+          indication_amount: { min: 2500, max: 500000 }
+          allocation_pct: { min: 10, max: 100 }
+
+    # -----------------------------------------------------------------------
+    # Money movement: ACH / wire deposits and withdrawals. Screening (OFAC
+    # sanctions + fraud) -> sent to the Fed (Fedwire or the ACH operator) ->
+    # completed. A sanctions/fraud hold is the business exception.
+    # Portal: "Move money".
+    # -----------------------------------------------------------------------
+    cash_transfer:
+      displayName: "Transfer"
+      displayNamePlural: "Transfers"
+      idPrefix: "xfr"
+      domain: "customer"
+      fields:
+        name: { type: "string", label: "client" }
+        client_id: { type: "string", label: "client id" }
+        direction: { type: "enum", values: ["Deposit", "Withdrawal"], label: "direction" }
+        method: { type: "enum", values: ["ACH", "Wire"], label: "method" }
+        amount: { type: "number", label: "amount ($)" }
+        external_bank:
+          type: "enum"
+          label: "linked bank"
+          values: ["Lanternwick Bank & Trust", "First Harbor National", "Cedar & Stone Savings", "Bluefinch Credit Union", "Pacific Ledger Bank"]
+      initial: "transfer_requested"
+      states:
+        transfer_requested: { label: "Transfer Requested", tone: "slate", glyph: "📝" }
+        screening: { label: "Security Review", tone: "amber", glyph: "🔎" }
+        held_compliance:
+          label: "Held for Compliance Review"
+          tone: "red"
+          glyph: "🛑"
+          terminal: true
+          isError: true
+          notification:
+            title: "Your ${amount} {method} is on hold"
+            body: "We need to confirm a few details before we can release this transfer. Please call 1-555-HAWKSBL; no funds have left your account."
+        submitted: { label: "Sent", tone: "blue", glyph: "📤" }
+        completed:
+          label: "Completed"
+          tone: "green"
+          glyph: "✅"
+          terminal: true
+          isKpi: true
+          kpiField: "amount"
+          notification:
+            title: "{direction} of ${amount} complete"
+            body: "Your {method} {direction} with {external_bank} has completed."
+      transitions:
+        - from: "transfer_requested"
+          to: "screening"
+          timer: { minSeconds: 5, maxSeconds: 15 }
+          signal: { eventType: "cash_transfer.screening", correlationId: "cash_transfer.id" }
+        - from: "screening"
+          to: "held_compliance"
+          exception: wire-sanctions-hold
+          timer: { minSeconds: 15, maxSeconds: 45 }
+          signal: { eventType: "cash_transfer.held_compliance", correlationId: "cash_transfer.id" }
+        - from: "screening"
+          to: "submitted"
+          timer: { minSeconds: 15, maxSeconds: 45 }
+          signal: { eventType: "cash_transfer.submitted", correlationId: "cash_transfer.id" }
+        - from: "submitted"
+          to: "completed"
+          timer: { minSeconds: 30, maxSeconds: 120 }
+          signal: { eventType: "cash_transfer.completed", correlationId: "cash_transfer.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 15000
+        maxActive: 20
+        ownerField: "client_id"
+        fields:
+          name: { faker: "fullName" }
+          direction: {}
+          method: {}
+          amount: { min: 1000, max: 750000 }
+          external_bank: {}
+
+    # -----------------------------------------------------------------------
+    # The investment banking division's deal pipeline (ops, back office):
+    # pitch -> mandate signed -> due diligence -> marketing (roadshow / buyer
+    # outreach) -> announced -> closed. Most pitches are lost (~40%) and some
+    # processes are terminated (~10%) -- normal outcomes. KPI: fees earned.
+    # Dynatrace + ops-dashboard only; the public face of it is the home page's
+    # "Recent transactions" tombstones.
+    # -----------------------------------------------------------------------
+    deal_mandate:
+      displayName: "Deal Mandate"
+      displayNamePlural: "Deal Mandates"
+      idPrefix: "deal"
+      domain: "ops"
+      fields:
+        client_company:
+          type: "enum"
+          label: "client"
+          values: ["Kelpwise Robotics", "Northshell Energy", "Driftwood Logistics", "Carapace Cyber", "Tidepool Payments", "Lumen Atlas Bio", "Ironpine Capital", "Galapagos Foods", "Seagrass Media"]
+        deal_type: { type: "enum", values: ["M&A Sell-side", "M&A Buy-side", "IPO", "Follow-on Offering", "Investment-Grade Bond", "Leveraged Finance"], label: "deal type" }
+        sector: { type: "enum", values: ["Technology", "Energy", "Healthcare", "Industrials", "Consumer", "Financials"] }
+        deal_value_musd: { type: "number", label: "deal value ($M)" }
+        fee_usd: { type: "number", label: "advisory fee ($)" }
+        coverage_banker: { type: "string", label: "coverage MD" }
+      initial: "pitch"
+      states:
+        pitch: { label: "Pitching", tone: "slate", glyph: "📊" }
+        pitch_lost: { label: "Pitch Lost", tone: "slate", terminal: true }
+        mandate_signed: { label: "Mandate Signed", tone: "blue", glyph: "✍️", isKpi: true }
+        due_diligence: { label: "Due Diligence", tone: "blue", glyph: "🔍" }
+        marketing: { label: "Marketing / Roadshow", tone: "amber", glyph: "🎤" }
+        terminated: { label: "Process Terminated", tone: "slate", terminal: true }
+        announced: { label: "Announced / Priced", tone: "amber", glyph: "📣" }
+        closed: { label: "Closed", tone: "green", glyph: "🏁", terminal: true, isKpi: true, kpiField: "fee_usd" }
+      transitions:
+        - from: "pitch"
+          to: "pitch_lost"
+          when: { probability: 0.4 }
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "deal_mandate.pitch_lost", correlationId: "deal_mandate.id" }
+        - from: "pitch"
+          to: "mandate_signed"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "deal_mandate.mandate_signed", correlationId: "deal_mandate.id" }
+        - from: "mandate_signed"
+          to: "due_diligence"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "deal_mandate.due_diligence", correlationId: "deal_mandate.id" }
+        - from: "due_diligence"
+          to: "marketing"
+          timer: { minSeconds: 90, maxSeconds: 240 }
+          signal: { eventType: "deal_mandate.marketing", correlationId: "deal_mandate.id" }
+        - from: "marketing"
+          to: "terminated"
+          when: { probability: 0.1 }
+          timer: { minSeconds: 90, maxSeconds: 240 }
+          signal: { eventType: "deal_mandate.terminated", correlationId: "deal_mandate.id" }
+        - from: "marketing"
+          to: "announced"
+          timer: { minSeconds: 90, maxSeconds: 240 }
+          signal: { eventType: "deal_mandate.announced", correlationId: "deal_mandate.id" }
+        - from: "announced"
+          to: "closed"
+          timer: { minSeconds: 120, maxSeconds: 300 }
+          signal: { eventType: "deal_mandate.closed", correlationId: "deal_mandate.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 45000
+        maxActive: 12
+        fields:
+          client_company: {}
+          deal_type: {}
+          sector: {}
+          deal_value_musd: { min: 150, max: 12000 }
+          fee_usd: { min: 750000, max: 45000000 }
+          coverage_banker: { faker: "fullName" }
