@@ -301,7 +301,6 @@ industry:
       workflow-service: "Airport Workflow"
       api-gateway: "Airport API Gateway"
       notification-service: "Passenger Notifications"
-      billing-service: "Airport Fees"
     flowLabels:
       passenger_request: "Maintenance Request Lifecycle"
       passenger: "Passenger Journey"
@@ -310,10 +309,15 @@ industry:
       - passenger
 ```
 
-**Service names you may rename:** the fixed key list is `customer-entity-service`,
-`ops-entity-service`, `identity-service`, `journey-service`, `movement-service`,
-`routing-service`, `workflow-service`, `api-gateway`, `notification-service`,
-`billing-service`. Invented keys are silently ignored.
+**Service names you may rename:** each key is a Kubernetes Deployment name, turned
+into a Dynatrace service-naming rule on `k8s.deployment.name` in the instance's
+namespace. Usually renamed: `customer-entity-service`, `ops-entity-service`,
+`identity-service`, `workflow-service`, `routing-service`, `movement-service`,
+`notification-service`, `api-gateway`. Also valid: `journey-service`,
+`transaction-service`, `analytics-service`, `ai-service`, `demo-control-api`,
+`iot-simulator`, `news-ticker-service`, `weather-service`, `traffic-bot`.
+(`billing-service` was folded into `transaction-service`.) The validator rejects
+any other key.
 
 **Flow ids:** not a fixed catalog — any key of an `industry.entities` type with
 `states`/`initial` works. There is no more hardcoded legacy list (the old

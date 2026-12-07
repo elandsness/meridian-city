@@ -300,7 +300,11 @@ def _topo_walk(initial, states, transitions):
     States marked externallyTriggered:true are appended after the BFS result:
     they are reachable but via a cross-entity effect (e.g. a work_order cascade
     driving its parent incident to "resolved"), so no transition declares them
-    as a target within this entity type's own graph."""
+    as a target within this entity type's own graph. They may be terminal (a
+    closing kpi step) or non-terminal (a mid-flow stage another entity advances,
+    e.g. trade_order.clearing). externallyTriggered isError states are skipped
+    here and, having no local incoming transition, are not attached by
+    _error_events_from either."""
     adjacency = {}
     for t in transitions:
         adjacency.setdefault(t.get("from"), []).append(t.get("to"))
@@ -313,8 +317,8 @@ def _topo_walk(initial, states, transitions):
         if not states[current].get("isError"):
             visited.append(current)
         queue.extend(adjacency.get(current, []))
-    # Append externallyTriggered states in declaration order (they're terminal
-    # success/kpi steps that close the flow but have no incoming local transition).
+    # Append externallyTriggered non-error states in declaration order (steps
+    # with no incoming local transition: a mid-flow stage or the closing kpi step).
     for state_id, state_def in states.items():
         if state_def.get("externallyTriggered") and state_id not in seen and not state_def.get("isError"):
             visited.append(state_id)

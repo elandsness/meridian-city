@@ -35,9 +35,9 @@ make this explicit. If your overlay predates this change, expect some or all of:
 - Entity types with no `domain: "customer" | "ops"` — every entity now needs one,
   or neither half of the entity engine ever picks it up and its screen stays
   empty forever (Rule P1 below).
-- A fleet/moving-map entity defined as a custom `entityType` instead of the
-  reserved `entityType: journey` — the old per-industry moving-fleet mechanism
-  is gone; it's now a dedicated `journey-service` (Rule P6 below).
+- A fleet/moving-map built on the reserved `entityType: journey` /
+  `journeyService` — that path can't render a fleet today. A moving fleet is an
+  ordinary entity with `computed.position` waypoints (Rule P6 below).
 - `terminology.iotCategory1/2/3` / `iotIdPrefix1/2/3` keys — never actually read by
   any code; safe to delete.
 
@@ -89,7 +89,7 @@ discovered from production deployments:
 | **P2 — IoT fleet labels** | There is **no** `terminology.iotCategory1/2/3` / `iotIdPrefix1/2/3` mechanism — those keys are never read by any code. Fleet-panel labels come straight from each entry's own `displayName` in `industry.iot.deviceTypes[]`. |
 | **P3 — `iotZonePositions`** | When a `status-map` screen uses `clusterBy: zone`, `terminology.iotZonePositions` must map each zone id to an `{x, y}` cluster center in the map's viewBox. Without it, no dots render. |
 | **P5 — `work_order` is reserved** | Never redefine `work_order` as a custom entity — it drives the IoT-anomaly→incident auto-resolve chain. Use `field_order`, `crew_job`, `repair_task`, or similar instead. |
-| **P6 — fleets use `entityType: journey`** | A continuously-moving fleet (trucks between hubs, ships between ports) is not a custom entity with `computed.position.waypoints` — that mechanism is for state-tied positions (a flight progressing gate → taxi → takeoff). A moving fleet needs the reserved `entityType: journey`, served by a dedicated `journey-service` (off by default — needs `journeyService.enabled: true` plus a `generator.routes` block, outside `industry:`). |
+| **P6 — fleets are ordinary entities with `computed.position`** | A moving fleet (trucks between hubs, ships between ports) is an ordinary entity-engine entity (with a `domain`) whose states are legs/stops, plus `computed.position.waypoints` — a multi-point list per state is a path movement-service moves each instance along. **Don't** use the reserved `entityType: journey` / a `journeyService` block for a fleet: journey-service has no list endpoint, no generator and no movement today. Show it with an `entity-map` and draw routes as `line` shapes in its `background`. Worked example: `vessel_voyage` in `values-shipping.yaml`. |
 | **P7 — lead with a flavor ticker** | The first module in `home.public` should be a `template: ticker` block with 6–8 generated, industry-flavored headlines — light and plausible-sounding local buzz, in that industry's own voice. |
 | **P9 — the portal is one customer's website** | Unless the SE asks for an internal portal, public-portal is the company's customer site for one signed-in customer. Home is public. Screens are that customer's tasks (`entity-journey` + `ownerField`). Never list private or back-office entities (accounts, payments, fraud alerts, bookings) in `entity-list`/`entity-map`/`entity-analytics`. Generated entities feed Dynatrace and don't each need a screen. |
 | **P8 — null out unused base entities** | The chart's `values.yaml` (the "Meridian City" default) is always the base layer under your overlay — it isn't replaced, it's merged with. `null` out every one of `citizen`/`service_request`/`bill`/`cart`/`incident`/`work_order` your industry doesn't reuse **as-is**, or the entity engine keeps generating/tracking real city data (citizen signups, tax bills, store orders) underneath your industry, and the ops Command Center shows those irrelevant flows too. If you want something cart-like, give it a brand-new key — redefining a base entity's key *merges* onto it rather than replacing it. |
@@ -156,7 +156,7 @@ Gemini, or another assistant.
   modules appear (public portal only — ops-dashboard is a fixed Command Center + Demo
   Control app), define custom domain entities with typed fields, config-driven state
   machines, and signals that become Dynatrace Business Flow steps automatically, add a
-  continuously-moving fleet via `journey-service`, generate industry-realistic demo
+  moving fleet via `computed.position` waypoints, generate industry-realistic demo
   data and dispatch routing, and rename the Dynatrace service map + Business Flows.
 - **Can't:** invent brand-new screen components or modules — those require code. The kit
   **composes and re-skins Meridian's existing module library**. The prompt's catalog lists
@@ -170,7 +170,7 @@ Gemini, or another assistant.
 - **Full catalog + rules:** [`AUTHORING_PROMPT.md`](./AUTHORING_PROMPT.md)
 - **Claude Code skill:** [`.claude/agents/generate-industry-config.md`](../../.claude/agents/generate-industry-config.md)
 - **Validator:** [`../../scripts/validate-industry-config.mjs`](../../scripts/validate-industry-config.mjs)
-- **Worked examples:** [`../../helm/values-airport.yaml`](../../helm/values-airport.yaml) (Meridian International Airport), [`../../helm/values-nhvr.yaml`](../../helm/values-nhvr.yaml) (National Heavy Vehicle Regulator — includes a `journey-service` trucking fleet)
+- **Worked examples:** [`../../helm/values-airport.yaml`](../../helm/values-airport.yaml) (Meridian International Airport), [`../../helm/values-nhvr.yaml`](../../helm/values-nhvr.yaml) (National Heavy Vehicle Regulator), [`../../helm/values-shipping.yaml`](../../helm/values-shipping.yaml) (a carrier site with a `vessel_voyage` moving fleet), [`../../helm/values-investment-bank.yaml`](../../helm/values-investment-bank.yaml) (an order flow handing off to a back-office settlement flow via cross-entity `transition` effects)
 - **Default ("Meridian City")**: the `industry:` block in [`../../helm/values.yaml`](../../helm/values.yaml) — this is not special-cased code, it's simply the base layer every overlay merges on top of
 - **Schema:** [`../industry-config.schema.json`](../industry-config.schema.json)
 - **How the generated config becomes a running demo:** [`../architecture.md`](../architecture.md)

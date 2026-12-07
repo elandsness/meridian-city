@@ -367,11 +367,16 @@ the authoring prompt but consistently fail the validator or break the live demo:
 
 ### Checklist B — Dynatrace
 
-- [ ] `dynatrace.serviceNames` keys are **exactly** from this list — the left side is fixed
-      to the current generic services (not the pre-semantic-engine city services):
-      `customer-entity-service`, `ops-entity-service`, `identity-service`, `journey-service`,
-      `movement-service`, `routing-service`, `workflow-service`, `api-gateway`,
-      `notification-service`, `billing-service`. Invented keys are silently ignored.
+- [ ] `dynatrace.serviceNames` keys are **exactly** from this list. Each key is a Kubernetes
+      Deployment name; the provisioner turns it into a Dynatrace service-naming rule matched
+      on `k8s.deployment.name` in this instance's namespace. The ones worth renaming for the
+      story: `customer-entity-service`, `ops-entity-service`, `identity-service`,
+      `workflow-service`, `routing-service`, `movement-service`, `notification-service`,
+      `api-gateway`. Also valid: `journey-service`, `transaction-service`,
+      `analytics-service`, `ai-service`, `demo-control-api`, `iot-simulator`,
+      `news-ticker-service`, `weather-service`, `traffic-bot` (some are off by default; a
+      rule for a disabled one just never matches). `billing-service` no longer exists; it
+      was folded into `transaction-service`. The validator rejects any other key.
 - [ ] `dynatrace.flows` entries are plain strings, each the exact key of an entity type
       declared in `industry.entities` with `states`/`initial` — the provisioner derives
       a flow for it automatically, with steps named `<entity_type>.<state>`. There is no
@@ -570,7 +575,7 @@ and Claude itself when generating industry configs. Read this list before writin
 | `entity-list` / `entity-map` / `entity-analytics` of a private or back-office entity (accounts, payments, fraud alerts, bookings, customs) on the portal | Those show every customer's data. Use `entity-journey` + `ownerField` for the customer's own things, and leave back-office entities to `dynatrace.flows` + ops-dashboard (Rule P9) |
 | Giving every generated entity a portal screen "so the data shows up" | Generators feed Dynatrace. Only entities the persona would see on the real website get a screen (Rule P9) |
 | Nav labels that are entity plurals or queues ("Containers", "Fraud alerts", "Lending pipeline") | Name screens after customer tasks: "My shipments", "Book a container", "Apply for a card" |
-| Invented `serviceNames` keys (`grid-operations`, `field-service`) | Use only the ten fixed keys (Checklist B) — note `customer-entity-service`/`ops-entity-service`/etc. ARE valid, they're the current real service names |
+| Invented `serviceNames` keys (`grid-operations`, `field-service`) | Use only the deployment-name keys in Checklist B — note `customer-entity-service`/`ops-entity-service`/etc. ARE valid, they're the current real service names |
 | Invented `flows` ids, or using an old legacy id (`service-request`, `tax-payment`, `aircraft-turnaround`, ...) | The legacy ids were removed entirely — every `dynatrace.flows` entry must be the exact key of a real `industry.entities` type with `states`/`initial` |
 | `billing` / `store` in `screens.public` of a non-city industry | Remove them — they're wired to the city's `bill`/`cart` (Checklist B) |
 | Entity with generator but no `dynatrace.flows` entry | Add it to `dynatrace.flows`. A portal screen is optional and only for customer-visible entities (Rule P9) |

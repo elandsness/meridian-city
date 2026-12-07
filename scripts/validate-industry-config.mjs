@@ -262,7 +262,17 @@ function checkIot(iot) {
   return errors
 }
 
-const VALID_SERVICE_NAME_KEYS = new Set(['customer-entity-service', 'ops-entity-service', 'identity-service', 'journey-service', 'movement-service', 'routing-service', 'workflow-service', 'api-gateway', 'notification-service', 'billing-service'])
+// dynatrace.serviceNames keys become Dynatrace service-naming rules matched on
+// k8s.deployment.name (provision-dynatrace-business-config.py), so a valid key
+// is any backend Deployment the chart can render. billing-service was folded
+// into transaction-service and no longer exists. Keep in sync with
+// `helm template` (all optional services enabled) -> kind: Deployment names.
+const VALID_SERVICE_NAME_KEYS = new Set([
+  'api-gateway', 'customer-entity-service', 'ops-entity-service', 'identity-service',
+  'workflow-service', 'routing-service', 'movement-service', 'notification-service',
+  'journey-service', 'transaction-service', 'analytics-service', 'ai-service',
+  'demo-control-api', 'iot-simulator', 'news-ticker-service', 'weather-service', 'traffic-bot',
+])
 // The provisioner's hand-written legacy FLOW_SPECS (service-request,
 // account-creation, tax-payment, aircraft-turnaround, passenger-journey, ...)
 // were removed entirely (helm/files/provision-dynatrace-business-config.py:
@@ -289,7 +299,7 @@ function checkDynatrace(cfg) {
   const errors = []
   const dt = cfg.dynatrace
   if (!dt) return errors
-  for (const key of Object.keys(dt.serviceNames ?? {})) { if (!VALID_SERVICE_NAME_KEYS.has(key)) errors.push(`invalid service name ${key}`) }
+  for (const key of Object.keys(dt.serviceNames ?? {})) { if (!VALID_SERVICE_NAME_KEYS.has(key)) errors.push(`invalid service name ${key} (keys are deployment names: ${[...VALID_SERVICE_NAME_KEYS].join(', ')})`) }
   const derivableEntityFlowIds = new Set(Object.entries(cfg.entities ?? {}).filter(([, def]) => def?.states && def?.initial).map(([id]) => id))
   for (const [i, flow] of (dt.flows ?? []).entries()) {
     const flowId = typeof flow === 'string' ? flow : flow?.id;
