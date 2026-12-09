@@ -288,56 +288,288 @@ industry:
         background:
           kind: "shapes"
           shapes: &outageMapShapes
+            # Land
             - { type: "rect", x: 0, "y": 0, width: 1000, height: 560, fill: "#F4F1FA", rx: 12 }
+            # Faded street grid: country roads, town street grids, a few arterials (decorative only;
+            # outage dots still move along outage_event.computed.position.routes, which are not drawn)
+            - { type: "line", x1: 10, y1: 0, x2: 10, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 56, y1: 0, x2: 56, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 96, y1: 0, x2: 96, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 148, y1: 0, x2: 148, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 182, y1: 0, x2: 182, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 216, y1: 0, x2: 216, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 250, y1: 0, x2: 250, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 296, y1: 0, x2: 296, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 330, y1: 0, x2: 330, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 370, y1: 0, x2: 370, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 404, y1: 0, x2: 404, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 438, y1: 0, x2: 438, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 0, x2: 490, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 542, y1: 0, x2: 542, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 576, y1: 0, x2: 576, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 0, x2: 616, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 650, y1: 0, x2: 650, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 702, y1: 0, x2: 702, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 736, y1: 0, x2: 736, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 770, y1: 0, x2: 770, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 810, y1: 0, x2: 810, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 844, y1: 0, x2: 844, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 896, y1: 0, x2: 896, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 8, x2: 925, y2: 8, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 44, x2: 925, y2: 44, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 74, x2: 925, y2: 74, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 110, x2: 925, y2: 110, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 152, x2: 925, y2: 152, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 200, x2: 925, y2: 200, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 236, x2: 925, y2: 236, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 266, x2: 925, y2: 266, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 308, x2: 925, y2: 308, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 344, x2: 925, y2: 344, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 374, x2: 925, y2: 374, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 410, x2: 925, y2: 410, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 452, x2: 925, y2: 452, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 482, x2: 925, y2: 482, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 512, x2: 925, y2: 512, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 542, x2: 925, y2: 542, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 116, x2: 840, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 854, y1: 105, x2: 854, y2: 184, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 868, y1: 105, x2: 868, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 879, y1: 116, x2: 879, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 893, y1: 105, x2: 893, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 907, y1: 105, x2: 907, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 918, y1: 105, x2: 918, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 105, x2: 920, y2: 105, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 116, x2: 909, y2: 116, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 127, x2: 920, y2: 127, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 138, x2: 920, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 149, x2: 920, y2: 149, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 158, x2: 920, y2: 158, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 169, x2: 920, y2: 169, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 183, x2: 920, y2: 183, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 194, x2: 909, y2: 194, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 398, x2: 812, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 821, y1: 409, x2: 821, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 830, y1: 398, x2: 830, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 841, y1: 398, x2: 841, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 855, y1: 398, x2: 855, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 866, y1: 398, x2: 866, y2: 471, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 880, y1: 398, x2: 880, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 891, y1: 398, x2: 891, y2: 471, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 900, y1: 398, x2: 900, y2: 471, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 398, x2: 908, y2: 398, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 823, y1: 412, x2: 908, y2: 412, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 423, x2: 908, y2: 423, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 434, x2: 908, y2: 434, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 443, x2: 908, y2: 443, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 823, y1: 457, x2: 908, y2: 457, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 466, x2: 908, y2: 466, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 823, y1: 477, x2: 908, y2: 477, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 232, x2: 710, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 720, y1: 222, x2: 720, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 730, y1: 222, x2: 730, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 738, y1: 222, x2: 738, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 748, y1: 222, x2: 748, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 761, y1: 232, x2: 761, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 771, y1: 222, x2: 771, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 781, y1: 232, x2: 781, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 791, y1: 232, x2: 791, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 799, y1: 222, x2: 799, y2: 288, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 222, x2: 812, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 222, x2: 800, y2: 222, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 235, x2: 810, y2: 235, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 720, y1: 248, x2: 810, y2: 248, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 261, x2: 800, y2: 261, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 274, x2: 810, y2: 274, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 282, x2: 810, y2: 282, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 295, x2: 810, y2: 295, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 74, x2: 490, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 505, y1: 62, x2: 505, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 520, y1: 62, x2: 520, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 532, y1: 62, x2: 532, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 542, y1: 62, x2: 542, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 554, y1: 62, x2: 554, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 564, y1: 62, x2: 564, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 576, y1: 74, x2: 576, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 588, y1: 74, x2: 588, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 62, x2: 590, y2: 62, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 77, x2: 590, y2: 77, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 89, x2: 590, y2: 89, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 99, x2: 590, y2: 99, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 111, x2: 578, y2: 111, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 123, x2: 590, y2: 123, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 135, x2: 590, y2: 135, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 298, x2: 605, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 614, y1: 298, x2: 614, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 625, y1: 298, x2: 625, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 639, y1: 309, x2: 639, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 650, y1: 298, x2: 650, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 661, y1: 298, x2: 661, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 672, y1: 298, x2: 672, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 686, y1: 298, x2: 686, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 298, x2: 695, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 309, x2: 695, y2: 309, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 320, x2: 684, y2: 320, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 329, x2: 695, y2: 329, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 340, x2: 695, y2: 340, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 349, x2: 695, y2: 349, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 360, x2: 695, y2: 360, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 470, y1: 444, x2: 470, y2: 496, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 432, x2: 482, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 494, y1: 432, x2: 494, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 506, y1: 432, x2: 506, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 516, y1: 432, x2: 516, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 528, y1: 444, x2: 528, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 543, y1: 444, x2: 543, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 555, y1: 432, x2: 555, y2: 496, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 570, y1: 432, x2: 570, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 470, y1: 432, x2: 558, y2: 432, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 470, y1: 444, x2: 570, y2: 444, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 456, x2: 558, y2: 456, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 468, x2: 570, y2: 468, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 478, x2: 570, y2: 478, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 488, x2: 570, y2: 488, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 498, x2: 558, y2: 498, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 242, x2: 435, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 443, y1: 242, x2: 443, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 456, y1: 242, x2: 456, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 466, y1: 242, x2: 466, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 474, y1: 242, x2: 474, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 484, y1: 252, x2: 484, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 494, y1: 252, x2: 494, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 504, y1: 242, x2: 504, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 517, y1: 242, x2: 517, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 445, y1: 242, x2: 515, y2: 242, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 250, x2: 515, y2: 250, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 258, x2: 515, y2: 258, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 445, y1: 268, x2: 525, y2: 268, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 445, y1: 281, x2: 525, y2: 281, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 289, x2: 525, y2: 289, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 297, x2: 525, y2: 297, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 307, x2: 525, y2: 307, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 317, x2: 525, y2: 317, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 50, x2: 310, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 322, y1: 38, x2: 322, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 337, y1: 38, x2: 337, y2: 90, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 347, y1: 38, x2: 347, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 359, y1: 50, x2: 359, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 371, y1: 50, x2: 371, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 381, y1: 38, x2: 381, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 393, y1: 38, x2: 393, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 405, y1: 38, x2: 405, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 322, y1: 38, x2: 410, y2: 38, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 50, x2: 410, y2: 50, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 322, y1: 62, x2: 410, y2: 62, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 74, x2: 398, y2: 74, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 89, x2: 410, y2: 89, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 101, x2: 398, y2: 101, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 252, x2: 65, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 77, y1: 264, x2: 77, y2: 316, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 87, y1: 264, x2: 87, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 97, y1: 264, x2: 97, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 109, y1: 252, x2: 109, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 119, y1: 252, x2: 119, y2: 316, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 129, y1: 252, x2: 129, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 141, y1: 252, x2: 141, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 153, y1: 252, x2: 153, y2: 316, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 252, x2: 155, y2: 252, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 262, x2: 143, y2: 262, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 274, x2: 155, y2: 274, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 286, x2: 155, y2: 286, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 298, x2: 155, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 313, x2: 143, y2: 313, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 325, x2: 155, y2: 325, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 462, x2: 28, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 40, y1: 474, x2: 40, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 50, y1: 462, x2: 50, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 62, y1: 462, x2: 62, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 72, y1: 462, x2: 72, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 84, y1: 462, x2: 84, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 96, y1: 474, x2: 96, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 106, y1: 462, x2: 106, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 462, x2: 112, y2: 462, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 474, x2: 112, y2: 474, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 40, y1: 486, x2: 100, y2: 486, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 498, x2: 100, y2: 498, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 510, x2: 100, y2: 510, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 522, x2: 100, y2: 522, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 534, x2: 100, y2: 534, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 462, x2: 335, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 347, y1: 462, x2: 347, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 359, y1: 462, x2: 359, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 371, y1: 474, x2: 371, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 383, y1: 474, x2: 383, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 395, y1: 474, x2: 395, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 410, y1: 462, x2: 410, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 422, y1: 462, x2: 422, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 462, x2: 425, y2: 462, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 472, x2: 425, y2: 472, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 484, x2: 425, y2: 484, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 347, y1: 494, x2: 425, y2: 494, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 504, x2: 425, y2: 504, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 516, x2: 425, y2: 516, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 531, x2: 425, y2: 531, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 96, x2: 158, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 167, y1: 96, x2: 167, y2: 164, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 96, x2: 178, y2: 164, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 192, y1: 96, x2: 192, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 201, y1: 96, x2: 201, y2: 164, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 215, y1: 107, x2: 215, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 226, y1: 96, x2: 226, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 237, y1: 107, x2: 237, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 96, x2: 242, y2: 96, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 107, x2: 242, y2: 107, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 116, x2: 242, y2: 116, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 125, x2: 231, y2: 125, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 136, x2: 242, y2: 136, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 145, x2: 231, y2: 145, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 156, x2: 231, y2: 156, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 407, x2: 178, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 192, y1: 407, x2: 192, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 203, y1: 396, x2: 203, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 212, y1: 396, x2: 212, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 223, y1: 396, x2: 223, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 232, y1: 407, x2: 232, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 241, y1: 396, x2: 241, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 250, y1: 407, x2: 250, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 261, y1: 407, x2: 261, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 396, x2: 262, y2: 396, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 407, x2: 262, y2: 407, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 416, x2: 251, y2: 416, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 430, x2: 262, y2: 430, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 189, y1: 444, x2: 251, y2: 444, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 453, x2: 262, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 462, x2: 262, y2: 462, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 186, x2: 925, y2: 204, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 404, x2: 925, y2: 452, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 306, y1: 0, x2: 330, y2: 560, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 0, x2: 600, y2: 560, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 60, y1: 520, x2: 920, y2: 120, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
             # Marrowind Bay (east coast) and the Cald River
             - { type: "rect", x: 925, "y": 0, width: 75, height: 560, fill: "#CFE3F2" }
             - { type: "text", x: 962, "y": 270, text: "MARROWIND", fill: "#6B8FAF", fontSize: 10, textAnchor: "middle" }
             - { type: "text", x: 962, "y": 284, text: "BAY", fill: "#6B8FAF", fontSize: 10, textAnchor: "middle" }
-            - { type: "line", x1: 0, "y1": 330, x2: 420, "y2": 350, stroke: "#CFE3F2", strokeWidth: 12, strokeLinecap: "round" }
-            - { type: "line", x1: 420, "y1": 350, x2: 925, "y2": 300, stroke: "#CFE3F2", strokeWidth: 12, strokeLinecap: "round" }
-            - { type: "text", x: 330, "y": 336, text: "Cald River", fill: "#6B8FAF", fontSize: 10 }
-            # 115 kV transmission ties between substations
-            - { type: "line", x1: 200, "y1": 130, x2: 480, "y2": 280, stroke: "#9A8FBF", strokeWidth: 3, strokeDasharray: "8,5" }
-            - { type: "line", x1: 220, "y1": 430, x2: 480, "y2": 280, stroke: "#9A8FBF", strokeWidth: 3, strokeDasharray: "8,5" }
-            - { type: "line", x1: 480, "y1": 280, x2: 760, "y2": 260, stroke: "#9A8FBF", strokeWidth: 3, strokeDasharray: "8,5" }
-            # 12.47 kV feeders -- same coordinates as outage_event.computed.position.routes
-            - { type: "line", x1: 760, "y1": 260, x2: 820, "y2": 200, stroke: "#4B3A8F", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 820, "y1": 200, x2: 880, "y2": 150, stroke: "#4B3A8F", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 760, "y1": 260, x2: 800, "y2": 350, stroke: "#4B3A8F", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 800, "y1": 350, x2: 860, "y2": 440, stroke: "#4B3A8F", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 480, "y1": 280, x2: 500, "y2": 190, stroke: "#C98F00", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 500, "y1": 190, x2: 540, "y2": 100, stroke: "#C98F00", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 480, "y1": 280, x2: 580, "y2": 300, stroke: "#C98F00", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 580, "y1": 300, x2: 650, "y2": 330, stroke: "#C98F00", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 480, "y1": 280, x2: 470, "y2": 380, stroke: "#C98F00", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 470, "y1": 380, x2: 520, "y2": 470, stroke: "#C98F00", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 200, "y1": 130, x2: 280, "y2": 90, stroke: "#2F7D6B", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 280, "y1": 90, x2: 360, "y2": 70, stroke: "#2F7D6B", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 200, "y1": 130, x2: 150, "y2": 220, stroke: "#2F7D6B", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 150, "y1": 220, x2: 110, "y2": 290, stroke: "#2F7D6B", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 220, "y1": 430, x2: 130, "y2": 470, stroke: "#A0522D", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 130, "y1": 470, x2: 70, "y2": 500, stroke: "#A0522D", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 220, "y1": 430, x2: 310, "y2": 470, stroke: "#A0522D", strokeWidth: 3, strokeLinecap: "round" }
-            - { type: "line", x1: 310, "y1": 470, x2: 380, "y2": 500, stroke: "#A0522D", strokeWidth: 3, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 330, x2: 420, y2: 350, stroke: "#CFE3F2", strokeWidth: 12, strokeLinecap: "round" }
+            - { type: "line", x1: 420, y1: 350, x2: 925, y2: 300, stroke: "#CFE3F2", strokeWidth: 12, strokeLinecap: "round" }
+            - { type: "text", x: 330, "y": 336, text: "Cald River", fill: "#6B8FAF", fontSize: 10, textAnchor: "start" }
             # Substations
-            - { type: "rect", x: 752, "y": 252, width: 16, height: 16, fill: "#2E1F5E", rx: 2 }
-            - { type: "text", x: 760, "y": 290, text: "Ansel Harbor Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle" }
-            - { type: "rect", x: 472, "y": 272, width: 16, height: 16, fill: "#2E1F5E", rx: 2 }
-            - { type: "text", x: 430, "y": 268, text: "Fernhollow Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "end" }
-            - { type: "rect", x: 192, "y": 122, width: 16, height: 16, fill: "#2E1F5E", rx: 2 }
-            - { type: "text", x: 200, "y": 160, text: "Highmoor Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle" }
-            - { type: "rect", x: 212, "y": 422, width: 16, height: 16, fill: "#2E1F5E", rx: 2 }
-            - { type: "text", x: 220, "y": 418, text: "Quarry Flats Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle" }
-            # Districts (at each feeder's far end)
-            - { type: "text", x: 880, "y": 134, text: "Port Ansel", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 860, "y": 466, text: "Brackwater Point", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 540, "y": 84, text: "Tillbrook", fill: "#8A6500", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 665, "y": 352, text: "Fernhollow", fill: "#8A6500", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 520, "y": 496, text: "Larkin Mills", fill: "#8A6500", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 360, "y": 54, text: "Highmoor Ridge", fill: "#2F7D6B", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 110, "y": 314, text: "Oxbow Junction", fill: "#2F7D6B", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 70, "y": 526, text: "Quarry Flats", fill: "#A0522D", fontSize: 12, textAnchor: "middle" }
-            - { type: "text", x: 380, "y": 526, text: "Cinder Hollow", fill: "#A0522D", fontSize: 12, textAnchor: "middle" }
+            - { type: "rect", x: 753, "y": 253, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 760, "y": 290, text: "Ansel Harbor Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            - { type: "rect", x: 473, "y": 273, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 462, "y": 268, text: "Fernhollow Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "end", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            - { type: "rect", x: 193, "y": 123, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 200, "y": 160, text: "Highmoor Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            - { type: "rect", x: 213, "y": 423, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 220, "y": 418, text: "Quarry Flats Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            # Districts
+            - { type: "text", x: 880, "y": 104, text: "Port Ansel", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 860, "y": 496, text: "Brackwater Point", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 540, "y": 62, text: "Tillbrook", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 665, "y": 377, text: "Fernhollow", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 520, "y": 521, text: "Larkin Mills", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 360, "y": 34, text: "Highmoor Ridge", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 110, "y": 344, text: "Oxbow Junction", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 70, "y": 548, text: "Quarry Flats", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 380, "y": 548, text: "Cinder Hollow", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
       - id: "service-requests"
         label: "Help & requests"
       - id: "messages"
