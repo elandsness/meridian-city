@@ -68,7 +68,7 @@ The ops dashboard gets a new **Demo Config Manager** tab. It is the only place i
 - **FR-1.1** The SE uploads the `values-<industry>.yaml` file the authoring kit produces today, unchanged, by file picker or drag-and-drop.
 - **FR-1.2** The server reads the `industry:` block and the optional per-industry `trafficBot:` block (as in `values-shipping.yaml`). Any other top-level key (`global`, `postgresql`, `kafka`, ...) is rejected with a message that infrastructure settings belong in Helm.
 - **FR-1.3** Validation runs on the server, using the same rules as `scripts/validate-industry-config.mjs` and `docs/industry-config.schema.json`. Errors appear inline with the field path. Nothing is stored or provisioned if validation fails.
-- **FR-1.4** Extra checks for shared hosting: `industry.id` is a URL-safe slug, and the number of loaded configs stays under a Helm-set cap (`demoConfig.maxIndustries`, default 5). Unreachable asset URLs produce a warning, not an error.
+- **FR-1.4** Extra checks for shared hosting: `industry.id` is a URL-safe slug and is not the reserved id `global` (FR-2.10), and the number of loaded configs stays under a Helm-set cap (`demoConfig.maxIndustries`, default 5). Unreachable asset URLs produce a warning, not an error.
 - **FR-1.5** Uploading an `industry.id` that is already loaded asks for confirmation, then replaces it. Dynatrace objects are updated in place, using the provisioner's existing upsert and stale-flow cleanup. Generators pick up the new config. Live entities whose state no longer exists are ended.
 - **FR-1.6** Upload returns at once. Each config then shows a status: `validating` → `provisioning` → `active`, or `provisioning_failed` with the Dynatrace error and a **Retry** button.
 
@@ -104,19 +104,34 @@ Upload and removal run the same provisioner that deploys use today, `helm/files/
 | Object | Scope | Created | Deleted | Key |
 | --- | --- | --- | --- | --- |
 | OpenPipeline logs pipeline + routing entry | Instance | Helm install (hook, as today) | `helm uninstall` | `meridian-<hash>` |
+| Account Creation flow (`global`) | Instance | Helm install | `helm uninstall` | `(hash, global)` |
+| Global Segment | Instance | Helm install | `helm uninstall` | `(hash, global)` |
 | Business Flows (one per entity type with a state machine) | Industry | Config upload | Config removal | `(hash, industry_id, entity_type)` |
 | Segment | Industry | Config upload | Config removal | `(hash, industry_id)` |
 | RUM frontend for `public-portal` | Industry | Config upload | Config removal | `(hash, industry_id)` |
 
 - **FR-2.1 Provider per industry.** The instance pipeline sets `event.provider` from each event's industry field, as `meridian-<hash>.<industry_id>`, instead of the one constant it uses today. This keeps today's provider shape, and the pipeline does not change when industries are added.
-- **FR-2.2 Flows per industry.** On upload, flows are derived from the uploaded `industry.entities` state machines with the existing logic (`derive_flow_specs_from_entity_config`). Steps keep the name `<entity_type>.<state>`, and each flow filters on that industry's provider, so repeated entity type names across industries never mix. Titles are `[Meridian <hash>] <company> · <flow label>`.
-- **FR-2.3 Segment per industry.** On upload, a Segment named `[Meridian <hash>] <company>` is created. It matches the industry field on spans, logs and business events, plus the industry's RUM frontend (FR-2.9), **and** this instance's namespace, so the same industry loaded by another SE on the shared tenant is excluded (FR-3). The Segment is created **shared**, so every SE on the tenant can select it, not only the provisioner token's owner. The provisioner's platform token needs `storage:filter-segments:read`, `storage:filter-segments:write` and `storage:filter-segments:share` ([API reference](https://docs.dynatrace.com/docs/dynatrace-api/platform-api/platform-storage-filter-segments-v1)).
+- **FR-2.2 Flows per industry.** On upload, flows are derived from the uploaded `industry.entities` state machines with the existing logic (`derive_flow_specs_from_entity_config`). Steps keep the name `<entity_type>.<state>`, and each flow filters on that industry's provider, so repeated entity type names across industries never mix. Titles follow FR-2.10: `meridian(<hash>)-<industry_id>-<flow label>`.
+- **FR-2.3 Segment per industry.** On upload, a Segment named `meridian(<hash>)-<industry_id>` is created (FR-2.10). It matches the industry field on spans, logs and business events, plus the industry's RUM frontend (FR-2.9), **and** this instance's namespace, so the same industry loaded by another SE on the shared tenant is excluded (FR-3). The Segment is created **shared**, so every SE on the tenant can select it, not only the provisioner token's owner. The provisioner's platform token needs `storage:filter-segments:read`, `storage:filter-segments:write` and `storage:filter-segments:share` ([API reference](https://docs.dynatrace.com/docs/dynatrace-api/platform-api/platform-storage-filter-segments-v1)).
 - **FR-2.4 How it runs.** `demo-control-api` starts a Kubernetes Job from the existing provisioner image, with `DT_ACTION=provision|delete`, `DT_SCOPE=industry`, and the industry's config passed in. The platform token stays in the existing `meridian.dynatraceTokensSecret` and is mounted only into the Job, never into `demo-control-api`. `demo-control-api` needs a namespaced Role to create and read Jobs.
 - **FR-2.5 Status.** The Job's outcome and log tail are saved on the industry record and shown in the Demo Config Manager (FR-1.6). A failed provision leaves the config loaded and generating, marked `provisioning_failed`, and can be retried.
 - **FR-2.6 Idempotent.** Re-running provision for an industry updates its objects in place and deletes any of its flows that no longer exist in the config. Delete removes only objects carrying that `(hash, industry_id)` key.
 - **FR-2.7 Uninstall.** The pre-delete hook deletes every industry-scoped object for this instance's hash (matched by key prefix, so it does not need the database), then the instance objects. Other instances' objects and the shared logs-routing object are left alone, as today.
 - **FR-2.8 Install bootstrap.** `deploy.sh install` loads the Helm `industry:` block as the first config, marks it primary, and provisions it through the same industry-scope path.
-- **FR-2.9 RUM frontend per industry.** On upload, the provisioner creates or updates one RUM frontend for the industry through the Dynatrace platform RUM API (expected `POST /platform/rum/v1/frontends`; Phase 0 confirms the endpoint and its token scopes, Q1). It is named `[Meridian <hash>] <company>`. Its frontend id and agentless tag settings are saved on the industry record and returned in the browser config, so `public-portal` loads the right tag (FR-7.6). Removal deletes the frontend, and uninstall deletes every frontend with this instance's key prefix (FR-2.7). The industry cap (`maxIndustries`, 5) bounds the number of frontends per instance.
+- **FR-2.9 RUM frontend per industry.** On upload, the provisioner creates or updates one RUM frontend for the industry through the Dynatrace platform RUM API (expected `POST /platform/rum/v1/frontends`; Phase 0 confirms the endpoint and its token scopes, Q1). It is named `meridian(<hash>)-<industry_id>` (FR-2.10). Its frontend id and agentless tag settings are saved on the industry record and returned in the browser config, so `public-portal` loads the right tag (FR-7.6). Removal deletes the frontend, and uninstall deletes every frontend with this instance's key prefix (FR-2.7). The industry cap (`maxIndustries`, 5) bounds the number of frontends per instance.
+- **FR-2.10 Naming.** Every Dynatrace object follows one pattern, built from `industry.id` (short and stable) rather than the company name, so an instance's objects sort together, group by industry, and can be found and deleted by prefix.
+
+    | Object | Name | Example |
+    | --- | --- | --- |
+    | Business Flow | `meridian(<hash>)-<industry_id>-<flow label>` | `meridian(a1b2)-airport-Passenger Journey` |
+    | Segment | `meridian(<hash>)-<industry_id>` | `meridian(a1b2)-airport` |
+    | RUM frontend | `meridian(<hash>)-<industry_id>` | `meridian(a1b2)-airport` |
+    | Account Creation flow | `meridian(<hash>)-global-Account Creation` | `meridian(a1b2)-global-Account Creation` |
+    | Global Segment | `meridian(<hash>)-global` | `meridian(a1b2)-global` |
+
+    `global` is a reserved industry id for the shared customer pool (FR-5.12). Uploads using it are rejected (FR-1.4).
+- **FR-2.11 Account Creation flow.** At Helm install the provisioner creates one instance-scope flow, `meridian(<hash>)-global-Account Creation`, filtered on provider `meridian-<hash>.global` and correlated on `identity.id`. Accounts are not an entity type, so the flow has a fixed definition in the provisioner rather than being derived from config. Its steps are the events `identity-service` already emits: `account.registration_started` → `account.details_submitted` → `account.verification_sent` → `account.verified` → `account.activated`. Upload and removal never touch it; uninstall deletes it.
+- **FR-2.12 Global Segment.** At Helm install the provisioner also creates a shared Segment `meridian(<hash>)-global` that matches `meridian.industry = global` in this instance's namespace, so an SE can filter to account activity the same way as to an industry.
 
 ## 7. FR-3 Industry tagging and Segments
 
@@ -186,7 +201,7 @@ This is deliberate. The demo loop is: show a use case, get the prospect's feedba
 - **FR-5.9 Generators share the pool.** Every industry's generators pick owners from the same pool, so one customer can own entities in several industries at once. Each entity carries its own `industry_id`; the customer does not.
 - **FR-5.10 Customer refs cross industries.** A customer reference is the one link allowed to resolve outside an industry (the exception to FR-6.5). Every other link stays inside its industry.
 - **FR-5.11 Accounts outlive industries.** Removing an industry never deletes or changes accounts, including any created while that industry was being demoed. Its purge (FR-5.6) deletes only rows carrying its `industry_id`, which never includes `identity`.
-- **FR-5.12 Account telemetry is platform-scope.** Account events (signup, verification, activation, login) describe the shared pool, so they carry no `meridian.industry` and fall in no industry's Segment. They stay visible in the unsegmented view and filtered by this instance's namespace. The customer's industry-scoped actions (a request, an order, a journey) carry the industry as usual.
+- **FR-5.12 Account telemetry is `global`.** Account events (signup, verification, activation, login) describe the shared pool, so `identity-service` always tags them `meridian.industry = global`, whatever industry the request came from. Their provider is `meridian-<hash>.global` (FR-2.1). They feed the Account Creation flow (FR-2.11) and the global Segment (FR-2.12), and appear in no industry's Segment. The customer's industry-scoped actions (a request, an order, a journey) carry their industry as usual.
 
 ## 10. FR-6 Concurrent multi-industry generation
 
@@ -230,12 +245,12 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 | `public-portal` | QSP config fetch, picker, header injection, router QSP preservation, runtime loading of the industry's RUM tag |
 | `api-gateway` | Operator role check; forward and validate `X-Meridian-Industry`; per-request domain routing; route for `/api/v1/industries/{id}/config` and `/industry-assets/` |
 | `entity-engine` ×2 | Reloadable per-industry definitions; per-industry scheduler loops; `industry_id` scoping; purge endpoint |
-| `identity-service` | No schema change (global pool, FR-5.7); header propagation; account events stay platform-scope (FR-5.12) |
+| `identity-service` | No schema change (global pool, FR-5.7); header propagation; account events always tagged `global` (FR-5.12) |
 | `workflow-`, `transaction-`, `journey-service` | `industry_id` columns and scoping; header propagation; purge endpoint |
 | `routing-`, `movement-`, `notification-service` | Per-industry config reload; header propagation |
 | `journey-service`, `traffic-bot`, `iot-simulator` | Per-industry generator loops |
 | `analytics-service`, `ai-service` | Per-industry KPIs, funnels and chat prompts; `meridian.industry` span attribute |
-| `provision-dynatrace-business-config.py` | Split into instance and industry scope; provider from field; per-industry flows; Segment create/delete; prefix-based uninstall cleanup |
+| `provision-dynatrace-business-config.py` | Split into instance and industry scope; provider from field; per-industry flows, Segments and RUM frontends named per FR-2.10; fixed `global` Account Creation flow and global Segment at install (FR-2.11, FR-2.12), replacing the leftover `account-creation` flow key in `values.yaml`; prefix-based uninstall cleanup |
 | Helm chart | RBAC for `demo-control-api` Jobs; `demoConfig.*` values; install bootstrap of first config; OneAgent request attribute for the header; `storage:filter-segments:read/write/share` and the RUM frontend API scopes on the provisioner token; no static RUM snippet for `public-portal` |
 
 ## 14. Acceptance criteria
@@ -250,7 +265,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **AC-8 Uninstall.** `helm uninstall` removes every Dynatrace object for this instance, across all its industries, and nothing belonging to other instances.
 - **AC-9 Auth.** A customer JWT gets 403 on every `/api/v1/demo-control/` endpoint.
 - **AC-10 RUM.** Sessions from `?industry=a` land in industry A's RUM frontend and sessions from `?industry=b` in B's. Removing an industry deletes its frontend.
-- **AC-11 Global pool.** One customer logs in under two industries and sees only that industry's data in each. Both industries' generators create entities owned by that customer. Removing one industry leaves the account and the other industry's data intact.
+- **AC-11 Global pool.** One customer logs in under two industries and sees only that industry's data in each. Both industries' generators create entities owned by that customer. Removing one industry leaves the account and the other industry's data intact. The customer's signup steps appear in `meridian(<hash>)-global-Account Creation` and under the global Segment, and in no industry's Segment.
 
 ## 15. Rollout
 
@@ -285,7 +300,7 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 ## 17. Open questions
 
 - [x] **Q1 Segments API and scopes.** Resolved: the Filter Segments platform API with `storage:filter-segments:read`, `:write` and `:share` (FR-2.3). Still open: the scopes the RUM frontend API needs (FR-2.9).
-- [x] **Q2 Customer identities.** Resolved: one global customer pool shared by all industries; accounts are kept when an industry is removed (FR-5.7 to FR-5.12).
+- [x] **Q2 Customer identities.** Resolved: one global customer pool shared by all industries; accounts are kept when an industry is removed (FR-5.7 to FR-5.12). Account activity is tagged `global` and has its own flow and Segment (FR-2.10 to FR-2.12).
 - [x] **Q3 Fault scoping.** Resolved: platform-wide fault injection is acceptable for v1 (NG4).
 - [x] **Q4 Picker exposure.** Resolved: acceptable. An SE visiting the demo is guided to pick an industry, so the picker lists every loaded industry.
 - [x] **Q5 Service names.** Resolved: neutral names; no service naming rules are provisioned (NG2).
