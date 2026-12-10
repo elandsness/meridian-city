@@ -110,7 +110,7 @@ Upload and removal run the same provisioner that deploys use today, `helm/files/
 
 - **FR-2.1 Provider per industry.** The instance pipeline sets `event.provider` from each event's industry field, as `meridian-<hash>.<industry_id>`, instead of the one constant it uses today. This keeps today's provider shape, and the pipeline does not change when industries are added.
 - **FR-2.2 Flows per industry.** On upload, flows are derived from the uploaded `industry.entities` state machines with the existing logic (`derive_flow_specs_from_entity_config`). Steps keep the name `<entity_type>.<state>`, and each flow filters on that industry's provider, so repeated entity type names across industries never mix. Titles are `[Meridian <hash>] <company> · <flow label>`.
-- **FR-2.3 Segment per industry.** On upload, a Segment named `[Meridian <hash>] <company>` is created. It matches the industry field on spans, logs, business events and RUM events, **and** this instance's namespace, so the same industry loaded by another SE on the shared tenant is excluded (FR-3).
+- **FR-2.3 Segment per industry.** On upload, a Segment named `[Meridian <hash>] <company>` is created. It matches the industry field on spans, logs, business events and RUM events, **and** this instance's namespace, so the same industry loaded by another SE on the shared tenant is excluded (FR-3). The Segment is created **shared**, so every SE on the tenant can select it, not only the provisioner token's owner. The provisioner's platform token needs `storage:filter-segments:read`, `storage:filter-segments:write` and `storage:filter-segments:share` ([API reference](https://docs.dynatrace.com/docs/dynatrace-api/platform-api/platform-storage-filter-segments-v1)).
 - **FR-2.4 How it runs.** `demo-control-api` starts a Kubernetes Job from the existing provisioner image, with `DT_ACTION=provision|delete`, `DT_SCOPE=industry`, and the industry's config passed in. The platform token stays in the existing `meridian.dynatraceTokensSecret` and is mounted only into the Job, never into `demo-control-api`. `demo-control-api` needs a namespaced Role to create and read Jobs.
 - **FR-2.5 Status.** The Job's outcome and log tail are saved on the industry record and shown in the Demo Config Manager (FR-1.6). A failed provision leaves the config loaded and generating, marked `provisioning_failed`, and can be retried.
 - **FR-2.6 Idempotent.** Re-running provision for an industry updates its objects in place and deletes any of its flows that no longer exist in the config. Delete removes only objects carrying that `(hash, industry_id)` key.
@@ -222,7 +222,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 | `journey-service`, `traffic-bot`, `iot-simulator` | Per-industry generator loops |
 | `analytics-service`, `ai-service` | Per-industry KPIs, funnels and chat prompts; `meridian.industry` span attribute |
 | `provision-dynatrace-business-config.py` | Split into instance and industry scope; provider from field; per-industry flows; Segment create/delete; prefix-based uninstall cleanup |
-| Helm chart | RBAC for `demo-control-api` Jobs; `demoConfig.*` values; install bootstrap of first config; OneAgent request attribute for the header; token scopes for Segments |
+| Helm chart | RBAC for `demo-control-api` Jobs; `demoConfig.*` values; install bootstrap of first config; OneAgent request attribute for the header; `storage:filter-segments:read/write/share` on the provisioner token |
 
 ## 14. Acceptance criteria
 
@@ -267,7 +267,7 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 
 ## 17. Open questions
 
-- [ ] **Q1 Segments API and scopes.** Which platform token scopes does Segment create/delete need, and can the existing provisioner token get them on the shared tenant?
+- [x] **Q1 Segments API and scopes.** Resolved: the Filter Segments platform API with `storage:filter-segments:read`, `:write` and `:share` (FR-2.3). Still open: the scopes the RUM frontend API needs (FR-2.9).
 - [x] **Q2 Customer identities.** Resolved: global. One customer account can log in to any loaded industry; business data is scoped per industry (FR-5.1, FR-7.8).
 - [ ] **Q3 Fault scoping.** Is platform-wide fault injection (NG4) acceptable for v1?
 - [x] **Q4 Picker exposure.** Resolved: acceptable. An SE visiting the demo is guided to pick an industry, so the picker lists every loaded industry.
