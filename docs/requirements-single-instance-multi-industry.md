@@ -1,6 +1,6 @@
 # Requirements: Single-Instance Multi-Industry Demos (v3.0.0)
 
-**Project:** meridian-city, branch `feat/semantic-engine-v3` · **Author:** Erik · **Date:** 2026-12-09 · **Status:** approved 2026-12-10, implementation starts with Phase 0
+**Project:** meridian-city, branch `main` · **Author:** elandsness · **Date:** 2026-12-09 · **Status:** approved 2026-12-10, implementation starts with Phase 0
 
 One Meridian instance hosts every industry an SE has loaded. SEs add and remove industries from a new **Demo Config Manager** tab in the ops dashboard, with no Helm operations. Dynatrace separation is done entirely with **Segments**, and each industry's UI is opened with `?industry=<id>`.
 
