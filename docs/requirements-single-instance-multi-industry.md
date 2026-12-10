@@ -1,4 +1,4 @@
-# Requirements: Single-Instance Multi-Industry Demos (v2)
+# Requirements: Single-Instance Multi-Industry Demos (v3.0.0)
 
 **Project:** meridian-city, branch `feat/semantic-engine-v3` · **Author:** Erik · **Date:** 2026-12-09 · **Status:** approved 2026-12-10, implementation starts with Phase 0
 
