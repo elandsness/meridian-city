@@ -127,7 +127,7 @@ Every request carries its industry from end to end, and every record it produces
 - **FR-3.1** SPAs send `X-Meridian-Industry: <id>` on every API call (FR-7.3). Generators send it on every call they start.
 - **FR-3.2** `api-gateway` forwards the header. A missing header becomes the primary industry. An unknown value gets a 400 with a clear message.
 - **FR-3.3** Every service forwards the header on outbound HTTP calls, and sets it as a Kafka message header on every produce. Consumers restore it into the request context before doing any work.
-- **FR-3.4** The instance stays identifiable by `k8s.namespace.name` and the existing `meridian.instance_hash` resource attribute (`OTEL_RESOURCE_ATTRIBUTES` helper), as today.
+- **FR-3.4** The instance stays identifiable by `k8s.namespace.name` and the existing `service.namespace` resource attribute (the `meridian.commonEnv` helper's `OTEL_RESOURCE_ATTRIBUTES` emits `deployment.environment`, `k8s.cluster.name`, and `service.namespace` = `meridian-<hash>`), as today. No new instance-scope attribute is added; `meridian.industry` is strictly a request attribute.
 
 **Tagging per signal**
 
@@ -158,17 +158,17 @@ Configs live in Postgres, owned by `demo-control-api`. Every consumer polls a si
 
 - **FR-4.1 Store.** A `demo_config.industries` table holds one row per `industry_id`: source YAML, parsed config, browser-safe projection, `is_primary`, status, provisioning log, uploader and time. A single-row `demo_config.state` holds `config_version`, which is incremented in the same transaction as every upload, replace, remove or primary change.
 - **FR-4.2 Assets.** At upload, `demo-control-api` downloads remote theme images (hero, logo, favicon, status-map backgrounds), generates the fallback logo the branding Job makes today, and serves them at `/industry-assets/<industry_id>/...`. The browser projection rewrites URLs exactly as `industry-configmap.yaml` does today. This replaces the `public-portal` init container and the branding hook for uploaded configs.
-- **FR-4.3 Distribution.** Services read configs from an internal endpoint on `demo-control-api` (`GET /internal/industries?since_version=`), not from its tables. They poll every 10 s and fetch only when the version has changed.
+- **FR-4.3 Distribution.** Services read configs from an internal endpoint on `demo-control-api` (`GET /internal/industries?since_version=`), not from its tables. They poll every 10 s and fetch only when the version has changed. The internal endpoint is not exposed through the gateway and is restricted to in-cluster callers by a Kubernetes NetworkPolicy.
 - **FR-4.4 Snapshots.** Each consumer holds an immutable map of `industry_id` → config and swaps it atomically. Each request, and each generator tick, uses one snapshot from start to finish.
 - **FR-4.5 Latency.** A completed upload produces its first generated telemetry within 60 s. A removal stops new generation within 30 s.
 - **FR-4.6 Startup.** Services load every config at boot and retry until `demo-control-api` answers. After that they keep the last good snapshot if a poll fails.
-- **FR-4.7 Consumers to convert** (each reads its config once at startup today): `entity-engine` ×2 (`EntityConfigLoader`), `api-gateway` (domain routing in `proxy.js`), `journey-service`, `traffic-bot`, `iot-simulator`, `movement-service`, `workflow-service` (`ConfigService`), `routing-service` (`RoutingEngine`), `analytics-service`, `ai-service`, the `demo-control-api` failure catalog, and both SPAs (FR-7).
+- **FR-4.7 Consumers to convert** (each reads its config once at startup today): `entity-engine` ×2 (`EntityConfigLoader`), `api-gateway` (domain routing in `proxy.js`), `journey-service`, `traffic-bot`, `iot-simulator`, `movement-service`, `workflow-service` (`ConfigService`), `routing-service` (`RoutingEngine`), `notification-service`, `analytics-service`, `ai-service`, the `demo-control-api` failure catalog, and both SPAs (FR-7).
 
 ## 9. FR-5 Data model
 
 Every business table gets an `industry_id` column, and every query is scoped by it.
 
-- **FR-5.1 Columns.** Flyway migrations add `industry_id VARCHAR(64) NOT NULL` to the business tables in the `entities`, `identity`, `workflow`, `journey` and `transaction` schemas, including `entities.entity_event`. Existing rows are backfilled with the install-time `industry.id`.
+- **FR-5.1 Columns.** Flyway migrations add `industry_id VARCHAR(64) NOT NULL` to the business tables in the `entities`, `workflow`, `journey` and `transaction` schemas, including `entities.entity_event`. The `identity` schema stays global: customer accounts are not scoped per industry, so one account can log in to any loaded industry (Q2). Existing rows are backfilled with the install-time `industry.id`.
 - **FR-5.2 Indexes.** Existing indexes are rebuilt with `industry_id` first, for example `(industry_id, entity_type, state, next_transition_at)`.
 - **FR-5.3 Scoping.** Every read and write is scoped by the industry in the request context. Unscoped queries are allowed only in the purge path (FR-5.6).
 - **FR-5.4 Routing.** The gateway and `entity-engine` resolve the owning service by `(industry_id, entity_type)` → `domain`. Two industries can use the same entity type name with different owners.
@@ -197,7 +197,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **FR-7.5 Full skin at runtime.** Theme, terminology, navigation and screens come from the fetched config, as `ConfigContext` does today. Document title and favicon are set from it.
 - **FR-7.6 RUM.** The SPA sets the RUM `industry` property right after config load (FR-3).
 - **FR-7.7 Ops dashboard.** Command Center and Demo Control render the QSP industry. The Demo Config Manager tab is the same for every industry. A header switcher changes the QSP only.
-- **FR-7.8 Login.** Operator credentials (`demo`/`dynatrace`) work in every industry. Customer login behaviour depends on Q2.
+- **FR-7.8 Login.** Operator credentials (`demo`/`dynatrace`) work in every industry. Customer accounts are global: one account can log in to any loaded industry, and its business records are scoped per industry by the request's industry (FR-5.1).
 
 ## 12. FR-8 Security and operations
 
@@ -268,10 +268,10 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 ## 17. Open questions
 
 - [ ] **Q1 Segments API and scopes.** Which platform token scopes does Segment create/delete need, and can the existing provisioner token get them on the shared tenant?
-- [ ] **Q2 Customer identities.** Are customer logins global, with each customer's own records scoped per industry, or does each industry have its own customers? Recommendation: global.
+- [x] **Q2 Customer identities.** Resolved: global. One customer account can log in to any loaded industry; business data is scoped per industry (FR-5.1, FR-7.8).
 - [ ] **Q3 Fault scoping.** Is platform-wide fault injection (NG4) acceptable for v1?
-- [ ] **Q4 Picker exposure.** Should the picker list every loaded industry to any visitor? In a prospect demo, another prospect's industry name could be visible.
+- [x] **Q4 Picker exposure.** Resolved: acceptable. An SE visiting the demo is guided to pick an industry, so the picker lists every loaded industry.
 - [ ] **Q5 Service names.** With NG2, should the instance use neutral service names, or the names from the install-time config?
-- [ ] **Q6 Branch and CI.** `feat/semantic-engine-v3` is 141 commits ahead of `main` and 300 behind, and CI builds images only from `main`. Does this work land after v3 merges to `main`?
-- [ ] **Q7 RUM property setup.** Does the RUM `industry` property need defining in the RUM app config first, and if so is that instance-scope provisioning?
+- [x] **Q6 Branch and CI.** Resolved: non-issue. CI can be run manually for any branch, and the v3 work merges to `main` before this lands.
+- [x] **Q7 RUM property setup.** Resolved: the provisioner creates/updates the RUM frontend via the platform RUM API on upload (FR-2.9), which is industry-scope provisioning.
 - [ ] **Q8 Caps.** Are 5 industries and the default `maxActiveEntities` the right limits for the SE cluster?
