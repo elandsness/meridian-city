@@ -180,7 +180,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 
 - **FR-6.1 Generators in scope:** `entity-engine` (`TransitionScheduler` spawns and advances entities), `journey-service`, `traffic-bot`, `iot-simulator` and `movement-service`.
 - **FR-6.2 Context.** Every loop runs with its industry in context, so the calls, logs and Kafka messages it produces are tagged (FR-3).
-- **FR-6.3 Budgets.** The existing per-entity-type `generator` settings (`maxActive`, `intervalMs`, `strategy`) apply per industry. An instance-wide cap, `demoConfig.maxActiveEntities`, limits the total. The Config Manager shows current usage against it and warns at upload if the new config would exceed it.
+- **FR-6.3 Budgets.** The existing per-entity-type `generator` settings (`maxActive`, `intervalMs`, `strategy`) apply per industry. An instance-wide cap, `demoConfig.maxActiveEntities` (default 1000), limits the total. The largest shipped config (airport) totals 180 live entities across its generated types, so 1000 fits five of the larger configs with headroom. The Config Manager shows current usage against it and warns at upload if the new config would exceed it.
 - **FR-6.4 Fairness.** Loops are scheduled round-robin across industries. While total demand is under the cap, every industry reaches at least 90% of its configured spawn rate.
 - **FR-6.5 Coherence.** Links, refs and lookups resolve only within the same industry.
 - **FR-6.6 Replace and remove.** On replace, live entities continue if their state still exists and are ended if it does not. On remove, spawning stops at the next poll and live entities are deleted by the purge (FR-5.6). No generation loop outlives its industry.
@@ -273,4 +273,4 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 - [x] **Q5 Service names.** Resolved: neutral names; no service naming rules are provisioned (NG2).
 - [x] **Q6 Branch and CI.** Resolved: non-issue. CI can be run manually for any branch, and the v3 work merges to `main` before this lands.
 - [x] **Q7 RUM property setup.** Resolved: the provisioner creates/updates the RUM frontend via the platform RUM API on upload (FR-2.9), which is industry-scope provisioning.
-- [ ] **Q8 Caps.** Are 5 industries and the default `maxActiveEntities` the right limits for the SE cluster?
+- [x] **Q8 Caps.** Resolved, provisionally: `maxIndustries` 5 and `maxActiveEntities` 1000. Both are Helm values; revisit with the Phase 4 soak and the capacity guide (FR-8.6).
