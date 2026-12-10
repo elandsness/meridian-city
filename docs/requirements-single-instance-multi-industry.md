@@ -2,7 +2,7 @@
 
 **Project:** meridian-city, branch `main` · **Author:** elandsness · **Date:** 2026-12-09 · **Status:** approved 2026-12-10, implementation starts with Phase 0
 
-One Meridian instance hosts every industry an SE has loaded. SEs add and remove industries from a new **Demo Config Manager** tab in the ops dashboard, with no Helm operations. Dynatrace separation is done entirely with **Segments**, and each industry's UI is opened with `?industry=<id>`.
+One Meridian instance hosts every industry an SE has loaded. The install's admin adds and removes industries in the **Industries** tab (the Demo Config Manager) of a new admin-only **Admin** area in the ops dashboard, with no Helm operations. The industry an install is deployed with is its **default**, shown whenever a URL names no industry or a removed one. Dynatrace separation is done entirely with **Segments**, and each industry's UI is opened with `?industry=<id>`.
 
 - **Upload:** the SE generates a config exactly as today (authoring kit → `values-<industry>.yaml`), then uploads it in the Demo Config Manager. Upload validates the file, stores it, provisions its Dynatrace business config (Business Flows, Segment), and starts its generators.
 - **Remove:** removing a config stops its generators, deletes its data, and deletes only that industry's Dynatrace objects.
@@ -42,13 +42,13 @@ The upload is the deploy. One file upload stores the config, provisions its Dyna
 ```mermaid
 flowchart LR
     subgraph Config path
-        A["Authoring kit<br/>SE generates values-&lt;industry&gt;.yaml"] -->|upload| B["Demo Config Manager<br/>new ops-dashboard tab<br/>upload · open links · remove"]
+        A["Authoring kit<br/>SE generates values-&lt;industry&gt;.yaml"] -->|upload| B["Admin › Industries<br/>Demo Config Manager, admin only<br/>upload · open links · remove"]
         B --> C["demo-control-api<br/>validate · store · assets<br/>provision Job · purge"]
         C -->|store| D["Postgres<br/>demo_config.industries<br/>config_version"]
         C -->|start Job| E["Provisioner Job<br/>same script as Helm deploy<br/>per industry: flows, Segment"]
     end
     subgraph Request path
-        F["Browser tab<br/>portal ?industry=&lt;id&gt;<br/>header on every API call"] -->|API calls| G["api-gateway<br/>forwards X-Meridian-Industry<br/>missing: primary · unknown: 400"]
+        F["Browser tab<br/>portal ?industry=&lt;id&gt;<br/>header on every API call"] -->|API calls| G["api-gateway<br/>forwards X-Meridian-Industry<br/>missing: default · unknown: 400"]
         G --> H["Services + generators<br/>reload on version change<br/>one loop set per industry<br/>pass header on HTTP + Kafka"]
     end
     B -->|Open portal link| F
@@ -59,9 +59,9 @@ flowchart LR
 
 The SE generates a config as today, then uploads it in the Demo Config Manager. `demo-control-api` validates and stores it, and starts the provisioner Job that creates the industry's Business Flows and Segment. Services and generators reload within seconds. Browser tabs opened from the Config Manager's links send `X-Meridian-Industry`, and every span, log, business event and RUM event carries `meridian.industry`, which the Segment filters on.
 
-## 5. FR-1 Demo Config Manager
+## 5. FR-1 Demo Config Manager (Admin › Industries)
 
-The ops dashboard gets a new **Demo Config Manager** tab. It is the only place industries are added, replaced or removed.
+The ops dashboard gets a new **Admin** area, visible and usable only by the install's admin (FR-9). Its **Industries** tab is the Demo Config Manager, the only place industries are added, replaced or removed.
 
 **Upload**
 
@@ -75,14 +75,14 @@ The ops dashboard gets a new **Demo Config Manager** tab. It is the only place i
 **List and browse**
 
 - **FR-1.7** A table lists every loaded config with: display name (`industry.company`), `industry.id`, entity type and flow counts, generator state with live entity count, Dynatrace status, Segment name, and who uploaded it and when.
-- **FR-1.8** Each row has **Open portal** and **Open command center** links, which open the two SPAs with `?industry=<id>`, plus a copy button for the Segment name.
-- **FR-1.9** One config is marked **primary**. It is what a URL with no `?industry=` shows, and the SE can change which config is primary.
+- **FR-1.8 The list is the picker.** Each industry's display name is a link that opens the portal with `?industry=<id>`. Each row also has an **Open command center** link and a copy button for the Segment name. There is no separate picker screen.
+- **FR-1.9 Default.** Exactly one config is the **default**, enforced in the database (a unique index on the default flag). At install it is the industry `deploy.sh` was run with (FR-2.8). The default is what a URL with no `?industry=`, or with a removed or unknown id, shows (FR-7.2). The admin can make any loaded config the default, which takes the flag off the previous one in the same transaction.
 - **FR-1.10** Each row has a **Download** action that returns the stored YAML.
 
 **Remove**
 
-- **FR-1.11** **Remove** asks for confirmation, then: stops the industry's generators; deletes its Dynatrace objects (FR-2); deletes its rows from every industry-scoped table; and drops it from the list and the portal's industry picker. Customer accounts are kept (FR-5.11).
-- **FR-1.12** The last loaded config cannot be removed. The primary config cannot be removed until another config is made primary.
+- **FR-1.11** **Remove** asks for confirmation, then: stops the industry's generators; deletes its Dynatrace objects (FR-2); deletes its rows from every industry-scoped table; and drops it from the list and the industry switcher; tabs still showing it fall back to the default (FR-7.2). Customer accounts are kept (FR-5.11).
+- **FR-1.12** The default config cannot be removed; the **Remove** action is disabled on its row, and the API refuses it with 409. To remove it, the admin first makes another config the default. Since the default always exists, an instance never has zero configs.
 
 **API** (proxied through `/api/v1/demo-control/`, snake_case per `docs/API_CONVENTIONS.md`)
 
@@ -92,9 +92,10 @@ The ops dashboard gets a new **Demo Config Manager** tab. It is the only place i
 | GET | `/api/v1/demo-control/industries` | List configs with status |
 | GET | `/api/v1/demo-control/industries/{id}` | Full record and the provisioning log |
 | GET | `/api/v1/demo-control/industries/{id}/source` | Download the YAML |
-| POST | `/api/v1/demo-control/industries/{id}/primary` | Make primary |
+| POST | `/api/v1/demo-control/industries/{id}/default` | Make default |
 | POST | `/api/v1/demo-control/industries/{id}/reprovision` | Retry Dynatrace provisioning |
 | DELETE | `/api/v1/demo-control/industries/{id}` | Remove the config and its Dynatrace objects |
+| GET | `/api/v1/industries` | Public: loaded industries (id, display name) and which is default, for the switcher |
 | GET | `/api/v1/industries/{id}/config` | Public: the browser-safe config for the SPAs (same projection as today's `config.json`) |
 
 ## 6. FR-2 Dynatrace provisioning on upload and removal
@@ -117,7 +118,7 @@ Upload and removal run the same provisioner that deploys use today, `helm/files/
 - **FR-2.5 Status.** The Job's outcome and log tail are saved on the industry record and shown in the Demo Config Manager (FR-1.6). A failed provision leaves the config loaded and generating, marked `provisioning_failed`, and can be retried.
 - **FR-2.6 Idempotent.** Re-running provision for an industry updates its objects in place and deletes any of its flows that no longer exist in the config. Delete removes only objects carrying that `(hash, industry_id)` key.
 - **FR-2.7 Uninstall.** The pre-delete hook deletes every industry-scoped object for this instance's hash (matched by key prefix, so it does not need the database), then the instance objects. Other instances' objects and the shared logs-routing object are left alone, as today.
-- **FR-2.8 Install bootstrap.** `deploy.sh install` loads the Helm `industry:` block as the first config, marks it primary, and provisions it through the same industry-scope path.
+- **FR-2.8 Install bootstrap.** `deploy.sh install` still accepts an industry overlay (`values-<industry>.yaml`), or uses the chart's built-in industry if none is given. It loads that `industry:` block as the first config, marks it default, and provisions it through the same industry-scope path. On `helm upgrade` the deployed overlay is re-loaded (replaced in place, as FR-1.5) but the default flag is not moved: if the admin has made another config the default, it stays.
 - **FR-2.9 RUM frontend per industry.** On upload, the provisioner creates or updates one RUM frontend for the industry through the Dynatrace platform RUM API (expected `POST /platform/rum/v1/frontends`; Phase 0 confirms the endpoint and its token scopes, Q1). It is named `meridian(<hash>)-<industry_id>` (FR-2.10). Its frontend id and agentless tag settings are saved on the industry record and returned in the browser config, so `public-portal` loads the right tag (FR-7.6). Removal deletes the frontend, and uninstall deletes every frontend with this instance's key prefix (FR-2.7). The industry cap (`maxIndustries`, 5) bounds the number of frontends per instance.
 - **FR-2.10 Naming.** Every Dynatrace object follows one pattern, built from `industry.id` (short and stable) rather than the company name, so an instance's objects sort together, group by industry, and can be found and deleted by prefix.
 
@@ -140,7 +141,7 @@ Every request carries its industry from end to end, and every record it produces
 **Propagation**
 
 - **FR-3.1** SPAs send `X-Meridian-Industry: <id>` on every API call (FR-7.3). Generators send it on every call they start.
-- **FR-3.2** `api-gateway` forwards the header. A missing header becomes the primary industry. An unknown value gets a 400 with a clear message.
+- **FR-3.2** `api-gateway` forwards the header. A missing header becomes the default industry. An unknown value gets a 400 with a clear message.
 - **FR-3.3** Every service forwards the header on outbound HTTP calls, and sets it as a Kafka message header on every produce. Consumers restore it into the request context before doing any work.
 - **FR-3.4** The instance stays identifiable by `k8s.namespace.name` and the existing `service.namespace` resource attribute (the `meridian.commonEnv` helper's `OTEL_RESOURCE_ATTRIBUTES` emits `deployment.environment`, `k8s.cluster.name`, and `service.namespace` = `meridian-<hash>`), as today. No new instance-scope attribute is added; `meridian.industry` is strictly a request attribute.
 
@@ -171,7 +172,7 @@ Every request carries its industry from end to end, and every record it produces
 
 Configs live in Postgres, owned by `demo-control-api`. Every consumer polls a single version number and reloads when it changes, so nothing restarts.
 
-- **FR-4.1 Store.** A `demo_config.industries` table holds one row per `industry_id`: source YAML, parsed config, browser-safe projection, `is_primary`, RUM frontend id and tag settings, status, provisioning log, uploader and time. A single-row `demo_config.state` holds `config_version`, which is incremented in the same transaction as every upload, replace, remove or primary change.
+- **FR-4.1 Store.** A `demo_config.industries` table holds one row per `industry_id`: source YAML, parsed config, browser-safe projection, `is_default`, RUM frontend id and tag settings, status, provisioning log, uploader and time. A single-row `demo_config.state` holds `config_version`, which is incremented in the same transaction as every upload, replace, remove or default change.
 - **FR-4.2 Assets.** At upload, `demo-control-api` downloads remote theme images (hero, logo, favicon, status-map backgrounds), generates the fallback logo the branding Job makes today, and serves them at `/industry-assets/<industry_id>/...`. The browser projection rewrites URLs exactly as `industry-configmap.yaml` does today. This replaces the `public-portal` init container and the branding hook for uploaded configs.
 - **FR-4.3 Distribution.** Services read configs from an internal endpoint on `demo-control-api` (`GET /internal/industries?since_version=`), not from its tables. They poll every 10 s and fetch only when the version has changed. The internal endpoint is not exposed through the gateway and is restricted to in-cluster callers by a Kubernetes NetworkPolicy.
 - **FR-4.4 Snapshots.** Each consumer holds an immutable map of `industry_id` → config and swaps it atomically. Each request, and each generator tick, uses one snapshot from start to finish.
@@ -219,31 +220,69 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 `?industry=<id>` alone decides which industry a browser tab renders. There is no server-side or cookie state.
 
 - **FR-7.1 Config fetch.** Both SPAs read `industry` from the URL and fetch `/api/v1/industries/{id}/config` in place of `/config.json`. The react-query key is `(industry_id, config_version)`, so a replaced config shows on the next load.
-- **FR-7.2 Defaults.** With no QSP, the SPA loads the primary industry. With an unknown or removed id, it shows an industry picker listing the loaded industries, never an error page.
+- **FR-7.2 Fallback to the default.** With no QSP, the SPA loads the default industry. With an unknown or removed id it also loads the default: it rewrites the QSP to the default's id and shows a dismissible notice ("‹id› isn't loaded; showing ‹default›"), never an error page. A tab that is open when its industry is removed does the same on its next API call that gets the gateway's unknown-industry 400 (FR-3.2). The other loaded industries stay reachable from the switcher.
 - **FR-7.3 Header.** The shared fetch client adds `X-Meridian-Industry` to every API call. The QSP itself never reaches a backend.
 - **FR-7.4 Navigation.** The router keeps `?industry=` on every route change, so deep links and refreshes are stable and two tabs can show two industries.
 - **FR-7.5 Full skin at runtime.** Theme, terminology, navigation and screens come from the fetched config, as `ConfigContext` does today. Document title and favicon are set from it.
 - **FR-7.6 RUM.** `public-portal` reads its industry's RUM tag settings from the fetched config and loads the RUM script at runtime, before rendering. nginx no longer injects a static RUM snippet into `public-portal`. The tag loads after the config fetch, so the first page load may be timed from when the tag starts rather than from navigation start; this is accepted for demos.
-- **FR-7.7 Ops dashboard.** Command Center and Demo Control render the QSP industry. The Demo Config Manager tab is the same for every industry. A header switcher changes the QSP only.
+- **FR-7.7 Ops dashboard.** Command Center and Demo Control render the QSP industry. The Demo Config Manager tab is the same for every industry. A header switcher, available to operators as well as the admin, lists the loaded industries and changes the QSP only. It is how operators move between industries, since the Industries tab is admin-only.
 - **FR-7.8 Login.** Operator credentials (`demo`/`dynatrace`) work in every industry. Customer accounts are global: one account can log in to any loaded industry, and what it sees is that industry's data (FR-5.8).
 
 ## 12. FR-8 Security and operations
 
-- **FR-8.1 Operator role check.** The gateway's `authenticateOps` only verifies the JWT signature today. A customer JWT can already call `/api/v1/demo-control/*`. It must also require `user.role == 'operator'` before the config endpoints ship.
+- **FR-8.1 Role checks.** The gateway's `authenticateOps` only verifies the JWT signature today, so a customer JWT can already call `/api/v1/demo-control/*`. It must check the role on every route, per FR-9.5, before the config endpoints ship.
 - **FR-8.2 Upload limits.** Max 2 MB, safe YAML parsing (no custom tags), and nothing stored outside the schema.
 - **FR-8.3 Asset fetch guard.** Asset downloads accept only `https`, with size and time limits, and refuse private and cluster-internal addresses. The uploaded file controls these URLs, and the fetch runs inside the cluster.
-- **FR-8.4 Audit.** Each upload, replace, remove and primary change writes a structured log line: operator, `industry_id`, file SHA-256, result.
+- **FR-8.4 Audit.** Each upload, replace, remove and default change, each admin login (success or failure), and each password change or reset writes a structured log line: who, `industry_id` and file SHA-256 where relevant, result. Passwords and tokens are never logged.
 - **FR-8.5 Status.** `GET /api/v1/demo-control/industries` reports, per industry: generator state, live entity counts per type, last reload time and Dynatrace status.
 - **FR-8.6 Capacity guide.** The docs give Postgres, Kafka and pod sizing for 1, 3 and 5 loaded industries.
 
-## 13. Component impact
+## 13. FR-9 Ops panel authentication and Admin area
+
+Uploading and removing industries, and injecting faults that reach every industry, need more than the shared `demo`/`dynatrace` login. Each install gets one admin account, created at deploy, and changes to the install require it. The shared login keeps working as today for everything else, so a first-time user's experience is unchanged.
+
+There is one admin per install: the SE who owns it, or the person who owns a partner lab. There are no invitations or user management.
+
+**Signing secret**
+
+- **FR-9.1 Per-install signing secret.** Today Helm never sets `JWT_SECRET`, so every install signs logins with the code's built-in default (`meridian-demo-secret-change-me`). That default is public in the repo, so anyone can create an operator token, and a token from one install works on every other. `deploy.sh install` generates a random 256-bit secret into a per-install Kubernetes Secret (a `meridian.*` helper, per the multi-tenancy rules). `api-gateway` reads it and refuses to start if it is missing or equals the built-in default. Upgrades keep the existing secret. This ships first in Phase 1, before any admin endpoint exists.
+
+**Admin account**
+
+- **FR-9.2 Generated at deploy.** `deploy.sh install` generates a strong random admin password (at least 20 characters) and stores it in the same Secret, never in Helm values, because Helm keeps values in its release history. The end of the install prints the username (`admin`), the password, and the `kubectl` command to read the initial password again. `helm upgrade` and re-runs of `deploy.sh` never regenerate it.
+- **FR-9.3 Stored hashed.** On first start, `demo-control-api` saves a bcrypt hash of the initial password in a single-row admin table in its `demo_config` schema. From then on the database is the source of truth, so a password change needs no restart (G1). The admin account is separate from the global customer pool and from `identity-service`. After a change, the Secret holds only the initial password, and the `kubectl` command says so.
+- **FR-9.4 Login.** The login screen is unchanged. The gateway's `/api/v1/auth/login` dispatcher gains a case: username `admin` is checked against `demo-control-api` and, on success, gets a JWT with `role: 'admin'`. `demo` still gets `role: 'operator'`, and anything else is still treated as a customer email. `admin` is reserved and can never be a customer email.
+
+**Roles**
+
+- **FR-9.5 What each role can do.** Checked on the server by the gateway on every route, not only hidden in the UI.
+
+    | Route | Customer | Operator (`demo`) | Admin |
+    | --- | --- | --- | --- |
+    | Portal and customer APIs | Yes | Yes | Yes |
+    | Command Center, Demo Control scenarios and faults | No | Yes | Yes |
+    | Admin endpoints: industry upload, replace, remove, default, reprovision, source download; account | No | No | Yes |
+    | `x-demo-api-key` (external automation) | Scenario routes only, never admin endpoints | | |
+
+**Admin area**
+
+- **FR-9.6 One Admin area.** The ops dashboard gets one **Admin** area, shown only to the admin, with two tabs: **Industries** (the Demo Config Manager, FR-1) and **Account**. Command Center and Demo Control are unchanged. Later admin tools, such as the demo API key or the audit log, go here too.
+- **FR-9.7 Account tab.** The admin changes the password by entering the current one and a new one (at least 12 characters). A change signs out every other admin session: admin JWTs carry a session version that the gateway checks against the stored one on admin routes, and a change increments it.
+
+**Recovery**
+
+- **FR-9.8 Reset script.** There is no email reset. `scripts/reset-admin-password.sh` (namespace taken from `kubectl config` or `-n`) sets a new random password, or one given with `--password`, through an internal `demo-control-api` endpoint reached with `kubectl exec`, so it never goes through the gateway. It prints the new password once and increments the session version. Whoever owns the cluster already has `kubectl`, so this always works.
+- **FR-9.9 Login screen help.** The login screen gets a **Forgot password?** link that shows the reset command. It sends nothing.
+- **FR-9.10 Brute-force limits.** Failed admin logins are rate-limited per client address (for example 5 per minute, then 429), and every attempt is audited (FR-8.4).
+
+## 14. Component impact
 
 | Component | Change |
 | --- | --- |
-| `demo-control-api` | Config store, upload/list/remove/primary API, validator, asset fetch and serving, provisioning Job launcher, purge orchestration, internal config endpoint, audit log |
-| `ops-dashboard` | Demo Config Manager tab; QSP industry context; switcher; header injection; runtime config fetch |
-| `public-portal` | QSP config fetch, picker, header injection, router QSP preservation, runtime loading of the industry's RUM tag |
-| `api-gateway` | Operator role check; forward and validate `X-Meridian-Industry`; per-request domain routing; route for `/api/v1/industries/{id}/config` and `/industry-assets/` |
+| `demo-control-api` | Admin account (hashed password, session version), admin login check and password change (FR-9); config store, upload/list/remove/default API, validator, asset fetch and serving, provisioning Job launcher, purge orchestration, internal config endpoint, audit log |
+| `ops-dashboard` | Admin area (Industries tab = Demo Config Manager, Account tab), shown only to the admin; "Forgot password?" help on the login screen; QSP industry context; switcher; header injection; runtime config fetch |
+| `public-portal` | QSP config fetch, fallback to the default with a notice, header injection, router QSP preservation, runtime loading of the industry's RUM tag |
+| `api-gateway` | Per-install signing secret, refusing the built-in default (FR-9.1); `admin` login dispatch and rate limit; role checks per FR-9.5; forward and validate `X-Meridian-Industry`; per-request domain routing; route for `/api/v1/industries/{id}/config` and `/industry-assets/` |
 | `entity-engine` ×2 | Reloadable per-industry definitions; per-industry scheduler loops; `industry_id` scoping; purge endpoint |
 | `identity-service` | No schema change (global pool, FR-5.7); header propagation; account events always tagged `global` (FR-5.12) |
 | `workflow-`, `transaction-`, `journey-service` | `industry_id` columns and scoping; header propagation; purge endpoint |
@@ -251,32 +290,34 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 | `journey-service`, `traffic-bot`, `iot-simulator` | Per-industry generator loops |
 | `analytics-service`, `ai-service` | Per-industry KPIs, funnels and chat prompts; `meridian.industry` span attribute |
 | `provision-dynatrace-business-config.py` | Split into instance and industry scope; provider from field; per-industry flows, Segments and RUM frontends named per FR-2.10; fixed `global` Account Creation flow and global Segment at install (FR-2.11, FR-2.12), replacing the leftover `account-creation` flow key in `values.yaml`; prefix-based uninstall cleanup |
-| Helm chart | RBAC for `demo-control-api` Jobs; `demoConfig.*` values; install bootstrap of first config; OneAgent request attribute for the header; `storage:filter-segments:read/write/share` and the RUM frontend API scopes on the provisioner token; no static RUM snippet for `public-portal` |
+| Helm chart, `deploy.sh`, scripts | Per-install Secret with the signing secret and initial admin password, generated once and kept across upgrades (FR-9.1, FR-9.2); `scripts/reset-admin-password.sh` (FR-9.8); install with an industry overlay as the default (FR-2.8); RBAC for `demo-control-api` Jobs; `demoConfig.*` values; install bootstrap of first config; OneAgent request attribute for the header; `storage:filter-segments:read/write/share` and the RUM frontend API scopes on the provisioner token; no static RUM snippet for `public-portal` |
 
-## 14. Acceptance criteria
+## 15. Acceptance criteria
 
 - **AC-1 Upload.** Upload a newly generated `values-<industry>.yaml` in the Demo Config Manager. Within 60 s its status is `active`, its Business Flows and Segment exist in Dynatrace, its *Open portal* link renders the full skin, and generators produce entities and traces. No pod restarts or Helm operations.
 - **AC-2 Invalid upload.** A file failing validation shows field-level errors, and nothing is stored or created in Dynatrace.
 - **AC-3 Separation.** With two industries loaded for 24 h, selecting either Segment shows only that industry in Distributed Tracing, Logs, Business Flows and AI Observability, and each industry's RUM frontend holds only its own sessions. A trace started in industry A has `meridian.industry = A` on every service entry span.
 - **AC-4 Shared tenant.** With a second SE instance loading the same industry id on the same tenant, each instance's Segment shows only its own data.
 - **AC-5 Replace.** Re-uploading a changed config updates the skin on next load, adds and removes flows to match, and new telemetry reflects the change.
-- **AC-6 Remove.** Removing a config stops its generation within 30 s, deletes its flows and Segment, deletes its rows, and leaves the other industry unaffected. The last config and the primary config cannot be removed.
-- **AC-7 Browse.** Two tabs with different `?industry=` values each keep their industry through navigation and refresh. A URL with no QSP shows the primary industry; an unknown id shows the picker.
+- **AC-6 Remove.** Removing a config stops its generation within 30 s, deletes its flows and Segment, deletes its rows, and leaves the other industry unaffected. The default config cannot be removed until another config is made default.
+- **AC-7 Browse.** Two tabs with different `?industry=` values each keep their industry through navigation and refresh. A URL with no QSP shows the default industry. A URL with an unknown or removed id shows the default with a notice, and a tab open on an industry when it is removed switches to the default.
 - **AC-8 Uninstall.** `helm uninstall` removes every Dynatrace object for this instance, across all its industries, and nothing belonging to other instances.
-- **AC-9 Auth.** A customer JWT gets 403 on every `/api/v1/demo-control/` endpoint.
+- **AC-9 Roles.** A customer JWT gets 403 on every `/api/v1/demo-control/` endpoint. The shared operator login (`demo`/`dynatrace`) can use Command Center, Demo Control and faults but gets 403 on every admin endpoint (FR-9.5), and the Admin area is not shown to it. `x-demo-api-key` works only on the scenario routes.
 - **AC-10 RUM.** Sessions from `?industry=a` land in industry A's RUM frontend and sessions from `?industry=b` in B's. Removing an industry deletes its frontend.
 - **AC-11 Global pool.** One customer logs in under two industries and sees only that industry's data in each. Both industries' generators create entities owned by that customer. Removing one industry leaves the account and the other industry's data intact. The customer's signup steps appear in `meridian(<hash>)-global-Account Creation` and under the global Segment, and in no industry's Segment.
+- **AC-12 Install credentials.** A fresh install prints the admin password once and the command to read it again. A token signed with the code's built-in default secret, or by another install, is rejected. The gateway refuses to start without a per-install secret. `helm upgrade` keeps the secret and the admin password.
+- **AC-13 Password change and reset.** Changing the password in the Account tab needs the current one; afterwards the old password fails and other admin sessions are signed out. `scripts/reset-admin-password.sh` sets a new password without the old one, prints it once, and has the same effect. Repeated failed admin logins are rate-limited.
 
-## 15. Rollout
+## 16. Rollout
 
 Phase 0 proves the riskiest assumption, that Segments can split OneAgent traces by a request header, before any other work starts.
 
 ```mermaid
 flowchart TB
     P0["<b>Phase 0 · Spike</b><br/>Header → OneAgent request attribute → span field → Segment<br/>Bizevent provider from a field, with two hardcoded industries<br/>RUM frontend endpoint, its scopes, and whether Segments cover RUM data"] --> G0{{"Segment filters<br/>traces + bizevents"}}
-    G0 --> P1["<b>Phase 1 · Config Manager and provisioning</b><br/>Config store, upload / list / remove API and tab, server-side validator<br/>Provisioner split into scopes, run as a Job; Segment create and delete<br/>Operator role check; Helm install bootstraps the first config"] --> G1{{"AC-2, AC-8, AC-9"}}
+    G0 --> P1["<b>Phase 1 · Config Manager and provisioning</b><br/>Config store, upload / list / remove API and tab, server-side validator<br/>Provisioner split into scopes, run as a Job; Segment create and delete<br/>Per-install signing secret, admin account, Admin area, role checks, reset script<br/>Helm install bootstraps the default config"] --> G1{{"AC-2, AC-8, AC-9, AC-12, AC-13"}}
     G1 --> P2["<b>Phase 2 · Multi-industry runtime</b><br/>industry_id columns and scoping; hot-load in every consumer<br/>Per-industry generator loops; header propagation; purge on remove"] --> G2{{"AC-4, AC-5, AC-6, AC-11"}}
-    G1 --> P3["<b>Phase 3 · QSP UI</b><br/>Runtime config fetch, picker, router QSP, per-industry RUM tag, switcher<br/>Starts alongside Phase 2 once the FR-1 API is frozen"] --> G3{{"AC-1, AC-7"}}
+    G1 --> P3["<b>Phase 3 · QSP UI</b><br/>Runtime config fetch, default fallback, router QSP, per-industry RUM tag, switcher<br/>Starts alongside Phase 2 once the FR-1 API is frozen"] --> G3{{"AC-1, AC-7"}}
     G2 --> P4["<b>Phase 4 · Soak and docs</b><br/>24 h two-industry soak on the shared tenant<br/>Authoring kit and dynatrace-config-guide updated for the upload flow"]
     G3 --> P4
     P4 --> G4{{"AC-3; release"}}
@@ -284,7 +325,7 @@ flowchart TB
 
 Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs in parallel with Phase 2.
 
-## 16. Risks and mitigations
+## 17. Risks and mitigations
 
 | Risk | Mitigation |
 | --- | --- |
@@ -297,13 +338,15 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 | The RUM frontend API differs from what FR-2.9 expects | Phase 0 confirms the endpoint, request shape and scopes before Phase 1 builds on it |
 | The Helm install path and the upload path drift apart | One provisioner and one validator serve both; install bootstraps through the upload path (FR-2.8) |
 
-## 17. Open questions
+## 18. Open questions
 
 - [x] **Q1 Segments API and scopes.** Resolved: the Filter Segments platform API with `storage:filter-segments:read`, `:write` and `:share` (FR-2.3). Still open: the scopes the RUM frontend API needs (FR-2.9).
 - [x] **Q2 Customer identities.** Resolved: one global customer pool shared by all industries; accounts are kept when an industry is removed (FR-5.7 to FR-5.12). Account activity is tagged `global` and has its own flow and Segment (FR-2.10 to FR-2.12).
 - [x] **Q3 Fault scoping.** Resolved: platform-wide fault injection is acceptable for v1 (NG4).
-- [x] **Q4 Picker exposure.** Resolved: acceptable. An SE visiting the demo is guided to pick an industry, so the picker lists every loaded industry.
+- [x] **Q4 Picker exposure.** Resolved: acceptable. Every loaded industry is listed in the switcher; an unknown or removed id now falls back to the default instead of showing a picker (FR-7.2).
 - [x] **Q5 Service names.** Resolved: neutral names; no service naming rules are provisioned (NG2).
 - [x] **Q6 Branch and CI.** Resolved: non-issue. CI can be run manually for any branch, and the v3 work merges to `main` before this lands.
 - [x] **Q7 RUM property setup.** Resolved: the provisioner creates/updates the RUM frontend via the platform RUM API on upload (FR-2.9), which is industry-scope provisioning.
 - [x] **Q8 Caps.** Resolved, provisionally: `maxIndustries` 5 and `maxActiveEntities` 1000. Both are Helm values; revisit with the Phase 4 soak and the capacity guide (FR-8.6).
+- [x] **Q9 Ops panel access.** Resolved: one generated admin per install with a per-install signing secret; recovery by reset script only, no email; faults stay with the operator role; the shared `demo`/`dynatrace` login keeps today's behavior (FR-9).
+- [x] **Q10 Default industry.** Resolved: the industry an install is deployed with is the default; exactly one default at a time; the default cannot be removed; unknown or removed ids fall back to it (FR-1.9, FR-1.12, FR-2.8, FR-7.2).
