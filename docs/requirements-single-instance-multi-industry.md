@@ -30,7 +30,7 @@ Segments filter data by field value. Anything Dynatrace models per process, work
 - **NG2. Service names and the service map.** `dynatrace.serviceNames` naming rules key on `k8s.deployment.name`, so one deployment has one name for every industry. Services keep neutral names (their deployment names, e.g. `customer-entity-service`) for every industry (Q5). No service naming rules are created, at install or upload; a `dynatrace.serviceNames` block in a config is accepted but ignored, with an upload warning.
 - **NG3. Davis problems** are raised per service, not per industry. A fault injected while demoing industry A opens a problem on a shared service. The failing requests still filter to industry A by Segment.
 - **NG4. Per-industry fault scoping.** Demo Control faults hit the shared platform in v1. This is accepted for v1 (Q3); scoping faults to one industry is a possible follow-up.
-- **NG5. One RUM application per industry.** Each SPA keeps a single RUM app; industry is a RUM property that Segments filter on.
+- **NG5. Per-industry RUM for the ops dashboard.** Only `public-portal` gets a RUM frontend per industry (FR-2.9). The ops dashboard is used by SEs, not demo customers, and keeps its single instance-level RUM app as today.
 - **NG6. Config revision history.** Re-uploading an `industry.id` replaces that config. Rollback means re-uploading the earlier file, which the SE already keeps.
 - **NG7. Retiring the Helm path.** `deploy.sh install` with a `values-<industry>.yaml` keeps working and becomes the instance's first loaded config. Existing installs are unaffected.
 - **NG8. Purging Grail data.** Removing a config does not delete telemetry already ingested; Grail retention handles it.
@@ -106,16 +106,17 @@ Upload and removal run the same provisioner that deploys use today, `helm/files/
 | OpenPipeline logs pipeline + routing entry | Instance | Helm install (hook, as today) | `helm uninstall` | `meridian-<hash>` |
 | Business Flows (one per entity type with a state machine) | Industry | Config upload | Config removal | `(hash, industry_id, entity_type)` |
 | Segment | Industry | Config upload | Config removal | `(hash, industry_id)` |
+| RUM frontend for `public-portal` | Industry | Config upload | Config removal | `(hash, industry_id)` |
 
 - **FR-2.1 Provider per industry.** The instance pipeline sets `event.provider` from each event's industry field, as `meridian-<hash>.<industry_id>`, instead of the one constant it uses today. This keeps today's provider shape, and the pipeline does not change when industries are added.
 - **FR-2.2 Flows per industry.** On upload, flows are derived from the uploaded `industry.entities` state machines with the existing logic (`derive_flow_specs_from_entity_config`). Steps keep the name `<entity_type>.<state>`, and each flow filters on that industry's provider, so repeated entity type names across industries never mix. Titles are `[Meridian <hash>] <company> · <flow label>`.
-- **FR-2.3 Segment per industry.** On upload, a Segment named `[Meridian <hash>] <company>` is created. It matches the industry field on spans, logs, business events and RUM events, **and** this instance's namespace, so the same industry loaded by another SE on the shared tenant is excluded (FR-3). The Segment is created **shared**, so every SE on the tenant can select it, not only the provisioner token's owner. The provisioner's platform token needs `storage:filter-segments:read`, `storage:filter-segments:write` and `storage:filter-segments:share` ([API reference](https://docs.dynatrace.com/docs/dynatrace-api/platform-api/platform-storage-filter-segments-v1)).
+- **FR-2.3 Segment per industry.** On upload, a Segment named `[Meridian <hash>] <company>` is created. It matches the industry field on spans, logs and business events, plus the industry's RUM frontend (FR-2.9), **and** this instance's namespace, so the same industry loaded by another SE on the shared tenant is excluded (FR-3). The Segment is created **shared**, so every SE on the tenant can select it, not only the provisioner token's owner. The provisioner's platform token needs `storage:filter-segments:read`, `storage:filter-segments:write` and `storage:filter-segments:share` ([API reference](https://docs.dynatrace.com/docs/dynatrace-api/platform-api/platform-storage-filter-segments-v1)).
 - **FR-2.4 How it runs.** `demo-control-api` starts a Kubernetes Job from the existing provisioner image, with `DT_ACTION=provision|delete`, `DT_SCOPE=industry`, and the industry's config passed in. The platform token stays in the existing `meridian.dynatraceTokensSecret` and is mounted only into the Job, never into `demo-control-api`. `demo-control-api` needs a namespaced Role to create and read Jobs.
 - **FR-2.5 Status.** The Job's outcome and log tail are saved on the industry record and shown in the Demo Config Manager (FR-1.6). A failed provision leaves the config loaded and generating, marked `provisioning_failed`, and can be retried.
 - **FR-2.6 Idempotent.** Re-running provision for an industry updates its objects in place and deletes any of its flows that no longer exist in the config. Delete removes only objects carrying that `(hash, industry_id)` key.
 - **FR-2.7 Uninstall.** The pre-delete hook deletes every industry-scoped object for this instance's hash (matched by key prefix, so it does not need the database), then the instance objects. Other instances' objects and the shared logs-routing object are left alone, as today.
 - **FR-2.8 Install bootstrap.** `deploy.sh install` loads the Helm `industry:` block as the first config, marks it primary, and provisions it through the same industry-scope path.
-- **FR-2.9 RUM Application Provisioning.** On upload, the provisioner must call the Dynatrace Platform RUM API (`POST /platform/rum/v1/frontends`) to create/update a frontend application for the industry. This ensures the `industry` property is recognized and the agentless tag is correctly configured for that specific industry's URL and properties.
+- **FR-2.9 RUM frontend per industry.** On upload, the provisioner creates or updates one RUM frontend for the industry through the Dynatrace platform RUM API (expected `POST /platform/rum/v1/frontends`; Phase 0 confirms the endpoint and its token scopes, Q1). It is named `[Meridian <hash>] <company>`. Its frontend id and agentless tag settings are saved on the industry record and returned in the browser config, so `public-portal` loads the right tag (FR-7.6). Removal deletes the frontend, and uninstall deletes every frontend with this instance's key prefix (FR-2.7). The industry cap (`maxIndustries`, 5) bounds the number of frontends per instance.
 
 ## 7. FR-3 Industry tagging and Segments
 
@@ -136,7 +137,7 @@ Every request carries its industry from end to end, and every record it produces
 | Spans, Python and Go services | OTel SDK | Middleware reads the header and sets the span attribute `meridian.industry` |
 | Logs | Log Module, JSON stdout | Every log line includes `meridian.industry` from the request context (MDC or the language equivalent) |
 | Business events | OpenPipeline extraction | `BusinessEvents` lines include `meridian.industry`; the provider is derived from it (FR-2.1) |
-| RUM | Agentless RUM JS | The SPA sets an `industry` session and action property from the QSP |
+| RUM | Agentless RUM JS | `public-portal` loads the industry's own RUM frontend tag (FR-2.9), so every session belongs to that industry's frontend |
 | GenAI spans | OpenLLMetry in `ai-service` | Span attribute `meridian.industry` |
 | IoT and generator metrics | OTel SDK | Dimension `meridian.industry` |
 
@@ -155,7 +156,7 @@ Every request carries its industry from end to end, and every record it produces
 
 Configs live in Postgres, owned by `demo-control-api`. Every consumer polls a single version number and reloads when it changes, so nothing restarts.
 
-- **FR-4.1 Store.** A `demo_config.industries` table holds one row per `industry_id`: source YAML, parsed config, browser-safe projection, `is_primary`, status, provisioning log, uploader and time. A single-row `demo_config.state` holds `config_version`, which is incremented in the same transaction as every upload, replace, remove or primary change.
+- **FR-4.1 Store.** A `demo_config.industries` table holds one row per `industry_id`: source YAML, parsed config, browser-safe projection, `is_primary`, RUM frontend id and tag settings, status, provisioning log, uploader and time. A single-row `demo_config.state` holds `config_version`, which is incremented in the same transaction as every upload, replace, remove or primary change.
 - **FR-4.2 Assets.** At upload, `demo-control-api` downloads remote theme images (hero, logo, favicon, status-map backgrounds), generates the fallback logo the branding Job makes today, and serves them at `/industry-assets/<industry_id>/...`. The browser projection rewrites URLs exactly as `industry-configmap.yaml` does today. This replaces the `public-portal` init container and the branding hook for uploaded configs.
 - **FR-4.3 Distribution.** Services read configs from an internal endpoint on `demo-control-api` (`GET /internal/industries?since_version=`), not from its tables. They poll every 10 s and fetch only when the version has changed. The internal endpoint is not exposed through the gateway and is restricted to in-cluster callers by a Kubernetes NetworkPolicy.
 - **FR-4.4 Snapshots.** Each consumer holds an immutable map of `industry_id` → config and swaps it atomically. Each request, and each generator tick, uses one snapshot from start to finish.
@@ -194,7 +195,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **FR-7.3 Header.** The shared fetch client adds `X-Meridian-Industry` to every API call. The QSP itself never reaches a backend.
 - **FR-7.4 Navigation.** The router keeps `?industry=` on every route change, so deep links and refreshes are stable and two tabs can show two industries.
 - **FR-7.5 Full skin at runtime.** Theme, terminology, navigation and screens come from the fetched config, as `ConfigContext` does today. Document title and favicon are set from it.
-- **FR-7.6 RUM.** The SPA sets the RUM `industry` property right after config load (FR-3).
+- **FR-7.6 RUM.** `public-portal` reads its industry's RUM tag settings from the fetched config and loads the RUM script at runtime, before rendering. nginx no longer injects a static RUM snippet into `public-portal`. The tag loads after the config fetch, so the first page load may be timed from when the tag starts rather than from navigation start; this is accepted for demos.
 - **FR-7.7 Ops dashboard.** Command Center and Demo Control render the QSP industry. The Demo Config Manager tab is the same for every industry. A header switcher changes the QSP only.
 - **FR-7.8 Login.** Operator credentials (`demo`/`dynatrace`) work in every industry. Customer accounts are global: one account can log in to any loaded industry, and its business records are scoped per industry by the request's industry (FR-5.1).
 
@@ -213,7 +214,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 | --- | --- |
 | `demo-control-api` | Config store, upload/list/remove/primary API, validator, asset fetch and serving, provisioning Job launcher, purge orchestration, internal config endpoint, audit log |
 | `ops-dashboard` | Demo Config Manager tab; QSP industry context; switcher; header injection; runtime config fetch |
-| `public-portal` | QSP config fetch, picker, header injection, router QSP preservation, RUM property |
+| `public-portal` | QSP config fetch, picker, header injection, router QSP preservation, runtime loading of the industry's RUM tag |
 | `api-gateway` | Operator role check; forward and validate `X-Meridian-Industry`; per-request domain routing; route for `/api/v1/industries/{id}/config` and `/industry-assets/` |
 | `entity-engine` ×2 | Reloadable per-industry definitions; per-industry scheduler loops; `industry_id` scoping; purge endpoint |
 | `identity-`, `workflow-`, `transaction-`, `journey-service` | `industry_id` columns and scoping; header propagation; purge endpoint |
@@ -221,7 +222,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 | `journey-service`, `traffic-bot`, `iot-simulator` | Per-industry generator loops |
 | `analytics-service`, `ai-service` | Per-industry KPIs, funnels and chat prompts; `meridian.industry` span attribute |
 | `provision-dynatrace-business-config.py` | Split into instance and industry scope; provider from field; per-industry flows; Segment create/delete; prefix-based uninstall cleanup |
-| Helm chart | RBAC for `demo-control-api` Jobs; `demoConfig.*` values; install bootstrap of first config; OneAgent request attribute for the header; `storage:filter-segments:read/write/share` on the provisioner token |
+| Helm chart | RBAC for `demo-control-api` Jobs; `demoConfig.*` values; install bootstrap of first config; OneAgent request attribute for the header; `storage:filter-segments:read/write/share` and the RUM frontend API scopes on the provisioner token; no static RUM snippet for `public-portal` |
 
 ## 14. Acceptance criteria
 
@@ -234,6 +235,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **AC-7 Browse.** Two tabs with different `?industry=` values each keep their industry through navigation and refresh. A URL with no QSP shows the primary industry; an unknown id shows the picker.
 - **AC-8 Uninstall.** `helm uninstall` removes every Dynatrace object for this instance, across all its industries, and nothing belonging to other instances.
 - **AC-9 Auth.** A customer JWT gets 403 on every `/api/v1/demo-control/` endpoint.
+- **AC-10 RUM.** Sessions from `?industry=a` land in industry A's RUM frontend and sessions from `?industry=b` in B's. Removing an industry deletes its frontend.
 
 ## 15. Rollout
 
@@ -244,7 +246,7 @@ flowchart TB
     P0["<b>Phase 0 · Spike</b><br/>Header → OneAgent request attribute → span field → Segment<br/>Bizevent provider from a field, with two hardcoded industries"] --> G0{{"Segment filters<br/>traces + bizevents"}}
     G0 --> P1["<b>Phase 1 · Config Manager and provisioning</b><br/>Config store, upload / list / remove API and tab, server-side validator<br/>Provisioner split into scopes, run as a Job; Segment create and delete<br/>Operator role check; Helm install bootstraps the first config"] --> G1{{"AC-2, AC-8, AC-9"}}
     G1 --> P2["<b>Phase 2 · Multi-industry runtime</b><br/>industry_id columns and scoping; hot-load in every consumer<br/>Per-industry generator loops; header propagation; purge on remove"] --> G2{{"AC-4, AC-5, AC-6"}}
-    G1 --> P3["<b>Phase 3 · QSP UI</b><br/>Runtime config fetch, picker, router QSP, RUM property, switcher<br/>Starts alongside Phase 2 once the FR-1 API is frozen"] --> G3{{"AC-1, AC-7"}}
+    G1 --> P3["<b>Phase 3 · QSP UI</b><br/>Runtime config fetch, picker, router QSP, per-industry RUM tag, switcher<br/>Starts alongside Phase 2 once the FR-1 API is frozen"] --> G3{{"AC-1, AC-7"}}
     G2 --> P4["<b>Phase 4 · Soak and docs</b><br/>24 h two-industry soak on the shared tenant<br/>Authoring kit and dynatrace-config-guide updated for the upload flow"]
     G3 --> P4
     P4 --> G4{{"AC-3; release"}}
@@ -262,6 +264,7 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 | Many industries exhaust generators, Postgres or Kafka | `maxIndustries` and `maxActiveEntities` caps; capacity guide (FR-8.6) |
 | A provisioning Job fails and leaves partial Dynatrace config | Idempotent re-run with Retry; delete works by key so partial objects are still removed |
 | Uploaded asset URLs used to reach internal hosts | Fetch guard (FR-8.3) |
+| The RUM frontend API differs from what FR-2.9 expects | Phase 0 confirms the endpoint, request shape and scopes before Phase 1 builds on it |
 | The Helm install path and the upload path drift apart | One provisioner and one validator serve both; install bootstraps through the upload path (FR-2.8) |
 
 ## 17. Open questions
