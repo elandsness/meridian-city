@@ -27,7 +27,7 @@ So every new industry, or any change to one, needs a Helm install or upgrade. Sh
 Segments filter data by field value. Anything Dynatrace models per process, workload or service entity is shared by all industries and is not split. All of the following are accepted.
 
 - **NG1. Kubernetes, hosts and vulnerabilities** show the shared platform: one namespace, one set of workloads.
-- **NG2. Service names and the service map.** `dynatrace.serviceNames` naming rules key on `k8s.deployment.name`, so one deployment has one name for every industry. Uploaded configs do not rename services. The instance keeps neutral names, or the names from the config it was installed with.
+- **NG2. Service names and the service map.** `dynatrace.serviceNames` naming rules key on `k8s.deployment.name`, so one deployment has one name for every industry. Services keep neutral names (their deployment names, e.g. `customer-entity-service`) for every industry (Q5). No service naming rules are created, at install or upload; a `dynatrace.serviceNames` block in a config is accepted but ignored, with an upload warning.
 - **NG3. Davis problems** are raised per service, not per industry. A fault injected while demoing industry A opens a problem on a shared service. The failing requests still filter to industry A by Segment.
 - **NG4. Per-industry fault scoping.** Demo Control faults hit the shared platform in v1. This is accepted for v1 (Q3); scoping faults to one industry is a possible follow-up.
 - **NG5. One RUM application per industry.** Each SPA keeps a single RUM app; industry is a RUM property that Segments filter on.
@@ -106,7 +106,6 @@ Upload and removal run the same provisioner that deploys use today, `helm/files/
 | OpenPipeline logs pipeline + routing entry | Instance | Helm install (hook, as today) | `helm uninstall` | `meridian-<hash>` |
 | Business Flows (one per entity type with a state machine) | Industry | Config upload | Config removal | `(hash, industry_id, entity_type)` |
 | Segment | Industry | Config upload | Config removal | `(hash, industry_id)` |
-| Service naming rules | Instance | Helm install, from the install-time config only | `helm uninstall` | deployment name (NG2) |
 
 - **FR-2.1 Provider per industry.** The instance pipeline sets `event.provider` from each event's industry field, as `meridian-<hash>.<industry_id>`, instead of the one constant it uses today. This keeps today's provider shape, and the pipeline does not change when industries are added.
 - **FR-2.2 Flows per industry.** On upload, flows are derived from the uploaded `industry.entities` state machines with the existing logic (`derive_flow_specs_from_entity_config`). Steps keep the name `<entity_type>.<state>`, and each flow filters on that industry's provider, so repeated entity type names across industries never mix. Titles are `[Meridian <hash>] <company> · <flow label>`.
@@ -271,7 +270,7 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 - [x] **Q2 Customer identities.** Resolved: global. One customer account can log in to any loaded industry; business data is scoped per industry (FR-5.1, FR-7.8).
 - [x] **Q3 Fault scoping.** Resolved: platform-wide fault injection is acceptable for v1 (NG4).
 - [x] **Q4 Picker exposure.** Resolved: acceptable. An SE visiting the demo is guided to pick an industry, so the picker lists every loaded industry.
-- [ ] **Q5 Service names.** With NG2, should the instance use neutral service names, or the names from the install-time config?
+- [x] **Q5 Service names.** Resolved: neutral names; no service naming rules are provisioned (NG2).
 - [x] **Q6 Branch and CI.** Resolved: non-issue. CI can be run manually for any branch, and the v3 work merges to `main` before this lands.
 - [x] **Q7 RUM property setup.** Resolved: the provisioner creates/updates the RUM frontend via the platform RUM API on upload (FR-2.9), which is industry-scope provisioning.
 - [ ] **Q8 Caps.** Are 5 industries and the default `maxActiveEntities` the right limits for the SE cluster?
