@@ -245,7 +245,7 @@ There is one admin per install: the SE who owns it, or the person who owns a par
 
 **Signing secret**
 
-- **FR-9.1 Per-install signing secret.** Today Helm never sets `JWT_SECRET`, so every install signs logins with the code's built-in default (`meridian-demo-secret-change-me`). That default is public in the repo, so anyone can create an operator token, and a token from one install works on every other. `deploy.sh install` generates a random 256-bit secret into a per-install Kubernetes Secret (a `meridian.*` helper, per the multi-tenancy rules). `api-gateway` reads it and refuses to start if it is missing or equals the built-in default. Upgrades keep the existing secret. This ships first in Phase 1, before any admin endpoint exists.
+- **FR-9.1 Per-install signing secret.** Today Helm never sets `JWT_SECRET`, so every install signs logins with the code's built-in default (`meridian-demo-secret-change-me`). That default is public in the repo, so anyone can create an operator token, and a token from one install works on every other. `deploy.sh install` generates a random 256-bit secret into a per-install Kubernetes Secret (a `meridian.*` helper, per the multi-tenancy rules). `api-gateway` reads it and refuses to start if it is missing or equals the built-in default. `deploy.sh` creates the Secret create-if-missing / preserve-if-exist on every install and upgrade, before the new gateway pods roll: an existing install has no such Secret until its first upgrade, and the gateway fail-fasts without it. Upgrades keep the existing secret. This ships first in Phase 1, before any admin endpoint exists.
 
 **Admin account**
 
@@ -262,18 +262,20 @@ There is one admin per install: the SE who owns it, or the person who owns a par
     | Portal and customer APIs | Yes | Yes | Yes |
     | Command Center, Demo Control scenarios and faults | No | Yes | Yes |
     | Admin endpoints: industry upload, replace, remove, default, reprovision, source download; account | No | No | Yes |
-    | `x-demo-api-key` (external automation) | Scenario routes only, never admin endpoints | | |
+    | `x-demo-api-key` (external automation) | — | — | — |
+
+The `x-demo-api-key` credential is not a JWT role: it authenticates external automation on scenario routes only and never unlocks admin endpoints (AC-9).
 
 **Admin area**
 
 - **FR-9.6 One Admin area.** The ops dashboard gets one **Admin** area, shown only to the admin, with two tabs: **Industries** (the Demo Config Manager, FR-1) and **Account**. Command Center and Demo Control are unchanged. Later admin tools, such as the demo API key or the audit log, go here too.
-- **FR-9.7 Account tab.** The admin changes the password by entering the current one and a new one (at least 12 characters). A change signs out every other admin session: admin JWTs carry a session version that the gateway checks against the stored one on admin routes, and a change increments it.
+- **FR-9.7 Account tab.** The admin changes the password by entering the current one and a new one (at least 12 characters). A change signs out every other admin session: admin JWTs carry a session version that `demo-control-api` checks against the stored one on admin routes — it owns the table, so the version check lives there and the gateway only checks role (FR-9.5). A change increments the version, and the change response returns a freshly signed JWT with the new version, so the changing session stays valid.
 
 **Recovery**
 
 - **FR-9.8 Reset script.** There is no email reset. `scripts/reset-admin-password.sh` (namespace taken from `kubectl config` or `-n`) sets a new random password, or one given with `--password`, through an internal `demo-control-api` endpoint reached with `kubectl exec`, so it never goes through the gateway. It prints the new password once and increments the session version. Whoever owns the cluster already has `kubectl`, so this always works.
 - **FR-9.9 Login screen help.** The login screen gets a **Forgot password?** link that shows the reset command. It sends nothing.
-- **FR-9.10 Brute-force limits.** Failed admin logins are rate-limited per client address (for example 5 per minute, then 429), and every attempt is audited (FR-8.4).
+- **FR-9.10 Brute-force limits.** Failed admin logins are rate-limited per client address (for example 5 per minute, then 429), and every attempt is audited (FR-8.4). The limiter is scoped to the `admin` branch of the login dispatcher only — customer and operator logins are not rate-limited (existing behavior); a global per-IP limit would 429 demo customers who all log in from one conference NAT address.
 
 ## 14. Component impact
 
@@ -282,7 +284,7 @@ There is one admin per install: the SE who owns it, or the person who owns a par
 | `demo-control-api` | Admin account (hashed password, session version), admin login check and password change (FR-9); config store, upload/list/remove/default API, validator, asset fetch and serving, provisioning Job launcher, purge orchestration, internal config endpoint, audit log |
 | `ops-dashboard` | Admin area (Industries tab = Demo Config Manager, Account tab), shown only to the admin; "Forgot password?" help on the login screen; QSP industry context; switcher; header injection; runtime config fetch |
 | `public-portal` | QSP config fetch, fallback to the default with a notice, header injection, router QSP preservation, runtime loading of the industry's RUM tag |
-| `api-gateway` | Per-install signing secret, refusing the built-in default (FR-9.1); `admin` login dispatch and rate limit; role checks per FR-9.5; forward and validate `X-Meridian-Industry`; per-request domain routing; route for `/api/v1/industries/{id}/config` and `/industry-assets/` |
+| `api-gateway` | Per-install signing secret, refusing the built-in default (FR-9.1); `admin` login dispatch and rate limit; role checks per FR-9.5; forward and validate `X-Meridian-Industry` (400 on unknown industry — excluding the public `/api/v1/industries*` routes); per-request domain routing; routes for `GET /api/v1/industries`, `/api/v1/industries/{id}/config` and `/industry-assets/` |
 | `entity-engine` ×2 | Reloadable per-industry definitions; per-industry scheduler loops; `industry_id` scoping; purge endpoint |
 | `identity-service` | No schema change (global pool, FR-5.7); header propagation; account events always tagged `global` (FR-5.12) |
 | `workflow-`, `transaction-`, `journey-service` | `industry_id` columns and scoping; header propagation; purge endpoint |
