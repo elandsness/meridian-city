@@ -29,7 +29,7 @@ Segments filter data by field value. Anything Dynatrace models per process, work
 - **NG1. Kubernetes, hosts and vulnerabilities** show the shared platform: one namespace, one set of workloads.
 - **NG2. Service names and the service map.** `dynatrace.serviceNames` naming rules key on `k8s.deployment.name`, so one deployment has one name for every industry. Uploaded configs do not rename services. The instance keeps neutral names, or the names from the config it was installed with.
 - **NG3. Davis problems** are raised per service, not per industry. A fault injected while demoing industry A opens a problem on a shared service. The failing requests still filter to industry A by Segment.
-- **NG4. Per-industry fault scoping.** Demo Control faults hit the shared platform in v1. Scoping faults to one industry is a follow-up (open question Q3).
+- **NG4. Per-industry fault scoping.** Demo Control faults hit the shared platform in v1. This is accepted for v1 (Q3); scoping faults to one industry is a possible follow-up.
 - **NG5. One RUM application per industry.** Each SPA keeps a single RUM app; industry is a RUM property that Segments filter on.
 - **NG6. Config revision history.** Re-uploading an `industry.id` replaces that config. Rollback means re-uploading the earlier file, which the SE already keeps.
 - **NG7. Retiring the Helm path.** `deploy.sh install` with a `values-<industry>.yaml` keeps working and becomes the instance's first loaded config. Existing installs are unaffected.
@@ -269,7 +269,7 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 
 - [x] **Q1 Segments API and scopes.** Resolved: the Filter Segments platform API with `storage:filter-segments:read`, `:write` and `:share` (FR-2.3). Still open: the scopes the RUM frontend API needs (FR-2.9).
 - [x] **Q2 Customer identities.** Resolved: global. One customer account can log in to any loaded industry; business data is scoped per industry (FR-5.1, FR-7.8).
-- [ ] **Q3 Fault scoping.** Is platform-wide fault injection (NG4) acceptable for v1?
+- [x] **Q3 Fault scoping.** Resolved: platform-wide fault injection is acceptable for v1 (NG4).
 - [x] **Q4 Picker exposure.** Resolved: acceptable. An SE visiting the demo is guided to pick an industry, so the picker lists every loaded industry.
 - [ ] **Q5 Service names.** With NG2, should the instance use neutral service names, or the names from the install-time config?
 - [x] **Q6 Branch and CI.** Resolved: non-issue. CI can be run manually for any branch, and the v3 work merges to `main` before this lands.
