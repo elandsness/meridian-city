@@ -15,7 +15,10 @@
 appImageRegistry: "ghcr.io/your-org/meridian-city-platform"
 
 global:
-  imageTag: "latest"
+  # v1 (classic Meridian City) release: pinned to the images CI built from this
+  # code (main @ 25ebd09, 2026-08-06), so this chart keeps working after main
+  # moved to the semantic engine and :latest started pointing at v2 images.
+  imageTag: "25ebd0945bfe379cd1c9b0580be4eb9220653134"
   # Namespace the instance's app resources deploy into. Leave empty to follow the
   # Helm release namespace (the `-n` flag) — scripts/deploy.sh installs each
   # instance into `meridian-<hash>`, so every install lands in its own namespace.
@@ -34,7 +37,8 @@ global:
   # rebuilds it — pods silently run old code until the cached layer is purged.
   # If you pin imageTag to an immutable tag (e.g. a git SHA), IfNotPresent is
   # safe and faster; revert this then.
-  imagePullPolicy: Always
+  # v1 release: imageTag is pinned above, so IfNotPresent.
+  imagePullPolicy: IfNotPresent
   imagePullSecrets: []
 
 # ---------------------------------------------------------------------------
@@ -414,7 +418,9 @@ flightOps:
   replicaCount: 1
   image:
     repository: "flight-ops"
-    tag: ""
+    # Never built by CI, so no SHA-tagged image exists. v2 has no service of this
+    # name, so :latest is never overwritten.
+    tag: "latest"
   service:
     type: ClusterIP
     port: 8092
@@ -442,7 +448,9 @@ passengerService:
   replicaCount: 1
   image:
     repository: "passenger-service"
-    tag: ""
+    # Never built by CI, so no SHA-tagged image exists. v2 has no service of this
+    # name, so :latest is never overwritten.
+    tag: "latest"
   service:
     type: ClusterIP
     port: 8093
