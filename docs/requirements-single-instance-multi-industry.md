@@ -30,7 +30,7 @@ Segments filter data by field value. Anything Dynatrace models per process, work
 - **NG2. Service names and the service map.** `dynatrace.serviceNames` naming rules key on `k8s.deployment.name`, so one deployment has one name for every industry. Services keep neutral names (their deployment names, e.g. `customer-entity-service`) for every industry (Q5). No service naming rules are created, at install or upload; a `dynatrace.serviceNames` block in a config is accepted but ignored, with an upload warning.
 - **NG3. Davis problems** are raised per service, not per industry. A fault injected while demoing industry A opens a problem on a shared service. The failing requests still filter to industry A by Segment.
 - **NG4. Per-industry fault scoping.** Demo Control faults hit the shared platform in v1. This is accepted for v1 (Q3); scoping faults to one industry is a possible follow-up.
-- **NG5. Per-industry RUM for the ops dashboard.** Only `public-portal` gets a RUM frontend per industry (FR-2.9). The ops dashboard is used by SEs, not demo customers, and keeps its single instance-level RUM app as today.
+- **NG5. Per-industry RUM for the ops dashboard.** Only `public-portal` gets a RUM frontend per industry (FR-2.9). The ops dashboard is used by SEs, not demo customers, and keeps its single instance-level RUM app as today. Its sessions are deliberately not attributed to an industry: it sets no `industry` property.
 - **NG6. Config revision history.** Re-uploading an `industry.id` replaces that config. Rollback means re-uploading the earlier file, which the SE already keeps.
 - **NG7. Retiring the Helm path.** `deploy.sh install` with a `values-<industry>.yaml` keeps working and becomes the instance's first loaded config. Existing installs are unaffected.
 - **NG8. Purging Grail data.** Removing a config does not delete telemetry already ingested; Grail retention handles it.
@@ -162,7 +162,7 @@ Every request carries its industry from end to end, and every record it produces
 | --- | --- |
 | Distributed Tracing, Logs | Yes |
 | Business Flows, business-event notebooks and dashboards | Yes (flows are per industry anyway) |
-| Experience Vitals / RUM sessions | Yes |
+| Experience Vitals / RUM sessions | Split by RUM frontend (FR-2.9), which is the mechanism. The Segment also filters RUM only if the Filter Segments API covers RUM data; Phase 0 checks this |
 | AI Observability | Yes |
 | Services app RED charts | To be confirmed in the Phase 0 spike: only if they are built from span fields |
 | Kubernetes, Smartscape, Problems, Vulnerabilities | No, shared (NG1–NG3) |
@@ -201,7 +201,7 @@ This is deliberate. The demo loop is: show a use case, get the prospect's feedba
 - **FR-5.9 Generators share the pool.** Every industry's generators pick owners from the same pool, so one customer can own entities in several industries at once. Each entity carries its own `industry_id`; the customer does not.
 - **FR-5.10 Customer refs cross industries.** A customer reference is the one link allowed to resolve outside an industry (the exception to FR-6.5). Every other link stays inside its industry.
 - **FR-5.11 Accounts outlive industries.** Removing an industry never deletes or changes accounts, including any created while that industry was being demoed. Its purge (FR-5.6) deletes only rows carrying its `industry_id`, which never includes `identity`.
-- **FR-5.12 Account telemetry is `global`.** Account events (signup, verification, activation, login) describe the shared pool, so `identity-service` always tags them `meridian.industry = global`, whatever industry the request came from. Their provider is `meridian-<hash>.global` (FR-2.1). They feed the Account Creation flow (FR-2.11) and the global Segment (FR-2.12), and appear in no industry's Segment. The customer's industry-scoped actions (a request, an order, a journey) carry their industry as usual.
+- **FR-5.12 Account telemetry is `global`.** Account events (signup, verification, activation, login) describe the shared pool, so `identity-service` always tags their business events and `BusinessEvents` log lines `meridian.industry = global`, whatever industry the request came from. Its spans and other logs follow the request context like every other service, so a login under `?industry=a` is still part of industry A's trace (AC-3). Their provider is `meridian-<hash>.global` (FR-2.1). They feed the Account Creation flow (FR-2.11) and the global Segment (FR-2.12), and appear in no industry's Segment. The customer's industry-scoped actions (a request, an order, a journey) carry their industry as usual.
 
 ## 10. FR-6 Concurrent multi-industry generation
 
@@ -257,7 +257,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 
 - **AC-1 Upload.** Upload a newly generated `values-<industry>.yaml` in the Demo Config Manager. Within 60 s its status is `active`, its Business Flows and Segment exist in Dynatrace, its *Open portal* link renders the full skin, and generators produce entities and traces. No pod restarts or Helm operations.
 - **AC-2 Invalid upload.** A file failing validation shows field-level errors, and nothing is stored or created in Dynatrace.
-- **AC-3 Separation.** With two industries loaded for 24 h, selecting either Segment shows only that industry in Distributed Tracing, Logs, Business Flows, RUM and AI Observability. A trace started in industry A has `meridian.industry = A` on every service entry span.
+- **AC-3 Separation.** With two industries loaded for 24 h, selecting either Segment shows only that industry in Distributed Tracing, Logs, Business Flows and AI Observability, and each industry's RUM frontend holds only its own sessions. A trace started in industry A has `meridian.industry = A` on every service entry span.
 - **AC-4 Shared tenant.** With a second SE instance loading the same industry id on the same tenant, each instance's Segment shows only its own data.
 - **AC-5 Replace.** Re-uploading a changed config updates the skin on next load, adds and removes flows to match, and new telemetry reflects the change.
 - **AC-6 Remove.** Removing a config stops its generation within 30 s, deletes its flows and Segment, deletes its rows, and leaves the other industry unaffected. The last config and the primary config cannot be removed.
@@ -273,7 +273,7 @@ Phase 0 proves the riskiest assumption, that Segments can split OneAgent traces 
 
 ```mermaid
 flowchart TB
-    P0["<b>Phase 0 · Spike</b><br/>Header → OneAgent request attribute → span field → Segment<br/>Bizevent provider from a field, with two hardcoded industries"] --> G0{{"Segment filters<br/>traces + bizevents"}}
+    P0["<b>Phase 0 · Spike</b><br/>Header → OneAgent request attribute → span field → Segment<br/>Bizevent provider from a field, with two hardcoded industries<br/>RUM frontend endpoint, its scopes, and whether Segments cover RUM data"] --> G0{{"Segment filters<br/>traces + bizevents"}}
     G0 --> P1["<b>Phase 1 · Config Manager and provisioning</b><br/>Config store, upload / list / remove API and tab, server-side validator<br/>Provisioner split into scopes, run as a Job; Segment create and delete<br/>Operator role check; Helm install bootstraps the first config"] --> G1{{"AC-2, AC-8, AC-9"}}
     G1 --> P2["<b>Phase 2 · Multi-industry runtime</b><br/>industry_id columns and scoping; hot-load in every consumer<br/>Per-industry generator loops; header propagation; purge on remove"] --> G2{{"AC-4, AC-5, AC-6, AC-11"}}
     G1 --> P3["<b>Phase 3 · QSP UI</b><br/>Runtime config fetch, picker, router QSP, per-industry RUM tag, switcher<br/>Starts alongside Phase 2 once the FR-1 API is frozen"] --> G3{{"AC-1, AC-7"}}
