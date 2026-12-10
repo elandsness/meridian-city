@@ -36,6 +36,40 @@ to run it as-is or hand-patch it — regenerate it with the current authoring ki
 - **What changed, in detail, and how to migrate:** [docs/authoring-kit/README.md § Config compatibility](docs/authoring-kit/README.md#-config-compatibility--read-this-if-you-have-an-existing-values-industryyaml)
 - **The current config contract:** [docs/industry-config.schema.json](docs/industry-config.schema.json)
 
+## Looking for the classic Meridian City demo?
+
+The pre-rewrite demo (fixed city backend: `citizen-service`, `service-dispatch`,
+`city-operations`, `commerce-service`, `billing-service`, ...) is preserved as
+release **v1.0.0**, on the `release/v1` branch. Its chart is pinned to the images CI
+built for that code, so it keeps working even though `:latest` now points at this
+platform's images.
+
+**New install of the classic demo:**
+
+```bash
+git clone https://github.com/elandsness/meridian-city.git
+cd meridian-city
+git checkout v1.0.0        # or: git checkout release/v1
+```
+
+Then follow the README in that checkout. Its install steps are unchanged.
+
+**Already running a classic install?** Pin it to the v1 images before its pods next
+restart. The old chart pulls `:latest` with `imagePullPolicy: Always`, so a restarted
+pod would otherwise pull this platform's images and break. From a `v1.0.0` checkout:
+
+```bash
+helm upgrade <release> ./helm -n <namespace> --reuse-values \
+  --set global.imageTag=25ebd0945bfe379cd1c9b0580be4eb9220653134 \
+  --set global.imagePullPolicy=IfNotPresent \
+  --set flightOps.image.tag=latest \
+  --set passengerService.image.tag=latest
+```
+
+`<release>` and `<namespace>` are your install's (`helm list -A` shows them).
+Industry configs written for v1 only work with v1, and configs for this platform
+only work here (see the breaking-change notice above).
+
 ## How it works
 
 | Layer | What it does |
