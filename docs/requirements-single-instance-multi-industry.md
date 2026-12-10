@@ -81,7 +81,7 @@ The ops dashboard gets a new **Demo Config Manager** tab. It is the only place i
 
 **Remove**
 
-- **FR-1.11** **Remove** asks for confirmation, then: stops the industry's generators; deletes its Dynatrace objects (FR-2); deletes its rows from every service's tables; and drops it from the list and the portal's industry picker.
+- **FR-1.11** **Remove** asks for confirmation, then: stops the industry's generators; deletes its Dynatrace objects (FR-2); deletes its rows from every industry-scoped table; and drops it from the list and the portal's industry picker. Customer accounts are kept (FR-5.11).
 - **FR-1.12** The last loaded config cannot be removed. The primary config cannot be removed until another config is made primary.
 
 **API** (proxied through `/api/v1/demo-control/`, snake_case per `docs/API_CONVENTIONS.md`)
@@ -168,12 +168,25 @@ Configs live in Postgres, owned by `demo-control-api`. Every consumer polls a si
 
 Every business table gets an `industry_id` column, and every query is scoped by it.
 
-- **FR-5.1 Columns.** Flyway migrations add `industry_id VARCHAR(64) NOT NULL` to the business tables in the `entities`, `workflow`, `journey` and `transaction` schemas, including `entities.entity_event`. The `identity` schema stays global: customer accounts are not scoped per industry, so one account can log in to any loaded industry (Q2). Existing rows are backfilled with the install-time `industry.id`.
+- **FR-5.1 Columns.** Flyway migrations add `industry_id VARCHAR(64) NOT NULL` to the business tables in the `entities`, `workflow`, `journey` and `transaction` schemas, including `entities.entity_event`. The `identity` schema stays global (see Global customer pool below). Existing rows are backfilled with the install-time `industry.id`.
 - **FR-5.2 Indexes.** Existing indexes are rebuilt with `industry_id` first, for example `(industry_id, entity_type, state, next_transition_at)`.
 - **FR-5.3 Scoping.** Every read and write is scoped by the industry in the request context. Unscoped queries are allowed only in the purge path (FR-5.6).
 - **FR-5.4 Routing.** The gateway and `entity-engine` resolve the owning service by `(industry_id, entity_type)` → `domain`. Two industries can use the same entity type name with different owners.
 - **FR-5.5 IDs.** New entity IDs are globally unique, so two industries cannot collide on the primary key.
 - **FR-5.6 Seed and purge.** After provisioning, the existing seed logic runs for that industry only and is idempotent. On removal, `demo-control-api` calls an internal purge endpoint on each data-owning service (`DELETE ... WHERE industry_id = ?`). Purge is idempotent and retried until every service confirms.
+
+**Global customer pool**
+
+All industries share one pool of customer accounts, held in the `identity` schema. An account belongs to the platform, not to an industry: any customer can log in to any loaded industry, and every industry's generators can use any customer. Only the business data a customer produces (requests, orders, journeys, entities) is scoped per industry.
+
+This is deliberate. The demo loop is: show a use case, get the prospect's feedback, adjust the config, upload it, and show the difference. With one pool, the same customer logs in before and after the change and in every industry, so the SE never has to manage industry-specific dummy users, re-seed accounts after an upload, or remember which login belongs to which skin. Removing or replacing an industry never touches the people in the demo, only that industry's data.
+
+- **FR-5.7 No industry on accounts.** `identity.identities`, `identity.accounts` and `identity.identity_events` get no `industry_id` column. Nothing records which industry an account was created in, and nothing needs to.
+- **FR-5.8 Login anywhere.** A customer who logs in under `?industry=a` gets the same JWT and identity id as under `?industry=b`. What they see is decided only by the request's `X-Meridian-Industry` header (FR-7.8).
+- **FR-5.9 Generators share the pool.** Every industry's generators pick owners from the same pool, so one customer can own entities in several industries at once. Each entity carries its own `industry_id`; the customer does not.
+- **FR-5.10 Customer refs cross industries.** A customer reference is the one link allowed to resolve outside an industry (the exception to FR-6.5). Every other link stays inside its industry.
+- **FR-5.11 Accounts outlive industries.** Removing an industry never deletes or changes accounts, including any created while that industry was being demoed. Its purge (FR-5.6) deletes only rows carrying its `industry_id`, which never includes `identity`.
+- **FR-5.12 Account telemetry is platform-scope.** Account events (signup, verification, activation, login) describe the shared pool, so they carry no `meridian.industry` and fall in no industry's Segment. They stay visible in the unsegmented view and filtered by this instance's namespace. The customer's industry-scoped actions (a request, an order, a journey) carry the industry as usual.
 
 ## 10. FR-6 Concurrent multi-industry generation
 
@@ -183,7 +196,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **FR-6.2 Context.** Every loop runs with its industry in context, so the calls, logs and Kafka messages it produces are tagged (FR-3).
 - **FR-6.3 Budgets.** The existing per-entity-type `generator` settings (`maxActive`, `intervalMs`, `strategy`) apply per industry. An instance-wide cap, `demoConfig.maxActiveEntities` (default 1000), limits the total. The largest shipped config (airport) totals 180 live entities across its generated types, so 1000 fits five of the larger configs with headroom. The Config Manager shows current usage against it and warns at upload if the new config would exceed it.
 - **FR-6.4 Fairness.** Loops are scheduled round-robin across industries. While total demand is under the cap, every industry reaches at least 90% of its configured spawn rate.
-- **FR-6.5 Coherence.** Links, refs and lookups resolve only within the same industry.
+- **FR-6.5 Coherence.** Links, refs and lookups resolve only within the same industry, except customer references, which use the global pool (FR-5.10).
 - **FR-6.6 Replace and remove.** On replace, live entities continue if their state still exists and are ended if it does not. On remove, spawning stops at the next poll and live entities are deleted by the purge (FR-5.6). No generation loop outlives its industry.
 
 ## 11. FR-7 QSP-based UI browsing
@@ -197,7 +210,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **FR-7.5 Full skin at runtime.** Theme, terminology, navigation and screens come from the fetched config, as `ConfigContext` does today. Document title and favicon are set from it.
 - **FR-7.6 RUM.** `public-portal` reads its industry's RUM tag settings from the fetched config and loads the RUM script at runtime, before rendering. nginx no longer injects a static RUM snippet into `public-portal`. The tag loads after the config fetch, so the first page load may be timed from when the tag starts rather than from navigation start; this is accepted for demos.
 - **FR-7.7 Ops dashboard.** Command Center and Demo Control render the QSP industry. The Demo Config Manager tab is the same for every industry. A header switcher changes the QSP only.
-- **FR-7.8 Login.** Operator credentials (`demo`/`dynatrace`) work in every industry. Customer accounts are global: one account can log in to any loaded industry, and its business records are scoped per industry by the request's industry (FR-5.1).
+- **FR-7.8 Login.** Operator credentials (`demo`/`dynatrace`) work in every industry. Customer accounts are global: one account can log in to any loaded industry, and what it sees is that industry's data (FR-5.8).
 
 ## 12. FR-8 Security and operations
 
@@ -217,7 +230,8 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 | `public-portal` | QSP config fetch, picker, header injection, router QSP preservation, runtime loading of the industry's RUM tag |
 | `api-gateway` | Operator role check; forward and validate `X-Meridian-Industry`; per-request domain routing; route for `/api/v1/industries/{id}/config` and `/industry-assets/` |
 | `entity-engine` ×2 | Reloadable per-industry definitions; per-industry scheduler loops; `industry_id` scoping; purge endpoint |
-| `identity-`, `workflow-`, `transaction-`, `journey-service` | `industry_id` columns and scoping; header propagation; purge endpoint |
+| `identity-service` | No schema change (global pool, FR-5.7); header propagation; account events stay platform-scope (FR-5.12) |
+| `workflow-`, `transaction-`, `journey-service` | `industry_id` columns and scoping; header propagation; purge endpoint |
 | `routing-`, `movement-`, `notification-service` | Per-industry config reload; header propagation |
 | `journey-service`, `traffic-bot`, `iot-simulator` | Per-industry generator loops |
 | `analytics-service`, `ai-service` | Per-industry KPIs, funnels and chat prompts; `meridian.industry` span attribute |
@@ -236,6 +250,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **AC-8 Uninstall.** `helm uninstall` removes every Dynatrace object for this instance, across all its industries, and nothing belonging to other instances.
 - **AC-9 Auth.** A customer JWT gets 403 on every `/api/v1/demo-control/` endpoint.
 - **AC-10 RUM.** Sessions from `?industry=a` land in industry A's RUM frontend and sessions from `?industry=b` in B's. Removing an industry deletes its frontend.
+- **AC-11 Global pool.** One customer logs in under two industries and sees only that industry's data in each. Both industries' generators create entities owned by that customer. Removing one industry leaves the account and the other industry's data intact.
 
 ## 15. Rollout
 
@@ -245,7 +260,7 @@ Phase 0 proves the riskiest assumption, that Segments can split OneAgent traces 
 flowchart TB
     P0["<b>Phase 0 · Spike</b><br/>Header → OneAgent request attribute → span field → Segment<br/>Bizevent provider from a field, with two hardcoded industries"] --> G0{{"Segment filters<br/>traces + bizevents"}}
     G0 --> P1["<b>Phase 1 · Config Manager and provisioning</b><br/>Config store, upload / list / remove API and tab, server-side validator<br/>Provisioner split into scopes, run as a Job; Segment create and delete<br/>Operator role check; Helm install bootstraps the first config"] --> G1{{"AC-2, AC-8, AC-9"}}
-    G1 --> P2["<b>Phase 2 · Multi-industry runtime</b><br/>industry_id columns and scoping; hot-load in every consumer<br/>Per-industry generator loops; header propagation; purge on remove"] --> G2{{"AC-4, AC-5, AC-6"}}
+    G1 --> P2["<b>Phase 2 · Multi-industry runtime</b><br/>industry_id columns and scoping; hot-load in every consumer<br/>Per-industry generator loops; header propagation; purge on remove"] --> G2{{"AC-4, AC-5, AC-6, AC-11"}}
     G1 --> P3["<b>Phase 3 · QSP UI</b><br/>Runtime config fetch, picker, router QSP, per-industry RUM tag, switcher<br/>Starts alongside Phase 2 once the FR-1 API is frozen"] --> G3{{"AC-1, AC-7"}}
     G2 --> P4["<b>Phase 4 · Soak and docs</b><br/>24 h two-industry soak on the shared tenant<br/>Authoring kit and dynatrace-config-guide updated for the upload flow"]
     G3 --> P4
@@ -270,7 +285,7 @@ Phases 0 to 2 can be tested with curl and the Dynatrace UI alone. Phase 3 runs i
 ## 17. Open questions
 
 - [x] **Q1 Segments API and scopes.** Resolved: the Filter Segments platform API with `storage:filter-segments:read`, `:write` and `:share` (FR-2.3). Still open: the scopes the RUM frontend API needs (FR-2.9).
-- [x] **Q2 Customer identities.** Resolved: global. One customer account can log in to any loaded industry; business data is scoped per industry (FR-5.1, FR-7.8).
+- [x] **Q2 Customer identities.** Resolved: one global customer pool shared by all industries; accounts are kept when an industry is removed (FR-5.7 to FR-5.12).
 - [x] **Q3 Fault scoping.** Resolved: platform-wide fault injection is acceptable for v1 (NG4).
 - [x] **Q4 Picker exposure.** Resolved: acceptable. An SE visiting the demo is guided to pick an industry, so the picker lists every loaded industry.
 - [x] **Q5 Service names.** Resolved: neutral names; no service naming rules are provisioned (NG2).
