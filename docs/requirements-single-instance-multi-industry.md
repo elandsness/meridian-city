@@ -116,6 +116,7 @@ Upload and removal run the same provisioner that deploys use today, `helm/files/
 - **FR-2.6 Idempotent.** Re-running provision for an industry updates its objects in place and deletes any of its flows that no longer exist in the config. Delete removes only objects carrying that `(hash, industry_id)` key.
 - **FR-2.7 Uninstall.** The pre-delete hook deletes every industry-scoped object for this instance's hash (matched by key prefix, so it does not need the database), then the instance objects. Other instances' objects and the shared logs-routing object are left alone, as today.
 - **FR-2.8 Install bootstrap.** `deploy.sh install` loads the Helm `industry:` block as the first config, marks it primary, and provisions it through the same industry-scope path.
+- **FR-2.9 RUM Application Provisioning.** On upload, the provisioner must call the Dynatrace Platform RUM API (`POST /platform/rum/v1/frontends`) to create/update a frontend application for the industry. This ensures the `industry` property is recognized and the agentless tag is correctly configured for that specific industry's URL and properties.
 
 ## 7. FR-3 Industry tagging and Segments
 
