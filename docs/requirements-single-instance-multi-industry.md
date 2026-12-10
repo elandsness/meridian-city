@@ -75,7 +75,7 @@ The ops dashboard gets a new **Admin** area, visible and usable only by the inst
 **List and browse**
 
 - **FR-1.7** A table lists every loaded config with: display name (`industry.company`), `industry.id`, entity type and flow counts, generator state with live entity count, Dynatrace status, Segment name, and who uploaded it and when.
-- **FR-1.8** Each row has **Open portal** and **Open command center** links, which open the two SPAs with `?industry=<id>`, plus a copy button for the Segment name.
+- **FR-1.8 The list is the picker.** Each industry's display name is a link that opens the portal with `?industry=<id>`. Each row also has an **Open command center** link and a copy button for the Segment name. There is no separate picker screen.
 - **FR-1.9 Default.** Exactly one config is the **default**, enforced in the database (a unique index on the default flag). At install it is the industry `deploy.sh` was run with (FR-2.8). The default is what a URL with no `?industry=`, or with a removed or unknown id, shows (FR-7.2). The admin can make any loaded config the default, which takes the flag off the previous one in the same transaction.
 - **FR-1.10** Each row has a **Download** action that returns the stored YAML.
 
@@ -225,7 +225,7 @@ Each generator runs one loop set per loaded industry, started and stopped on con
 - **FR-7.4 Navigation.** The router keeps `?industry=` on every route change, so deep links and refreshes are stable and two tabs can show two industries.
 - **FR-7.5 Full skin at runtime.** Theme, terminology, navigation and screens come from the fetched config, as `ConfigContext` does today. Document title and favicon are set from it.
 - **FR-7.6 RUM.** `public-portal` reads its industry's RUM tag settings from the fetched config and loads the RUM script at runtime, before rendering. nginx no longer injects a static RUM snippet into `public-portal`. The tag loads after the config fetch, so the first page load may be timed from when the tag starts rather than from navigation start; this is accepted for demos.
-- **FR-7.7 Ops dashboard.** Command Center and Demo Control render the QSP industry. The Demo Config Manager tab is the same for every industry. A header switcher changes the QSP only.
+- **FR-7.7 Ops dashboard.** Command Center and Demo Control render the QSP industry. The Demo Config Manager tab is the same for every industry. A header switcher, available to operators as well as the admin, lists the loaded industries and changes the QSP only. It is how operators move between industries, since the Industries tab is admin-only.
 - **FR-7.8 Login.** Operator credentials (`demo`/`dynatrace`) work in every industry. Customer accounts are global: one account can log in to any loaded industry, and what it sees is that industry's data (FR-5.8).
 
 ## 12. FR-8 Security and operations
