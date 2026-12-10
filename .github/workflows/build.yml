@@ -57,8 +57,37 @@ jobs:
         # `verify` (not `package -DskipTests`): unit tests must gate the image --
         # e.g. entity-engine's TransitionEvaluatorTest guards the 0%-baseline
         # business-exception contract that a compile-only build can't catch.
+        # Retry flags: Maven Central rate-limits shared GitHub runner IPs with
+        # HTTP 429, which used to fail these jobs at random. Back off and retry
+        # 429/503 instead of failing the build on the first refusal.
         working-directory: services/${{ matrix.service }}
-        run: mvn -B verify
+        run: >-
+          mvn -B verify
+          -Daether.connector.http.retryHandler.count=6
+          -Daether.connector.http.retryHandler.interval=10000
+          -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+
+      - name: Stage tested jar for the image build
+        # Each Java Dockerfile has a Maven stage named `build` whose jar the
+        # runtime stage takes with `COPY --from=build <dir>/target/*.jar`. In CI
+        # we hand that stage the jar `mvn verify` just built and tested (as the
+        # named build context `build`, which overrides the stage of that name),
+        # so the image build doesn't run Maven again inside Docker with an empty
+        # repository and re-download every dependency from Maven Central. That
+        # second download, six jobs in parallel on every push, is what kept
+        # getting rate-limited. Dockerfiles are unchanged, so local
+        # `docker build` still compiles from source.
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        working-directory: services/${{ matrix.service }}
+        run: |
+          src=$(grep -oE 'COPY --from=build [^ ]+' Dockerfile | awk '{print $3}')
+          if [ "$(printf '%s\n' "$src" | grep -c .)" -ne 1 ]; then
+            echo "::error::expected exactly one 'COPY --from=build' in Dockerfile, found: $src"; exit 1
+          fi
+          dest=".ci-build$(dirname "$src")"
+          mkdir -p "$dest"
+          cp target/*.jar "$dest"/
+          ls -l "$dest"
 
       - name: Log in to Docker Hub
         # Authenticated base-image pulls (eclipse-temurin, maven, node, python,
@@ -99,6 +128,7 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: services/${{ matrix.service }}
+          build-contexts: build=services/${{ matrix.service }}/.ci-build
           push: true
           tags: ${{ steps.tags.outputs.tags }}
 
