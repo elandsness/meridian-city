@@ -14,6 +14,8 @@ spec:
       app: ai-service
   template:
     metadata:
+      annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
       labels:
         app: ai-service
         {{- include "meridian.labels" . | nindent 8 }}
@@ -45,25 +47,20 @@ spec:
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "meridian.appSecret" . }}
-                  key: llm-openai-api-key
+                  name: {{ include "meridian.llmOpenaiSecretName" . }}
+                  key: {{ include "meridian.llmOpenaiSecretKey" . }}
             {{- end }}
             {{- if eq .Values.llm.provider "anthropic" }}
             - name: ANTHROPIC_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "meridian.appSecret" . }}
-                  key: llm-anthropic-api-key
+                  name: {{ include "meridian.llmAnthropicSecretName" . }}
+                  key: {{ include "meridian.llmAnthropicSecretKey" . }}
             {{- end }}
             {{- if eq .Values.llm.provider "local" }}
             - name: LOCAL_LLM_ENDPOINT
               value: {{ .Values.llm.local.endpoint | quote }}
             {{- end }}
-            # Fault injection
-            - name: FAULT_LLM_LATENCY_ENABLED
-              value: {{ .Values.aiService.faultInjection.llmLatencyEnabled | quote }}
-            - name: FAULT_LLM_LATENCY_SECONDS
-              value: {{ .Values.aiService.faultInjection.llmLatencySeconds | quote }}
             # Backend service URLs (for context-aware chatbot responses)
             - name: CITIZEN_SERVICE_URL
               value: "http://citizen-service:8081"

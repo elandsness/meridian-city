@@ -113,7 +113,18 @@ ensure_shared_operators() {
     info "Shared Strimzi operator present (${STRIMZI_RELEASE}/${STRIMZI_NAMESPACE})."
   else
     info "Installing shared Strimzi operator into '${STRIMZI_NAMESPACE}' (watchAnyNamespace=true)..."
+    # Pinned, not "latest at install time": this operator is installed ONCE per
+    # cluster and never touched again by this script (the `helm status` check
+    # above just skips reinstalling it), so an unpinned version only reflects
+    # whatever was current the day someone first ran `deploy.sh install` --
+    # confirmed live: this cluster's Strimzi sat at 1.1.0 since 2026-06-29,
+    # carrying known CVEs (Jetty CVE-2026-10051, Log4j CVE-2026-49844) in its
+    # bundled entity-operator image the whole time. Bump this value deliberately
+    # when a newer patched release is needed; `helm upgrade strimzi ...
+    # --version <new>` applies it to the running cluster (triggers a rolling
+    # restart of every managed Kafka cluster).
     helm upgrade --install "$STRIMZI_RELEASE" strimzi/strimzi-kafka-operator \
+      --version 1.3.1 \
       --namespace "$STRIMZI_NAMESPACE" --create-namespace \
       --set watchAnyNamespace=true --wait --timeout 5m
     success "Strimzi operator ready."
@@ -166,15 +177,103 @@ add_repos() {
 # CNPG/Strimzi/OTel operator Deployments. Used to pull fresh :latest images on
 # upgrade and to (re)trigger OneAgent injection.
 restart_app_workloads() {
+  # A deployment that something else (e.g. semantic-seed.py's ticker-regeneration
+  # step, or a manual restart) already restarted in the last second makes kubectl
+  # fail just that one patch ("restart has already been triggered within the past
+  # second") while still restarting every other match -- that's not a real
+  # failure (the deployment WAS just restarted, by definition), so it must not
+  # abort the rest of this script under set -e.
   kubectl rollout restart deployment -n "$NAMESPACE" \
-    -l 'app.kubernetes.io/part-of=meridian-city-platform'
-  sleep 10  # let the rollout begin so we wait on the new pods, not the old ready ones
-  kubectl wait pods \
-    --for=condition=ready \
-    --selector='app.kubernetes.io/part-of=meridian-city-platform' \
-    -n "$NAMESPACE" \
-    --timeout=600s 2>/dev/null \
-    || warn "Pods still settling after restart — check: ./scripts/deploy.sh status"
+    -l 'app.kubernetes.io/part-of=meridian-city-platform' \
+    || warn "One or more deployments were already restarted moments ago by something else — continuing."
+  # Wait on each Deployment's rollout, not on every labelled pod: a dead pod left
+  # behind by an old ReplicaSet (Evicted / Init:Error, phase Failed) carries the
+  # same labels but can never become ready, so `kubectl wait pods --for=ready`
+  # always burned its full timeout and then reported the upgrade as unsettled.
+  local deploys stuck=()
+  deploys=$(kubectl get deployments -n "$NAMESPACE" \
+    -l 'app.kubernetes.io/part-of=meridian-city-platform' -o name 2>/dev/null)
+  for d in $deploys; do
+    kubectl rollout status "$d" -n "$NAMESPACE" --timeout=600s >/dev/null 2>&1 || stuck+=("${d#deployment.apps/}")
+  done
+  if [[ ${#stuck[@]} -gt 0 ]]; then
+    warn "Still rolling out after 10m: ${stuck[*]} — check: ./scripts/deploy.sh status"
+  fi
+}
+
+# Clean up old ReplicaSets, failed Jobs, and orphaned pods from previous deployments.
+# Keeps the 2 most recent ReplicaSets per deployment for rollback, deletes the rest.
+# Also removes old hook Jobs that have completed or failed.
+cleanup_old_resources() {
+  info "Cleaning up old resources..."
+
+  # Delete old ReplicaSets (keep 2 most recent per Deployment for quick rollback).
+  # Group by the RS's actual owning Deployment (ownerReferences[0].name), NOT by
+  # the app.kubernetes.io/instance label -- that label holds the Helm RELEASE
+  # name and is identical across every ReplicaSet in the namespace, so the old
+  # `-l app.kubernetes.io/instance=$owner` lookup here never matched anything
+  # (an owner like "api-gateway" never equals the release's instance label
+  # "meridian-<hash>"), `count` was always 0, and this loop silently deleted
+  # nothing on every single upgrade -- every Deployment's old ReplicaSets piled
+  # up forever. Confirmed live: a single instance accumulated 133 ReplicaSets
+  # (down to 46 after a one-off manual cleanup) despite this function having
+  # run on every upgrade.
+  local rs_deleted=0
+  local rs_data
+  rs_data=$(kubectl get rs -n "$NAMESPACE" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.ownerReferences[0].name}{"\t"}{.metadata.creationTimestamp}{"\n"}{end}' 2>/dev/null)
+  local to_delete
+  to_delete=$(printf '%s\n' "$rs_data" | awk -F'\t' '$2 != ""' | sort -t $'\t' -k2,2 -k3,3 | awk -F'\t' '
+    { count[$2]++; rows[$2 SUBSEP count[$2]] = $1 }
+    END {
+      for (o in count) {
+        n = count[o]
+        if (n > 2) { for (i = 1; i <= n - 2; i++) print rows[o SUBSEP i] }
+      }
+    }')
+  while IFS= read -r rs; do
+    [[ -n "$rs" ]] || continue
+    kubectl delete rs "$rs" -n "$NAMESPACE" --ignore-not-found 2>/dev/null && ((rs_deleted++))
+  done <<< "$to_delete"
+  [[ $rs_deleted -gt 0 ]] && info "  Deleted $rs_deleted old ReplicaSets."
+
+  # Delete failed hook Jobs (storage-class-setup, etc) that have status 'Error' or 'Failed'.
+  # These hook jobs run once at install and can accumulate if install is retried.
+  # NOTE: `status.failed` is not a supported field-selector for Jobs -- the API
+  # server rejects it outright ("field label \"status.failed\" not supported for
+  # Job"), so the old `--field-selector status.failed=1` version of this loop
+  # always errored (silenced by 2>/dev/null) and never deleted anything. Filter
+  # on the Job's actual status.failed count from JSON instead.
+  local job_deleted=0
+  for job in $(kubectl get jobs -n "$NAMESPACE" \
+      -o jsonpath='{range .items[?(@.status.failed>0)]}{.metadata.name}{"\n"}{end}' 2>/dev/null); do
+    kubectl delete job "$job" -n "$NAMESPACE" --ignore-not-found 2>/dev/null && ((job_deleted++))
+  done
+  [[ $job_deleted -gt 0 ]] && info "  Deleted $job_deleted failed Jobs."
+
+  # Delete dead pods. Kubernetes only garbage-collects terminated pods past
+  # --terminated-pod-gc-threshold (12500), so Evicted / Init:Error pods otherwise
+  # pile up forever. (Comma-separated field selectors are ANDed, so the old
+  # `status.phase=Failed,status.phase=Succeeded` matched nothing.)
+  #   - Failed pods owned by a ReplicaSet/DaemonSet/StatefulSet: their controller
+  #     already replaced them -- safe to delete. Failed Job pods are left to the
+  #     failed-Job cleanup above.
+  #   - Succeeded pods: only unowned ones (Job pods belong to their Job's history).
+  local pod_deleted=0
+  while IFS=$'\t' read -r pod owner; do
+    [[ -n "$pod" ]] || continue
+    [[ "$owner" == "Job" ]] && continue
+    kubectl delete pod "$pod" -n "$NAMESPACE" --ignore-not-found 2>/dev/null && ((pod_deleted++))
+  done < <(kubectl get pods -n "$NAMESPACE" --field-selector status.phase=Failed \
+             -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.ownerReferences[0].kind}{"\n"}{end}' 2>/dev/null)
+  while IFS=$'\t' read -r pod owner; do
+    [[ -n "$pod" && -z "$owner" ]] || continue
+    kubectl delete pod "$pod" -n "$NAMESPACE" --ignore-not-found 2>/dev/null && ((pod_deleted++))
+  done < <(kubectl get pods -n "$NAMESPACE" --field-selector status.phase=Succeeded \
+             -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.ownerReferences[0].kind}{"\n"}{end}' 2>/dev/null)
+  [[ $pod_deleted -gt 0 ]] && info "  Deleted $pod_deleted dead pods."
+
+  success "Cleanup complete."
 }
 
 # When llm.provider == "local", the chart deploys an in-cluster Ollama
@@ -208,11 +307,40 @@ ensure_local_llm_model() {
   fi
 }
 
+# Validate every -f/--values file passed on the command line against
+# docs/industry-config.schema.json before any of it reaches Helm. A
+# structurally-wrong industry config doesn't error when passed to
+# `helm -f` -- it just lands on keys nothing reads, and the chart's
+# default city config applies untouched. Catch that here instead.
+validate_values_files() {
+  local files=() prev=""
+  for arg in "$@"; do
+    case "$prev" in
+      -f|--values) files+=("$arg") ;;
+    esac
+    case "$arg" in
+      --values=*) files+=("${arg#--values=}") ;;
+    esac
+    prev="$arg"
+  done
+  [[ ${#files[@]} -eq 0 ]] && return 0
+  if ! command -v node &>/dev/null; then
+    warn "node not found -- skipping industry config validation for: ${files[*]}"
+    return 0
+  fi
+  if ! node "${SCRIPT_DIR}/validate-industry-config.mjs" "${files[@]}"; then
+    error "Industry config validation failed for: ${files[*]}"
+    error "Fix the errors above before deploying -- an invalid file silently contributes nothing to the deploy, it does not fail the way this just did."
+    exit 1
+  fi
+}
+
 install_or_upgrade() {
   local cmd="$1"
   shift
   local dt_enabled=false
 
+  validate_values_files "$@"
   check_prerequisites
   resolve_instance "$cmd"
 
@@ -276,6 +404,7 @@ install_or_upgrade() {
     info "Patched $otel_deploy: progressDeadlineSeconds=1800"
   ) &
   patch_pid=$!
+  disown $patch_pid
 
   # Background progress reporter: prints a pod summary every 20s.
   # Loop condition checks that the parent script is still alive (kill -0 $$
@@ -300,6 +429,7 @@ install_or_upgrade() {
     done
   ) &
   progress_pid=$!
+  disown $progress_pid
 
   # Ensure the shared cluster-singleton operators (CloudNativePG + Strimzi) are
   # installed and ready BEFORE the instance install. They own the cluster-scoped
@@ -328,6 +458,7 @@ install_or_upgrade() {
     if helm upgrade --install dynatrace-operator dynatrace/dynatrace-operator \
          --namespace "$DYNATRACE_NAMESPACE" \
          --create-namespace \
+         --set csidriver.enabled=false \
          --wait --timeout 5m; then
       success "Dynatrace Operator ready in '$DYNATRACE_NAMESPACE'."
       # The operator just registered the DynaKube CRD; flush the shared discovery
@@ -360,6 +491,19 @@ install_or_upgrade() {
     info "This instance will own cluster monitoring (Log Module + ActiveGate) for the cluster."
   fi
 
+  # Auto-detect image tag for branch deploys. On main the default :latest is used.
+  # On any other branch, CI pushes a floating branch-<safe-ref> tag that always
+  # points to the latest build for that branch -- no SHA to look up or pass manually.
+  local branch_args=()
+  local current_branch
+  current_branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+  if [[ -n "$current_branch" && "$current_branch" != "main" && "$current_branch" != "HEAD" ]]; then
+    local safe_ref
+    safe_ref=$(printf '%s' "$current_branch" | tr -c 'a-zA-Z0-9' '-')
+    branch_args=(--set "global.imageTag=branch-${safe_ref}" --set "global.imagePullPolicy=Always")
+    info "Branch '${current_branch}' — using image tag: branch-${safe_ref}"
+  fi
+
   info "Running: helm $cmd $RELEASE_NAME ..."
   # --wait is intentionally omitted: Java services crash-loop until DB is ready,
   # which would deadlock the post-install hooks. The shared operators are already
@@ -371,6 +515,7 @@ install_or_upgrade() {
     --timeout 20m \
     --set global.instanceHash="$INSTANCE_HASH" \
     --set dynatrace.clusterMonitoring.enabled="$cluster_mon" \
+    "${branch_args[@]}" \
     "$@"
 
   # Helm has submitted resources and hooks are running. Wait for everything to converge.
@@ -419,7 +564,7 @@ install_or_upgrade() {
   # Seed demo data on a fresh install (idempotent — safe to re-run on upgrade too).
   echo ""
   info "Seeding demo data..."
-  if RELEASE_NAME="$RELEASE_NAME" NAMESPACE="$NAMESPACE" bash "${SCRIPT_DIR}/seed-data.sh"; then
+  if RELEASE_NAME="$RELEASE_NAME" NAMESPACE="$NAMESPACE" python3 "${SCRIPT_DIR}/semantic-seed.py"; then
     echo ""
   else
     warn "Seed data failed — platform is up but demo data may be missing."
@@ -439,6 +584,8 @@ install_or_upgrade() {
     info "Restarting app workloads to pull fresh :latest images..."
     restart_app_workloads
     success "App workloads restarted on fresh images."
+    echo ""
+    cleanup_old_resources
   fi
 
   # OneAgent injection happens at pod creation, but on a fresh install the app
@@ -540,6 +687,16 @@ port_forward() {
     info "Port-forwards restart automatically when pods are replaced."
   fi
 
+  # Surface the external-trigger API key (auth.demoApiKey), if this instance has one
+  # set, so an SE can hand it to whatever external demo system they're wiring up —
+  # see api-gateway's x-demo-api-key header (services/api-gateway/src/routes/proxy.js).
+  local demo_api_key
+  demo_api_key=$(kubectl get secret "${RELEASE_NAME}-secrets" -n "$NAMESPACE" \
+    -o jsonpath='{.data.demo-api-key}' 2>/dev/null | base64 -d 2>/dev/null)
+  if [[ -n "$demo_api_key" ]]; then
+    info "  Demo API key    → ${demo_api_key}  (send as header: x-demo-api-key)"
+  fi
+
   # Build the set of port-forwards to run: the ClusterIP API services always,
   # plus any frontend that lacks an external LoadBalancer IP.
   local -a targets=()
@@ -624,7 +781,7 @@ case "${1:-}" in
   seed)
     shift
     resolve_instance seed
-    RELEASE_NAME="$RELEASE_NAME" NAMESPACE="$NAMESPACE" bash "${SCRIPT_DIR}/seed-data.sh" "$@"
+    RELEASE_NAME="$RELEASE_NAME" NAMESPACE="$NAMESPACE" python3 "${SCRIPT_DIR}/semantic-seed.py" "$@"
     ;;
   status)
     resolve_instance status

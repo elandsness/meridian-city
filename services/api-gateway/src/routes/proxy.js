@@ -1,189 +1,184 @@
-'use strict'
+"use strict"
 
 const { request: undiciRequest } = require('undici')
 const { v4: uuidv4 } = require('uuid')
 
-// Route table: maps URL prefix → { targetBase, serviceName, stripPrefix }
-// stripPrefix is what gets removed before forwarding
-function buildRouteTable (config) {
-  return [
-    {
-      prefix: '/api/v1/citizens',
-      target: config.CITIZEN_SERVICE_URL,
-      serviceName: 'citizen-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/service-requests',
-      target: config.CITIZEN_SERVICE_URL,
-      serviceName: 'citizen-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/dispatch',
-      target: config.SERVICE_DISPATCH_URL,
-      serviceName: 'service-dispatch',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/city',
-      target: config.CITY_OPERATIONS_URL,
-      serviceName: 'city-operations',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/assets',
-      target: config.CITY_OPERATIONS_URL,
-      serviceName: 'city-operations',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/incidents',
-      target: config.CITY_OPERATIONS_URL,
-      serviceName: 'city-operations',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/work-orders',
-      target: config.CITY_OPERATIONS_URL,
-      serviceName: 'city-operations',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/flights',
-      target: config.FLIGHT_OPS_URL,
-      serviceName: 'flight-ops',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/passengers',
-      target: config.PASSENGER_SERVICE_URL,
-      serviceName: 'passenger-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/analytics',
-      target: config.ANALYTICS_SERVICE_URL,
-      serviceName: 'analytics-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/kpis',
-      target: config.ANALYTICS_SERVICE_URL,
-      serviceName: 'analytics-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/funnels',
-      target: config.ANALYTICS_SERVICE_URL,
-      serviceName: 'analytics-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/chat',
-      target: config.AI_SERVICE_URL,
-      serviceName: 'ai-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/notifications',
-      target: config.NOTIFICATION_SERVICE_URL,
-      serviceName: 'notification-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/messages',
-      target: config.NOTIFICATION_SERVICE_URL,
-      serviceName: 'notification-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/store',
-      target: config.COMMERCE_SERVICE_URL,
-      serviceName: 'commerce-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/billing',
-      target: config.BILLING_SERVICE_URL,
-      serviceName: 'billing-service',
-      requiresAuth: false,
-    },
-    {
-      prefix: '/api/v1/devices',
-      target: config.TELEMETRY_PROCESSOR_URL,
-      serviceName: 'telemetry-processor',
-      requiresAuth: false,
-    },
-    {
-      // Public transit map data (lives in demo-control-api, but unauthenticated and
-      // forwarded verbatim — the portal home page renders it for logged-out visitors).
-      prefix: '/api/v1/transit',
-      target: config.DEMO_CONTROL_API_URL,
-      serviceName: 'demo-control',
-      requiresAuth: false,
-    },
-    {
-      // demo-control strips /api/v1/demo-control and forwards as /api/v1/<remainder>
-      prefix: '/api/v1/demo-control',
-      target: config.DEMO_CONTROL_API_URL,
-      serviceName: 'demo-control',
-      requiresAuth: true,
-      rewritePrefix: '/api/v1',
-    },
-  ]
+class RouteResolver {
+  constructor(config) {
+    this.config = config;
+    
+    this.systemRoutes = [
+      {
+        prefix: '/api/v1/auth',
+        target: config.IDENTITY_SERVICE_URL,
+        serviceName: 'identity-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/identity',
+        target: config.IDENTITY_SERVICE_URL,
+        serviceName: 'identity-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/workflow',
+        target: config.WORKFLOW_SERVICE_URL,
+        serviceName: 'workflow-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/service-requests',
+        target: config.WORKFLOW_SERVICE_URL,
+        serviceName: 'workflow-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/transaction',
+        target: config.TRANSACTION_SERVICE_URL,
+        serviceName: 'transaction-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/journeys',
+        target: config.JOURNEY_SERVICE_URL,
+        serviceName: 'journey-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/iot',
+        target: config.IOT_SIMULATOR_URL,
+        serviceName: 'iot-simulator',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/chat',
+        target: config.AI_SERVICE_URL,
+        serviceName: 'ai-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/news',
+        target: config.NEWS_TICKER_SERVICE_URL,
+        serviceName: 'news-ticker-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/weather',
+        target: config.WEATHER_SERVICE_URL,
+        serviceName: 'weather-service',
+        requiresAuth: false,
+      },
+      {
+        prefix: '/api/v1/demo-control',
+        target: config.DEMO_CONTROL_API_URL,
+        serviceName: 'demo-control',
+        requiresAuth: true,
+        allowApiKey: true,
+        rewritePrefix: '/api/v1',
+      },
+      {
+        prefix: '/api/v1/messages',
+        target: config.NOTIFICATION_SERVICE_URL,
+        serviceName: 'notification-service',
+        requiresAuth: false,
+      },
+    ]
+
+    this.domainMap = {
+      'customer': 'CUSTOMER_ENTITY_SERVICE_URL',
+      'ops': 'OPS_ENTITY_SERVICE_URL',
+      'journey': 'JOURNEY_SERVICE_URL',
+      'identity': 'IDENTITY_SERVICE_URL'
+    }
+  }
+
+  resolve(path) {
+    const systemMatch = this.systemRoutes.find(r => path.startsWith(r.prefix));
+    if (systemMatch) return systemMatch;
+
+    let entityType = null;
+    let isDirectPath = false;
+
+    if (path.startsWith('/api/v1/entities/')) {
+      entityType = path.replace('/api/v1/entities/', '').split('/')[0];
+    } else if (path.startsWith('/api/v1/')) {
+      const parts = path.replace('/api/v1/', '').split('/');
+      if (parts.length > 0 && parts[0]) {
+        entityType = parts[0];
+        isDirectPath = true;
+      }
+    }
+
+    if (entityType && this.config.industryConfig?.entities?.[entityType]) {
+      const entityDef = this.config.industryConfig.entities[entityType];
+      const domain = entityDef.domain;
+      const targetKey = this.domainMap[domain];
+      const target = this.config[targetKey];
+
+      if (target) {
+        return {
+          prefix: isDirectPath ? `/api/v1/${entityType}` : `/api/v1/entities/${entityType}`,
+          target: target,
+          serviceName: domain + '-service',
+          requiresAuth: false,
+          rewritePrefix: this.getRewritePrefix(domain, entityType)
+        };
+      }
+    }
+
+    return null;
+  }
+
+  getRewritePrefix(domain, type) {
+    if (domain === 'journey') return '/api/v1/journeys';
+    if (domain === 'identity') return '/api/v1/identity';
+    return undefined; 
+  }
 }
 
-// Build merged headers for the upstream request
 function buildUpstreamHeaders (originalHeaders, requestId) {
   const headers = Object.assign({}, originalHeaders)
-
-  // Remove hop-by-hop headers
   delete headers['host']
   delete headers['connection']
   delete headers['transfer-encoding']
-  // Drop the original content-length: the body is re-serialized below, so its
-  // byte length may differ. Let undici recompute it from the outgoing body.
   delete headers['content-length']
-
+  headers['connection'] = 'close'
   headers['x-request-id'] = requestId
   headers['x-meridian-gateway'] = 'true'
-
   return headers
 }
 
 async function proxyRoutes (fastify, opts) {
   const config = opts.config
-  const routeTable = buildRouteTable(config)
+  const resolver = new RouteResolver(config)
 
-  // Register a wildcard route for all /api/v1/* traffic not handled by auth routes
   fastify.route({
     method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
     url: '/api/v1/*',
     preHandler: async (request, reply) => {
       const path = request.url.split('?')[0]
-      const route = routeTable.find(r => path.startsWith(r.prefix))
-      if (route && route.requiresAuth) {
-        return fastify.authenticateOps(request, reply)
+      const route = resolver.resolve(path)
+      if (!route || !route.requiresAuth) return
+
+      if (route.allowApiKey && config.DEMO_API_KEY && request.headers['x-demo-api-key'] === config.DEMO_API_KEY) {
+        return
       }
+      return fastify.authenticateOps(request, reply)
     },
     handler: async (request, reply) => {
       const rawUrl = request.url
       const path = rawUrl.split('?')[0]
       const queryString = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : ''
 
-      // Find matching route
-      const route = routeTable.find(r => path.startsWith(r.prefix))
+      const route = resolver.resolve(path)
 
       if (!route) {
         return reply.code(404).send({ error: 'No upstream route configured for this path' })
       }
 
-      // Build upstream path
       let upstreamPath
       if (route.rewritePrefix !== undefined) {
-        // Strip the route prefix and prepend the rewritePrefix
-        const remainder = path.slice(route.prefix.length) // e.g. "" or "/some/thing"
+        const remainder = path.slice(route.prefix.length)
         upstreamPath = route.rewritePrefix + remainder
       } else {
         upstreamPath = path
@@ -199,16 +194,8 @@ async function proxyRoutes (fastify, opts) {
 
       const upstreamHeaders = buildUpstreamHeaders(request.headers, requestId)
 
-      // Determine whether to send a body
       const methodsWithBody = ['POST', 'PUT', 'PATCH']
       const sendBody = methodsWithBody.includes(request.method.toUpperCase())
-
-      // Fastify has already parsed JSON bodies into a plain object; undici only
-      // accepts string/Buffer/stream, so re-serialize objects to JSON. Passing
-      // the raw object straight through makes undici throw, which surfaced as a
-      // 502 on every proxied POST (chat, create service request, etc.).
-      // Non-JSON / bodyless requests arrive as a Buffer (see the catch-all
-      // content-type parser in app.js) and are forwarded verbatim below.
       let upstreamBody
       if (sendBody && request.body != null) {
         if (typeof request.body === 'string' || Buffer.isBuffer(request.body)) {
@@ -228,8 +215,6 @@ async function proxyRoutes (fastify, opts) {
         })
 
         reply.code(upstreamResponse.statusCode)
-
-        // Forward relevant response headers
         const skipHeaders = new Set(['transfer-encoding', 'connection', 'keep-alive'])
         for (const [key, value] of Object.entries(upstreamResponse.headers)) {
           if (!skipHeaders.has(key.toLowerCase())) {
@@ -237,7 +222,6 @@ async function proxyRoutes (fastify, opts) {
           }
         }
 
-        // Stream body back
         return reply.send(upstreamResponse.body)
       } catch (err) {
         request.log.error(

@@ -26,6 +26,7 @@ token + apps base URL are available.
 # =========================================================================== #
 # PROVISION — post-install / post-upgrade
 # =========================================================================== #
+{{- if not .Values.dynatrace.businessConfig.platformTokenExistingSecret }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -34,12 +35,10 @@ metadata:
   labels:
     {{- include "meridian.labels" . | nindent 4 }}
   annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "3"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 type: Opaque
 stringData:
   platform-token: {{ $bc.platformToken | quote }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -49,9 +48,6 @@ metadata:
   labels:
     {{- include "meridian.labels" . | nindent 4 }}
   annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "3"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 data:
   provision.py: |
 {{ .Files.Get "files/provision-dynatrace-business-config.py" | indent 4 }}
@@ -64,10 +60,7 @@ metadata:
   labels:
     {{- include "meridian.labels" . | nindent 4 }}
   annotations:
-    "helm.sh/hook": post-install,post-upgrade
     # Only talks to the Dynatrace API; no in-cluster operator dependency.
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   ttlSecondsAfterFinished: 300
   backoffLimit: 3
@@ -75,6 +68,8 @@ spec:
     metadata:
       labels:
         {{- include "meridian.labels" . | nindent 8 }}
+      annotations:
+        "dynatrace.com/instrumentation": "false"
     spec:
       restartPolicy: Never
       containers:
@@ -89,8 +84,8 @@ spec:
             - name: DT_PLATFORM_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ $provName }}
-                  key: platform-token
+                  name: {{ include "meridian.dynatracePlatformTokenSecretName" . }}
+                  key: {{ include "meridian.dynatracePlatformTokenSecretKey" . }}
             - name: DT_EVENT_PROVIDER
               value: {{ $provider | quote }}
             - name: DT_LOG_NAMESPACE
@@ -103,6 +98,8 @@ spec:
               value: {{ .Values.industry.dynatrace.flowLabels | default dict | toJson | quote }}
             - name: DT_FLOWS
               value: {{ .Values.industry.dynatrace.flows | default list | toJson | quote }}
+            - name: DT_ENTITY_CONFIG
+              value: {{ .Values.industry.entities | default dict | toJson | quote }}
           volumeMounts:
             - name: scripts
               mountPath: /scripts
@@ -120,6 +117,7 @@ spec:
 # DT_ACTION=delete). Its own Secret/ConfigMap are rendered fresh at uninstall
 # time because the provision set's hooks are deleted after they succeed.
 # =========================================================================== #
+{{- if not .Values.dynatrace.businessConfig.platformTokenExistingSecret }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -130,10 +128,10 @@ metadata:
   annotations:
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "0"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
 type: Opaque
 stringData:
   platform-token: {{ $bc.platformToken | quote }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -145,7 +143,6 @@ metadata:
   annotations:
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "0"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
 data:
   provision.py: |
 {{ .Files.Get "files/provision-dynatrace-business-config.py" | indent 4 }}
@@ -160,7 +157,6 @@ metadata:
   annotations:
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "1"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
 spec:
   ttlSecondsAfterFinished: 120
   # Generous like the provision Job's backoffLimit: GKE Autopilot can need to
@@ -179,6 +175,8 @@ spec:
     metadata:
       labels:
         {{- include "meridian.labels" . | nindent 8 }}
+      annotations:
+        "dynatrace.com/instrumentation": "false"
     spec:
       restartPolicy: Never
       containers:
@@ -194,8 +192,8 @@ spec:
             - name: DT_PLATFORM_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ $deprovName }}
-                  key: platform-token
+                  name: {{ include "meridian.dynatracePlatformTokenSecretName" . }}
+                  key: {{ include "meridian.dynatracePlatformTokenSecretKey" . }}
             - name: DT_EVENT_PROVIDER
               value: {{ $provider | quote }}
             - name: DT_LOG_NAMESPACE
@@ -208,6 +206,8 @@ spec:
               value: {{ .Values.industry.dynatrace.flowLabels | default dict | toJson | quote }}
             - name: DT_FLOWS
               value: {{ .Values.industry.dynatrace.flows | default list | toJson | quote }}
+            - name: DT_ENTITY_CONFIG
+              value: {{ .Values.industry.entities | default dict | toJson | quote }}
           volumeMounts:
             - name: scripts
               mountPath: /scripts

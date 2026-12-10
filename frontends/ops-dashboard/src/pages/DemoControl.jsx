@@ -7,34 +7,17 @@ import {
   resetActiveScenario,
   resetAll,
   getFleetStatus,
-  resizeFleet,
-  injectAnomaly,
-  clearAnomalies,
+  resizeFleetType,
   getTrafficStatus,
   startTraffic,
   stopTraffic,
   burstTraffic,
   setJourneyEnabled,
+  purgeMessages,
 } from '../api/demo.js';
-import { getIncidents } from '../api/incidents.js';
-import { getDevices } from '../api/devices.js';
+import { getCommandCenterStatus } from '../api/commandCenter.js';
+import { getFaultGates, setFaultGate, clearFaultGate } from '../api/devices.js';
 import { DEMO_GUIDE } from '../data/demoGuide.js';
-
-// Simulator-supported anomaly types per device category (matches the iot-simulator
-// device.AnomalyType vocabulary), so the injected type maps 1:1 with no fallback.
-const ANOMALY_TYPES = {
-  vehicle: [
-    { value: 'engine_overtemp', label: 'Engine overtemp' },
-    { value: 'high_speed', label: 'High speed' },
-  ],
-  building: [
-    { value: 'hvac_overtemp', label: 'HVAC overtemp' },
-  ],
-  machine: [
-    { value: 'high_vibration', label: 'High vibration' },
-    { value: 'high_error_rate', label: 'High error rate' },
-  ],
-};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -93,6 +76,8 @@ function SystemStatus({ status, onResetAll }) {
   const [confirm, setConfirm] = useState(false);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [purgeLoading, setPurgeLoading] = useState(false);
+  const [purgeResult, setPurgeResult] = useState(null);
 
   const activeScenario = status?.active_scenario?.name;
 
@@ -111,6 +96,19 @@ function SystemStatus({ status, onResetAll }) {
     } finally {
       setLoading(false);
       setConfirm(false);
+    }
+  }
+
+  async function handlePurgeMessages() {
+    setPurgeLoading(true);
+    setPurgeResult(null);
+    try {
+      await purgeMessages();
+      setPurgeResult({ ok: true });
+    } catch (err) {
+      setPurgeResult({ ok: false, error: err.response?.data?.message ?? err.message });
+    } finally {
+      setPurgeLoading(false);
     }
   }
 
@@ -133,6 +131,15 @@ function SystemStatus({ status, onResetAll }) {
         {confirm && (
           <span className="text-xs text-rose-400">Are you sure? Click again to confirm.</span>
         )}
+        <button
+          onClick={handlePurgeMessages}
+          disabled={purgeLoading}
+          title="Delete all messages from the database"
+          className="px-4 py-2 rounded-lg bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+        >
+          {purgeLoading ? '…' : '🗑 Purge Messages'}
+        </button>
+        <StatusMsg result={purgeResult} />
         <button
           onClick={handleResetAll}
           disabled={loading}
@@ -163,6 +170,7 @@ function filterParams(params, active) {
 
 function ScenarioRow({ sc, isActive, blocked, loading, result, activeParams, onStart, onStop }) {
   const params = Array.isArray(sc.params) ? sc.params : [];
+  const fixedTargets = Array.isArray(sc.fixed_targets) ? sc.fixed_targets : [];
   const clearCfg = sc.clear || { mode: 'manual', minutes: 5, min: 1, max: 30 };
 
   // Local control values; seeded from the active run's applied values (when this
@@ -237,24 +245,52 @@ function ScenarioRow({ sc, isActive, blocked, loading, result, activeParams, onS
       </div>
 
       <div className="mt-3 pt-3 border-t border-gray-800 space-y-2.5">
-        {params.map((p) => (
-          <div key={p.name} className="flex items-center gap-2">
-            <label className="text-xs text-gray-500 w-20">{p.label}</label>
-            <input
-              type="range"
-              min={p.min}
-              max={p.max}
-              step={p.step ?? 1}
-              value={values[p.name] ?? p.default}
-              disabled={disabled}
-              onChange={(e) => setValues((v) => ({ ...v, [p.name]: Number(e.target.value) }))}
-              className="w-36 accent-cyan-400 disabled:opacity-50"
-            />
-            <span className="text-xs text-gray-400 tabular-nums">
-              {values[p.name] ?? p.default}{p.unit}
-            </span>
+        {/* Services this failure always hits (hard-wired in config or auto-routed,
+            e.g. business exceptions -> the entity service that owns them). */}
+        {fixedTargets.length > 0 && (
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-gray-500 w-20">Targets</label>
+            <span className="text-xs font-mono text-gray-300">{fixedTargets.join(', ')}</span>
           </div>
-        ))}
+        )}
+        {params.map((p) =>
+          p.type === 'select' ? (
+            <div key={p.name} className="flex items-center gap-2">
+              <label className="text-xs text-gray-500 w-20">{p.label}</label>
+              {(p.options ?? []).length > 1 ? (
+                <select
+                  value={values[p.name] ?? p.default ?? ''}
+                  disabled={disabled}
+                  onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))}
+                  className="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs font-mono text-gray-200 disabled:opacity-50"
+                >
+                  {p.options.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-mono text-gray-300">{values[p.name] ?? p.default ?? '—'}</span>
+              )}
+            </div>
+          ) : (
+            <div key={p.name} className="flex items-center gap-2">
+              <label className="text-xs text-gray-500 w-20">{p.label}</label>
+              <input
+                type="range"
+                min={p.min}
+                max={p.max}
+                step={p.step ?? 1}
+                value={values[p.name] ?? p.default}
+                disabled={disabled}
+                onChange={(e) => setValues((v) => ({ ...v, [p.name]: Number(e.target.value) }))}
+                className="w-36 accent-cyan-400 disabled:opacity-50"
+              />
+              <span className="text-xs text-gray-400 tabular-nums">
+                {values[p.name] ?? p.default}{p.unit ? ` ${p.unit}`.replace(' %', '%') : ''}
+              </span>
+            </div>
+          )
+        )}
 
         <div className="flex items-center gap-2 flex-wrap">
           <label className="text-xs text-gray-500 w-20">Clear</label>
@@ -364,8 +400,117 @@ function ScenarioControlCard({ activeScenario }) {
 }
 
 // ---------------------------------------------------------------------------
-// Section 4: Fleet Management
+// Section 4: Fleet Management — fully generic over whatever device types the
+// industry config declares (industry.iot.deviceTypes), not a fixed vehicle/
+// building/machine set. Resize is per-type (iot-simulator only exposes
+// additive add + single remove, so the backend computes the delta). Fault
+// injection targets a whole device type's fault gate (iot-simulator's
+// ongoing, probabilistic {enabled, rate, magnitude} model) rather than a
+// one-shot single-device anomaly, which no longer has a backend endpoint.
 // ---------------------------------------------------------------------------
+function DeviceTypeRow({ deviceType, gate, onResize, onSetGate, onClearGate, resizing, gateLoading }) {
+  const [count, setCount] = useState(deviceType.currentCount);
+  const [rate, setRate] = useState(gate?.enabled ? Math.round(gate.rate * 100) : 30);
+  const [magnitude, setMagnitude] = useState(gate?.magnitude?.value ?? 50);
+
+  useEffect(() => {
+    setCount(deviceType.currentCount);
+  }, [deviceType.currentCount]);
+
+  const enabled = Boolean(gate?.enabled);
+
+  return (
+    <div className="rounded-lg bg-gray-800 border border-gray-700 p-4 space-y-3">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <p className="text-sm font-semibold text-white">
+          {deviceType.displayName}
+          {enabled && (
+            <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30">
+              Fault active
+            </span>
+          )}
+        </p>
+        <span className="text-xs text-gray-500">{deviceType.currentCount} active</span>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-gray-500">Count</label>
+          <div className="flex items-center gap-1">
+            <input
+              type="number"
+              min={0}
+              max={500}
+              value={count}
+              onChange={(e) => setCount(Math.max(0, Number(e.target.value)))}
+              className="w-20 bg-gray-700 border border-gray-600 rounded px-2 py-1 text-white text-sm text-center focus:outline-none focus:border-cyan-500"
+            />
+            <button
+              onClick={() => onResize(deviceType.type, count)}
+              disabled={resizing}
+              className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+            >
+              {resizing ? '…' : 'Apply'}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label className="text-xs text-gray-500 w-10">Rate</label>
+          <input
+            type="range"
+            min={5}
+            max={100}
+            step={5}
+            value={rate}
+            disabled={enabled}
+            onChange={(e) => setRate(Number(e.target.value))}
+            className="w-28 accent-rose-400 disabled:opacity-50"
+          />
+          <span className="text-xs text-gray-400 tabular-nums w-10">{rate}%</span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label className="text-xs text-gray-500 w-16">Deviation</label>
+          <input
+            type="range"
+            min={-100}
+            max={200}
+            step={10}
+            value={magnitude}
+            disabled={enabled}
+            onChange={(e) => setMagnitude(Number(e.target.value))}
+            className="w-28 accent-rose-400 disabled:opacity-50"
+          />
+          <span className="text-xs text-gray-400 tabular-nums w-10">{magnitude > 0 ? '+' : ''}{magnitude}%</span>
+        </div>
+
+        {enabled ? (
+          <button
+            onClick={() => onClearGate(deviceType.type)}
+            disabled={gateLoading}
+            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+          >
+            {gateLoading ? '…' : '■ Stop Fault'}
+          </button>
+        ) : (
+          <button
+            onClick={() => onSetGate(deviceType.type, {
+              enabled: true,
+              rate: rate / 100,
+              magnitude: { type: 'percent', value: magnitude },
+            })}
+            disabled={gateLoading}
+            className="px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+          >
+            {gateLoading ? '…' : '▶ Inject Fault'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function FleetCard() {
   const qc = useQueryClient();
   const { data: fleetStatus, isLoading } = useQuery({
@@ -373,220 +518,83 @@ function FleetCard() {
     queryFn: getFleetStatus,
     refetchInterval: 10_000,
   });
-  const { data: devicesData } = useQuery({
-    queryKey: ['devices'],
-    queryFn: getDevices,
-    refetchInterval: 15_000,
+  const { data: faultGatesData } = useQuery({
+    queryKey: ['iot-fault-gates'],
+    queryFn: getFaultGates,
+    refetchInterval: 10_000,
   });
-  const devices = Array.isArray(devicesData?.items)
-    ? devicesData.items
-    : Array.isArray(devicesData)
-    ? devicesData
-    : [];
 
-  const [vehicles, setVehicles] = useState(30);
-  const [buildings, setBuildings] = useState(15);
-  const [machines, setMachines] = useState(10);
-  const [resizeResult, setResizeResult] = useState(null);
-  const [resizeLoading, setResizeLoading] = useState(false);
+  const deviceTypes = Array.isArray(fleetStatus?.deviceTypes) ? fleetStatus.deviceTypes : [];
+  const gates = faultGatesData?.gates ?? {};
 
-  const [anomalyDeviceId, setAnomalyDeviceId] = useState('');
-  const [anomalyType, setAnomalyType] = useState('');
-  const [anomalyResult, setAnomalyResult] = useState(null);
-  const [anomalyLoading, setAnomalyLoading] = useState(false);
-  const [clearResult, setClearResult] = useState(null);
-  const [clearLoading, setClearLoading] = useState(false);
+  const [resizingType, setResizingType] = useState(null);
+  const [gateLoadingType, setGateLoadingType] = useState(null);
+  const [results, setResults] = useState({});
 
-  const selectedDevice = devices.find((d) => d.device_id === anomalyDeviceId) || null;
-  const typeOptions = ANOMALY_TYPES[selectedDevice?.category] || [];
-
-  function handleDeviceChange(id) {
-    setAnomalyDeviceId(id);
-    const dev = devices.find((d) => d.device_id === id);
-    const opts = ANOMALY_TYPES[dev?.category] || [];
-    setAnomalyType(opts.length ? opts[0].value : '');
-  }
-
-  useEffect(() => {
-    if (fleetStatus) {
-      setVehicles(fleetStatus.vehicles ?? 30);
-      setBuildings(fleetStatus.buildings ?? 15);
-      setMachines(fleetStatus.machines ?? 10);
-    }
-  }, [fleetStatus]);
-
-  async function handleResize() {
-    setResizeLoading(true);
-    setResizeResult(null);
+  async function handleResize(type, count) {
+    setResizingType(type);
+    setResults((r) => ({ ...r, [type]: null }));
     try {
-      await resizeFleet({ vehicles, buildings, machines });
-      setResizeResult({ ok: true });
+      await resizeFleetType(type, count);
+      setResults((r) => ({ ...r, [type]: { ok: true } }));
       qc.invalidateQueries({ queryKey: ['fleet-status'] });
     } catch (err) {
-      setResizeResult({ ok: false, error: err.response?.data?.message ?? err.message });
+      setResults((r) => ({ ...r, [type]: { ok: false, error: err.response?.data?.message ?? err.message } }));
     } finally {
-      setResizeLoading(false);
+      setResizingType(null);
     }
   }
 
-  async function handleInjectAnomaly() {
-    if (!selectedDevice || !anomalyType) return;
-    setAnomalyLoading(true);
-    setAnomalyResult(null);
+  async function handleSetGate(type, body) {
+    setGateLoadingType(type);
     try {
-      await injectAnomaly({
-        category: selectedDevice.category,
-        device_id: selectedDevice.device_id,
-        anomaly_type: anomalyType,
-      });
-      setAnomalyResult({ ok: true });
+      await setFaultGate(type, body);
+      qc.invalidateQueries({ queryKey: ['iot-fault-gates'] });
     } catch (err) {
-      setAnomalyResult({ ok: false, error: err.response?.data?.message ?? err.message });
+      setResults((r) => ({ ...r, [type]: { ok: false, error: err.response?.data?.message ?? err.message } }));
     } finally {
-      setAnomalyLoading(false);
+      setGateLoadingType(null);
     }
   }
 
-  async function handleClearAnomalies() {
-    setClearLoading(true);
-    setClearResult(null);
+  async function handleClearGate(type) {
+    setGateLoadingType(type);
     try {
-      await clearAnomalies();
-      setClearResult({ ok: true });
+      await clearFaultGate(type);
+      qc.invalidateQueries({ queryKey: ['iot-fault-gates'] });
     } catch (err) {
-      setClearResult({ ok: false, error: err.response?.data?.message ?? err.message });
+      setResults((r) => ({ ...r, [type]: { ok: false, error: err.response?.data?.message ?? err.message } }));
     } finally {
-      setClearLoading(false);
+      setGateLoadingType(null);
     }
-  }
-
-  function NumberInput({ label, value, setValue, min, max }) {
-    return (
-      <div className="flex flex-col gap-1">
-        <label className="text-xs text-gray-500">{label}</label>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => setValue((v) => Math.max(min, v - 1))}
-            className="w-7 h-7 rounded bg-gray-700 hover:bg-gray-600 text-white text-sm transition-colors"
-          >
-            −
-          </button>
-          <input
-            type="number"
-            value={value}
-            min={min}
-            max={max}
-            onChange={(e) => setValue(Math.min(max, Math.max(min, Number(e.target.value))))}
-            className="w-16 bg-gray-700 border border-gray-600 rounded px-2 py-1 text-white text-sm text-center focus:outline-none focus:border-cyan-500"
-          />
-          <button
-            onClick={() => setValue((v) => Math.min(max, v + 1))}
-            className="w-7 h-7 rounded bg-gray-700 hover:bg-gray-600 text-white text-sm transition-colors"
-          >
-            +
-          </button>
-        </div>
-      </div>
-    );
   }
 
   return (
     <SectionCard title="IoT Fleet Management">
-      {/* Current counts */}
-      {isLoading ? (
-        <p className="text-gray-500 text-sm">Loading fleet status…</p>
-      ) : (
-        <div className="flex gap-4 text-xs text-gray-400">
-          <span>Current: <span className="text-blue-400">{fleetStatus?.vehicles ?? '?'} vehicles</span></span>
-          <span><span className="text-green-400">{fleetStatus?.buildings ?? '?'} buildings</span></span>
-          <span><span className="text-orange-400">{fleetStatus?.machines ?? '?'} machines</span></span>
-        </div>
+      <p className="text-xs text-gray-500 -mt-1">
+        Resize any device type's population, or inject an ongoing probabilistic fault into a
+        type's metrics (pushes values outside their normal range so Dynatrace anomaly
+        detection has something real to react to).
+      </p>
+      {isLoading && <p className="text-gray-500 text-sm">Loading fleet status…</p>}
+      {!isLoading && deviceTypes.length === 0 && (
+        <p className="text-gray-500 text-sm">No device types configured for this industry.</p>
       )}
-
-      {/* Resize controls */}
-      <div className="flex flex-wrap items-end gap-4">
-        <NumberInput label="Vehicles (1–100)" value={vehicles} setValue={setVehicles} min={1} max={100} />
-        <NumberInput label="Buildings (1–50)" value={buildings} setValue={setBuildings} min={1} max={50} />
-        <NumberInput label="Machines (1–30)" value={machines} setValue={setMachines} min={1} max={30} />
-        <button
-          onClick={handleResize}
-          disabled={resizeLoading}
-          className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
-        >
-          {resizeLoading ? '…' : 'Apply'}
-        </button>
-        <StatusMsg result={resizeResult} />
-      </div>
-
-      <hr className="border-gray-800" />
-
-      {/* Anomaly injection */}
-      <div>
-        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">
-          Anomaly Injection
-        </p>
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-gray-500">Device</label>
-            <select
-              value={anomalyDeviceId}
-              onChange={(e) => handleDeviceChange(e.target.value)}
-              className="bg-gray-700 border border-gray-600 rounded px-2 py-1.5 text-white text-sm w-44 focus:outline-none focus:border-cyan-500"
-            >
-              <option value="">Select a device…</option>
-              {['vehicle', 'building', 'machine'].map((cat) => {
-                const inCat = devices.filter((d) => d.category === cat);
-                if (inCat.length === 0) return null;
-                return (
-                  <optgroup key={cat} label={`${cat[0].toUpperCase()}${cat.slice(1)}s`}>
-                    {inCat.map((d) => (
-                      <option key={d.device_id} value={d.device_id}>
-                        {d.device_id}
-                        {d.status && d.status !== 'ok' ? ` — ${d.status}` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                );
-              })}
-            </select>
+      <div className="space-y-3">
+        {deviceTypes.map((dt) => (
+          <div key={dt.type}>
+            <DeviceTypeRow
+              deviceType={dt}
+              gate={gates[dt.type]}
+              onResize={handleResize}
+              onSetGate={handleSetGate}
+              onClearGate={handleClearGate}
+              resizing={resizingType === dt.type}
+              gateLoading={gateLoadingType === dt.type}
+            />
+            <div className="mt-1"><StatusMsg result={results[dt.type]} /></div>
           </div>
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-gray-500">Anomaly Type</label>
-            <select
-              value={anomalyType}
-              onChange={(e) => setAnomalyType(e.target.value)}
-              disabled={!selectedDevice}
-              className="bg-gray-700 border border-gray-600 rounded px-2 py-1.5 text-white text-sm focus:outline-none focus:border-cyan-500 disabled:opacity-50"
-            >
-              {typeOptions.length === 0 ? (
-                <option value="">Select a device first</option>
-              ) : (
-                typeOptions.map((t) => (
-                  <option key={t.value} value={t.value}>{t.label}</option>
-                ))
-              )}
-            </select>
-          </div>
-          <button
-            onClick={handleInjectAnomaly}
-            disabled={anomalyLoading || !selectedDevice || !anomalyType}
-            className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
-          >
-            {anomalyLoading ? '…' : 'Inject Anomaly'}
-          </button>
-          <StatusMsg result={anomalyResult} />
-        </div>
-      </div>
-
-      <div className="flex items-center gap-3">
-        <button
-          onClick={handleClearAnomalies}
-          disabled={clearLoading}
-          className="px-4 py-2 rounded-lg bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
-        >
-          {clearLoading ? '…' : '🗑 Clear All Anomalies'}
-        </button>
-        <StatusMsg result={clearResult} />
+        ))}
       </div>
     </SectionCard>
   );
@@ -770,14 +778,21 @@ function LiveCounters() {
     refetchInterval: 5_000,
     retry: false,
   });
-  const { data: incData } = useQuery({
-    queryKey: ['incidents', 'open'],
-    queryFn: () => getIncidents({ status: 'open', limit: 100 }),
+  const { data: commandCenter } = useQuery({
+    queryKey: ['command-center'],
+    queryFn: getCommandCenterStatus,
     refetchInterval: 10_000,
     retry: false,
   });
 
-  const incidents = Array.isArray(incData) ? incData : incData?.incidents ?? [];
+  // Generic across every industry: sum the error-state count the command-center
+  // aggregator already computes per entity/journey flow, rather than hardcoding
+  // a specific "incident" entity type that only city/airport-style industries have.
+  const flows = Array.isArray(commandCenter?.flows) ? commandCenter.flows : [];
+  // errorCount is flows that ENDED in an error within the aggregator's recent
+  // window (windowMinutes), so it decays back to 0 after a failure stops.
+  const errorCount = flows.reduce((sum, f) => sum + (f.errorCount ?? 0), 0);
+  const errorWindow = flows.find((f) => f.windowMinutes)?.windowMinutes;
   const running = traffic?.running ?? traffic?.status === 'running';
   const rpm = traffic?.rpm_current ?? traffic?.rate_rpm ?? traffic?.rpm ?? 0;
   const completed = traffic?.journeys_completed ?? null;
@@ -788,7 +803,7 @@ function LiveCounters() {
     { label: 'Traffic', value: running ? 'Running' : 'Stopped', cls: running ? 'text-green-400' : 'text-gray-400' },
     { label: 'Requests / min', value: Math.round(rpm), cls: 'text-cyan-400' },
     { label: 'Journeys run', value: completed != null ? Number(completed).toLocaleString() : '—', cls: 'text-cyan-400' },
-    { label: 'Open incidents', value: incidents.length, cls: incidents.length > 0 ? 'text-rose-400' : 'text-gray-300' },
+    { label: errorWindow ? `Flow errors (last ${errorWindow}m)` : 'Flow errors', value: errorCount, cls: errorCount > 0 ? 'text-rose-400' : 'text-gray-300' },
   ];
 
   return (
@@ -850,6 +865,33 @@ function DemoGuideCard() {
 }
 
 // ---------------------------------------------------------------------------
+// External trigger API — lets an external demo-automation system call the same
+// scenario endpoints this panel uses, authenticated with a per-instance API key
+// instead of an operator login. See api-gateway's x-demo-api-key header.
+// ---------------------------------------------------------------------------
+function ExternalTriggerCard() {
+  return (
+    <SectionCard title="External Trigger API" defaultOpen={false}>
+      <p className="text-xs text-gray-400">
+        Any scenario below can also be triggered by an external system — useful for wiring
+        this demo up to something that fires events automatically. Call the gateway with an{' '}
+        <code className="text-gray-300 font-mono">x-demo-api-key</code> header instead of
+        logging in as the operator. The key for this instance is in its Helm secret — printed
+        by <code className="text-gray-300 font-mono">deploy.sh</code> when{' '}
+        <code className="text-gray-300 font-mono">auth.demoApiKey</code> is set, or readable via{' '}
+        <code className="text-gray-300 font-mono">kubectl get secret &lt;release&gt;-secrets</code>.
+      </p>
+      <div className="mt-3 space-y-1.5 font-mono text-xs text-gray-400">
+        <p>POST /api/v1/demo-control/scenarios/:id/start</p>
+        <p>DELETE /api/v1/demo-control/scenarios/active</p>
+        <p>POST /api/v1/demo-control/scenarios/reset-all</p>
+        <p>GET /api/v1/demo-control/scenarios — list available scenario ids</p>
+      </div>
+    </SectionCard>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Main DemoControl page
 // ---------------------------------------------------------------------------
 export default function DemoControl() {
@@ -893,6 +935,7 @@ export default function DemoControl() {
       <ScenarioControlCard activeScenario={demoStatus?.active_scenario} />
       <FleetCard />
       <TrafficCard />
+      <ExternalTriggerCard />
     </div>
   );
 }

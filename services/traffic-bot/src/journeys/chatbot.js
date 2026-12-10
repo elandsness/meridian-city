@@ -7,9 +7,11 @@
  * Each run sends one message — creates a `meridian.chat` LLM span visible in
  * Dynatrace AI Observability.
  *
- * Enabled by default at the lowest journey weight (see journeys/index.js) so a
- * steady `meridian.chat` baseline exists for the `llm-latency` demo scenario to
- * deviate from. Set SCENARIO_CHATBOT=false to disable if real LLM cost is a concern.
+ * OFF by default: every run is a real, paid LLM call. Turn it on from Demo
+ * Control's chat-traffic toggle (lasts until the pod restarts), or for every
+ * deploy with trafficBot.config.scenarios.chatbot: true (SCENARIO_CHATBOT=true).
+ * When on it runs at the lowest journey weight (see journeys/index.js), giving the
+ * `llm-latency` scenario a steady `meridian.chat` baseline to deviate from.
  *
  * Step:
  *   1. Send chat message  (POST /api/v1/chat)

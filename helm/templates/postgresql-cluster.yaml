@@ -8,15 +8,15 @@ metadata:
   labels:
     {{- include "meridian.labels" . | nindent 4 }}
   annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": hook-failed
 spec:
   instances: 1
   # CNPG auto-creates a minAvailable:1 PDB for the primary; on a single-instance
   # cluster that allows 0 evictions and blocks GKE node drains during maintenance.
   # Disabling lets the pod be evicted/rescheduled in maintenance windows.
   enablePDB: {{ .Values.postgresql.enablePDB }}
+  postgresql:
+    parameters:
+      {{- toYaml .Values.postgresql.parameters | nindent 6 }}
   bootstrap:
     initdb:
       database: {{ .Values.postgresql.auth.database }}
@@ -25,6 +25,9 @@ spec:
         name: {{ include "meridian.dbCredentialsSecret" . }}
   storage:
     size: {{ .Values.postgresql.storage.size }}
+    {{- with .Values.postgresql.storage.storageClassName }}
+    storageClassName: {{ . | quote }}
+    {{- end }}
   resources:
     {{- toYaml .Values.postgresql.resources | nindent 4 }}
 {{- end }}

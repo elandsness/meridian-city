@@ -1,7 +1,9 @@
 # =============================================================================
 # Meridian City Platform — Development / Local Overrides
 # =============================================================================
-# Apply on top of values.yaml for local development (kind / Docker Desktop):
+# Apply on top of values.yaml for local development (Rancher Desktop/k3s is the
+# verified path — see docs/setup-guide.md's "Local Development" section; kind /
+# Docker Desktop should also work since this only assumes a generic k8s cluster):
 #   ./scripts/deploy.sh install -f helm/values-dev.yaml -f helm/values-custom.yaml
 # deploy.sh generates a per-instance hash (release/namespace meridian-<hash>) and
 # installs the shared operators once. For a fixed local name, pin INSTANCE_HASH=dev.
@@ -29,9 +31,10 @@ trafficBot:
   config:
     requestsPerMinute: 10
     scenarios:
-      # On for local dev too: local typically targets in-cluster Ollama (no API
-      # cost), and it lets the llm-latency scenario be tested end-to-end locally.
-      chatbot: true
+      # Off like everywhere else: this overlay is layered with values-custom.yaml,
+      # which may point at a paid LLM. With in-cluster Ollama (free), set true to
+      # test the llm-latency scenario end to end, or use Demo Control's toggle.
+      chatbot: false
 
 # Smaller resource footprints for local clusters
 postgresql:

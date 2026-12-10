@@ -8,8 +8,8 @@ export const DEMO_GUIDE = [
     shows: 'End-to-end PurePath across the service chain.',
     steps: [
       'Start traffic, or submit a service request in the public portal.',
-      'Dynatrace → Distributed traces: open a request hitting city-operations.',
-      'Walk the waterfall: api-gateway → citizen-service → service-dispatch → city-operations, with SQL + Kafka spans.',
+      'Dynatrace → Distributed traces: open a request hitting ops-entity-service.',
+      'Walk the waterfall: api-gateway → customer-entity-service → routing-service → ops-entity-service, with SQL + Kafka spans.',
     ],
   },
   {
@@ -26,11 +26,11 @@ export const DEMO_GUIDE = [
   {
     id: 3,
     title: 'IoT alert',
-    shows: 'IoT telemetry → anomaly → incident, with OTel metrics.',
+    shows: 'IoT device telemetry (OTel metrics/logs) with Davis AI detecting the anomaly directly — no custom detection code.',
     steps: [
-      'Inject a fleet anomaly below (e.g. building hvac_overtemp).',
-      'After ~3 one-minute windows, telemetry-processor flags it and city-operations opens an incident.',
-      'Show the incident in Incidents and the OTel metric in Dynatrace.',
+      'Enable an ongoing fault gate on a device type below (e.g. vehicle engine_temp +35%).',
+      'Watch the metric spike in Dynatrace and Davis AI raise a problem from the raw telemetry.',
+      'Disable the fault gate to recover.',
     ],
   },
   {

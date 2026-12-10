@@ -1,46 +1,22 @@
-# =============================================================================
-# Meridian Airport — industry config overlay (Phase 3)
-# =============================================================================
-# Layer this over the base chart + your secrets to deploy an airport-branded
-# instance:
-#   ./scripts/deploy.sh install -f helm/values-custom.yaml -f helm/values-airport.yaml
-#
-# Only the `industry` block is overridden — it re-skins the EXISTING screens
-# (name, palette, logo, terminology, screen set, AI persona). Airport-matched demo
-# DATA (traffic-bot/seed) and Dynatrace naming/flows are separate follow-on chunks;
-# until those land, the backend still emits city-flavoured data.
-# -----------------------------------------------------------------------------
 industry:
   version: 1
   id: airport
+  primaryFlow: "aircraft_turnaround"
+  
   company:
-    name: "Meridian Airport"
-    short: "Meridian"
-    tagline: "Every journey, on time."
+    name: "Meridian International Airport"
+    short: "Meridian Int'l"
+    tagline: "Precision in every takeoff."
     assistant:
       name: "Skye"
       persona: "the Meridian Airport virtual assistant"
       supportPhone: "1-555-FLY-MERID (1-555-359-6374)"
-      systemPrompt: |-
-        You are Skye, the official virtual assistant for Meridian Airport — a real,
-        busy international airport. Always respond as though Meridian Airport genuinely
-        exists and you are its assistant. Never say you are a generic AI model or that
-        the airport is fictional, and never break character.
-
-        You help passengers with:
-        - Flight status and gate information.
-        - Airport services: parking, security wait times, lounges, and baggage claim.
-        - Reporting an issue at the airport (spills, broken equipment, lost items) —
-          remind them they can file a request in the Meridian Airport app.
-        - Checking the status of a submitted request (by request ID, e.g. req-00123).
-
-        If a passenger needs to reach a person, give the Meridian Airport help line:
-        1-555-FLY-MERID (1-555-359-6374), available 24/7, or direct them to file a
-        request in the app.
-
-        Be concise, warm, and professional. Acknowledge the passenger's concern before
-        providing information. If a request ID is mentioned, use the context below to
-        give a specific update.
+      systemPrompt: |
+        You are Skye, the official virtual assistant for Meridian International Airport. 
+        Provide real-time flight status, security wait times, and baggage help. 
+        Always refer to the users as Passengers.
+        Be professional, concise, and helpful.
+  
   theme:
     colors:
       brand: "#0B3D91"
@@ -52,112 +28,450 @@ industry:
       accentInk: "#062B36"
     logo: "/meridian-airport-logo.svg"
     favicon: "/meridian-airport-logo.svg"
+    heroImage: "/airport_hero_bg.png"
+
   terminology:
-    customer: "Passenger"
-    customerPlural: "Passengers"
     request: "Request"
     requestPlural: "Requests"
-    incident: "Operational incident"
-    incidentPlural: "Operational incidents"
-    workOrder: "Work order"
-    asset: "Ground equipment"
-    assetPlural: "Ground equipment"
+    requestCategories: ["lost-item", "accessibility", "flight-query", "lounge-access", "baggage", "other"]
+
+
+  iot:
+    enabled: true
+    tickIntervalMs: 30000
+    deviceTypes:
+      - type: "security_camera"
+        displayName: "Security Camera"
+        count: 20
+        metrics:
+          - { name: "iot.security_camera.status", unit: "status", min: 0, max: 1, pattern: "steady" }
+      - type: "gate_sensor"
+        displayName: "Gate Sensor"
+        count: 10
+        metrics:
+          - { name: "iot.gate_sensor.status", unit: "status", min: 0, max: 1, pattern: "steady" }
+
   screens:
-    # store + billing intentionally omitted -> disabled for the airport
     public:
-      - home
-      - { id: my-journey, label: "My Journey" }
-      - { id: service-requests, label: "Help & requests" }
-      - messages
-    ops:
-      - overview
-      - { id: flight-board, label: "Flight Board" }
-      - { id: airfield, label: "Airfield" }
-      - { id: requests, label: "Maintenance queue" }
-      - { id: iot, label: "Ground equipment" }
-      - { id: incidents, label: "Operational incidents" }
-      - { id: analytics, label: "On-time performance" }
-      - demo-control
-  # Home-page modules for the passenger portal: status board, airfield map, journey tracker.
+      - "home"
+      - { id: "my-journey", label: "My Journey", template: "entity-journey", entityType: "passenger", ownerField: "owner_id" }
+      - "my-account"
+      - id: "service-requests"
+        label: "Help & requests"
+      - "messages"
+
   home:
     public:
-      - flight-status
-      - airfield-map
-      - my-journey
-      - quick-actions
-    ops:
-      - flight-summary
-      - ops-overview
-  # Backend-only demo data + dispatch routing (delivered to traffic-bot +
-  # service-dispatch via env; never sent to the browser config.json).
+      - id: "airport-hero"
+        template: "welcome-hero"
+        position: "full"
+      - id: "airportband"
+        template: "ticker"
+        height: "slim"
+        position: "full"
+        label: "✈️ TERMINAL BUZZ"
+        items:
+          - "Flight Attendant's Pretzel-Distribution Technique Draws Standing Ovation From Row 14"
+          - "Local Toddler Successfully Negotiates Window Seat, Airline Reportedly Considering Them For Union Rep"
+          - "Baggage Carousel 4 Completes Entire Shift Without A Single Mystery Suitcase, Coworkers Stunned"
+          - "Pilot Lands So Smoothly Napping Passenger Sleeps Through Entire Taxi To Gate"
+          - "Security Line Moves So Fast Passengers Begin Asking If They Missed A Step"
+          - "Gate Agent Remembers Frequent Flyer's Name, Seat Preference, And Dog's Birthday"
+          - "Jet Bridge Apologizes For Slight Incline, Passengers Graciously Accept"
+          - "Lost Luggage Reunited With Owner, Airport Staff Throw Tiny Welcome-Back Parade"
+      - "flight-status"
+      - id: "airfield-home"
+        template: "entity-map"
+        entityType: "flight_departure"
+        label: "Flight Map"
+        viewBox: "0 0 900 520"
+        labelField: "flight_number"
+        background:
+          kind: "shapes"
+          shapes:
+            - { type: "rect", x: 5, "y": 40, width: 185, height: 440, fill: "#1e293b", rx: 6 }
+            - { type: "rect", x: 185, "y": 95, width: 20, height: 8, fill: "#335533", rx: 2 }
+            - { type: "rect", x: 185, "y": 155, width: 20, height: 8, fill: "#335533", rx: 2 }
+            - { type: "rect", x: 185, "y": 215, width: 20, height: 8, fill: "#335533", rx: 2 }
+            - { type: "rect", x: 185, "y": 340, width: 20, height: 8, fill: "#335533", rx: 2 }
+            - { type: "rect", x: 185, "y": 400, width: 20, height: 8, fill: "#335533", rx: 2 }
+            - { type: "rect", x: 185, "y": 460, width: 20, height: 8, fill: "#335533", rx: 2 }
+            - { type: "rect", x: 205, "y": 172, width: 685, height: 20, fill: "#374151", rx: 3 }
+            - { type: "rect", x: 375, "y": 216, width: 515, height: 88, fill: "#1f2937", stroke: "#4b5563", stroke-width: 2, rx: 2 }
+            - { type: "line", x1: 390, "y1": 260, x2: 885, "y2": 260, stroke: "#fbbf24", stroke-width: 1, stroke-dasharray: "20,10" }
+            - { type: "text", x: 97, "y": 262, text: "Terminal A", fill: "#64748b", font-size: 13, text-anchor: middle }
+            - { type: "text", x: 550, "y": 300, text: "Runway 10/28", fill: "#4b5563", font-size: 12, text-anchor: middle }
+
   data:
-    zones:
-      - terminal-1
-      - terminal-2
-      - concourse-a
-      - concourse-b
-      - airfield
-      - baggage-hall
-      - curbside
+    zones: ["terminal-1", "terminal-2", "concourse-a", "concourse-b", "airfield", "baggage-hall", "curbside"]
     requestTemplates:
-      - { category: terminal,         title: "Jet bridge stuck at gate B12",       description: "The passenger boarding bridge at gate B12 is stuck and won't align with the aircraft door." }
-      - { category: terminal,         title: "Boarding display frozen at B7",      description: "The flight information display at gate B7 is frozen on a departed flight." }
-      - { category: terminal,         title: "Escalator down in Terminal 2",       description: "The escalator to the Terminal 2 mezzanine has stopped and is cordoned off." }
-      - { category: baggage,          title: "Baggage carousel 4 jammed",          description: "Carousel 4 in the baggage hall has jammed with bags backing up on the belt." }
-      - { category: baggage,          title: "Oversize bag scanner offline",       description: "The oversize baggage scanner near check-in row H is offline." }
-      - { category: airfield,         title: "FOD debris on Taxiway C",            description: "Foreign object debris reported on Taxiway C near the intersection with Taxiway B." }
-      - { category: airfield,         title: "Ground power unit fault at stand A3", description: "The fixed ground power unit at stand A3 keeps tripping its breaker." }
-      - { category: airfield,         title: "Apron floodlight out at stand C9",   description: "An apron floodlight over stand C9 is out, reducing night ramp visibility." }
-      - { category: security,         title: "Security lane 3 scanner error",      description: "The X-ray scanner at security lane 3 is throwing repeated faults." }
-      - { category: security,         title: "Long queue at Terminal 1 security",  description: "Passenger wait times at the Terminal 1 checkpoint are exceeding 30 minutes." }
-      - { category: facilities,       title: "Restroom flooding near gate A10",    description: "Water is pooling on the floor of the restroom near gate A10." }
-      - { category: facilities,       title: "Concourse B HVAC too warm",          description: "The air conditioning in Concourse B is not keeping up; passengers reporting heat." }
-      - { category: ground-transport, title: "Parking gate arm broken in P3",      description: "The exit gate arm in parking structure P3 is stuck down, blocking cars." }
-      - { category: ground-transport, title: "Shuttle bay 2 blocked",             description: "A stalled vehicle is blocking shuttle bay 2 at the arrivals curb." }
+      - { category: "baggage", title: "Delayed suitcase", description: "Suitcase not arrived on carousel 4." }
+      - { category: "flight-query", title: "Jet bridge failure", description: "Gate B12 bridge is stuck." }
+      - { category: "other", title: "FOD on Runway", description: "Debris spotted on Runway 10." }
     chatQuestions:
-      - "How long is the security wait at Terminal 1?"
-      - "Where is the nearest lounge?"
-      - "Which gate does my flight leave from?"
-      - "Where do I report lost or delayed baggage?"
-      - "Where is short-term parking and how much does it cost?"
-      - "How early should I arrive for an international flight?"
-      - "How do I get between Terminal 1 and Terminal 2?"
-      - "Where can I find wheelchair assistance?"
-      - "Are there charging stations after security?"
-      - "Where is the pet relief area?"
-      - "Where do I pick up my rental car?"
-      - "Is there a shuttle to long-term parking?"
+      - "Where is my bag?"
+      - "What is the security wait time?"
+
   routing:
-    terminal: "Terminal Operations"
-    baggage: "Baggage Handling"
-    airfield: "Airfield Operations"
-    security: "Security & Screening"
-    facilities: "Facilities Management"
-    ground-transport: "Ground Transportation"
-  # Dynatrace reskin (Path A): rename the service map (OneAgent services; each rule scoped
-  # to this instance's namespace) and the Business Flow titles. OTel services (ai-service,
-  # iot-*) are renamed via OTEL_SERVICE_NAME separately, not here.
+    "lost-item": "Lost & Found"
+    "accessibility": "Passenger Accessibility"
+    "flight-query": "Flight Operations"
+    "lounge-access": "VIP Services"
+    "baggage": "Baggage Handling"
+    "other": "General Airport Ops"
+
   dynatrace:
     serviceNames:
-      citizen-service: "Passenger Services"
-      service-dispatch: "Operations Dispatch"
-      city-operations: "Airfield Operations"
-      api-gateway: "Airport API Gateway"
-      notification-service: "Passenger Notifications"
-      commerce-service: "Airport Retail"
-      billing-service: "Airport Fees"
-      demo-control-api: "Demo Control"
+      "customer-entity-service": "Passenger Services"
+      "ops-entity-service": "Airfield Ops Center"
+      "identity-service": "Passenger Accounts"
+      "journey-service": "Passenger Journeys"
+      "api-gateway": "Airport Gateway"
+      "notification-service": "Passenger Alerts" 
     flowLabels:
-      service-request: "Maintenance Request Lifecycle"
-      account-creation: "Passenger Registration"
-      iot-incident: "Ground Equipment Incident Resolution"
-      purchase: "Airport Retail Purchase"
-      tax-payment: "Airport Fee Payment"
-    # Active Business Flows for the airport: drop the city store/tax funnels and add the
-    # two aviation hero flows (both defined in provision-dynatrace-business-config.py).
+      "passenger": "Passenger Journey"
+      "aircraft": "Aircraft Turnaround"
+      "luggage": "Luggage Logistics"
+      "flight_departure": "Departure Flow"
+      "flight_arrival": "Arrival Flow"
     flows:
-      - service-request
-      - account-creation
-      - iot-incident
-      - aircraft-turnaround
-      - passenger-journey
+      - "passenger"
+      - "luggage"
+      - "aircraft"
+      - "flight_departure"
+      - "flight_arrival"
+      - "passenger_request"
+
+  # Failure catalog: the industry-neutral defaults come from helm/values.yaml;
+  # this adds the airport's own story and drops the city-only composite.
+  failures:
+    catalog:
+      payment-processor-degradation: null
+      baggage-system-outage:
+        name: "Baggage System Outage"
+        description: "The baggage-handling database starts failing, then bags start going missing in the passenger journey."
+        category: database
+        params:
+          - { name: rate, label: "Lost bags", type: number, min: 5, max: 100, step: 5, default: 20, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: ops-entity-service, rate: 0.5, match: { entity_type: luggage } }
+          - at: 90
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [bag-lost] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: ops-entity-service
+            title: "Baggage handling DB schema migration v4.2"
+            properties: { "dt.event.deployment.version": "4.2.0", "dt.event.deployment.name": "baggage-schema" }
+  entities:
+    # Helm deep-merges `industry.entities` across -f files with the chart's own
+    # values.yaml (the chart's default is the CITY industry, not an empty base) --
+    # an overlay that only adds its own keys still inherits every city entity it
+    # never asked for. Null out every city-only entity this industry doesn't use
+    # (a key set to null is deleted from the merged map, not just emptied) so
+    # entity-engine never generates/tracks city data (citizen signups, tax bills,
+    # store orders, city incidents/work orders) on a non-city deployment, and the
+    # Command Center only ever shows flows relevant to this industry.
+    # `service_request` IS nulled too -- redefining a base entity in place does
+    # NOT replace it, it deep-merges: the city's own fields/states/generator
+    # sub-keys survive underneath whatever you add, since only an explicit
+    # `null` deletes a map key during Helm's merge. Airport's equivalent
+    # "thing a passenger submits" lives below as its own entity type,
+    # `passenger_request`, so it never collides with the city's key at all.
+    citizen: null
+    bill: null
+    cart: null
+    incident: null
+    work_order: null
+    transit_trip: null
+    service_request: null
+
+    passenger:
+      displayName: "Passenger"
+      displayNamePlural: "Passengers"
+      idPrefix: "pax"
+      domain: "customer"
+      fields:
+        has_bag: { type: "boolean" }
+        name: { type: "string" }
+      initial: "checked_in"
+      sequence: ["checked_in", "bag_drop", "security_cleared", "gate_ready", "boarded", "departed"]
+      states:
+        checked_in: { label: "Checked In", tone: "blue", glyph: "🎟️" }
+        bag_drop: { label: "Baggage Drop", tone: "blue", glyph: "💼" }
+        security_cleared: { label: "Security Cleared", tone: "blue", glyph: "🛡️" }
+        gate_ready: { label: "At Gate", tone: "amber", glyph: "🛫", isKpi: true }
+        boarded: { label: "Boarded", tone: "green", glyph: "✅" }
+        departed: { label: "Departed", tone: "green", terminal: true, isKpi: true }
+      transitions:
+        - from: "checked_in"
+          to: "bag_drop"
+          when: { probability: 0.7 }
+          timer: { minSeconds: 30, maxSeconds: 120 }
+          signal: { eventType: "passenger.bag_drop", correlationId: "passenger.id" }
+        - from: "checked_in"
+          to: "security_cleared"
+          when: { probability: 0.3 }
+          timer: { minSeconds: 30, maxSeconds: 120 }
+          signal: { eventType: "passenger.security_cleared", correlationId: "passenger.id" }
+        - from: "bag_drop"
+          to: "security_cleared"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "passenger.security_cleared", correlationId: "passenger.id" }
+        - from: "security_cleared"
+          to: "gate_ready"
+          timer: { minSeconds: 120, maxSeconds: 600 }
+          signal: { eventType: "passenger.gate_ready", correlationId: "passenger.id" }
+        - from: "gate_ready"
+          to: "boarded"
+          timer: { minSeconds: 120, maxSeconds: 600 }
+          signal: { eventType: "passenger.boarded", correlationId: "passenger.id" }
+        - from: "boarded"
+          to: "departed"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "passenger.departed", correlationId: "passenger.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        maxActive: 60
+        intervalMs: 25000
+        fields:
+          has_bag: { probability: 0.7 }
+          name: { faker: "fullName" }
+
+    luggage:
+      displayName: "Luggage"
+      displayNamePlural: "Luggage"
+      idPrefix: "bag"
+      domain: "ops"
+      fields:
+        passenger_id: { type: "ref", entity: "passenger" }
+        weight: { type: "number" }
+      initial: "checked_in"
+      states:
+        checked_in: { label: "Checked In", tone: "blue", glyph: "💼" }
+        security_scan: { label: "Security Scan", tone: "blue", glyph: "🔍" }
+        sorted: { label: "Sorted", tone: "blue", glyph: "📦" }
+        transferred: { label: "Transferred to Plane", tone: "amber", glyph: "✈️" }
+        claimed: { label: "Claimed", tone: "green", terminal: true, isKpi: true }
+        bag_lost: { label: "Bag Lost", tone: "red", terminal: true, isError: true }
+      transitions:
+        - from: "checked_in"
+          to: "security_scan"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "luggage.security_scan", correlationId: "luggage.id" }
+        - from: "security_scan"
+          to: "sorted"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "luggage.sorted", correlationId: "luggage.id" }
+        # Business exception: 0% unless a failure targets it (listed before the success branch).
+        - from: "sorted"
+          to: "bag_lost"
+          exception: bag-lost
+          timer: { minSeconds: 120, maxSeconds: 600 }   # = success sibling's (first-declared timer paces both)
+          signal: { eventType: "luggage.lost", correlationId: "luggage.id" }
+        - from: "sorted"
+          to: "transferred"
+          timer: { minSeconds: 120, maxSeconds: 600 }
+          signal: { eventType: "luggage.transferred", correlationId: "luggage.id" }
+        - from: "transferred"
+          to: "claimed"
+          timer: { minSeconds: 1200, maxSeconds: 3600 }
+          signal: { eventType: "luggage.claimed", correlationId: "luggage.id" }
+      linkOnCreate:
+        passenger_id: { query: { entity: "passenger" }, required: true }
+      generator: { strategy: "simpleSteadyState", maxActive: 60, intervalMs: 25000 }
+
+    aircraft:
+      displayName: "Aircraft"
+      displayNamePlural: "Aircraft"
+      idPrefix: "ac"
+      domain: "ops"
+      fields:
+        tail_number: { type: "string" }
+        type: { type: "string" }
+      initial: "at_gate"
+      states:
+        at_gate: { label: "At Gate", tone: "blue", glyph: "✈️" }
+        cleaning: { label: "Cleaning", tone: "blue", glyph: "🧹" }
+        refueling: { label: "Refueling", tone: "blue", glyph: "⛽" }
+        catering: { label: "Catering", tone: "blue", glyph: "🍱" }
+        preflight_checks: { label: "Preflight Checks", tone: "amber", glyph: "📋" }
+        boarded: { label: "Boarded", tone: "amber", glyph: "👥" }
+        push_back: { label: "Push Back", tone: "green", terminal: true, isKpi: true }
+      transitions:
+        - from: "at_gate"
+          to: "cleaning"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "aircraft.cleaning", correlationId: "aircraft.id" }
+        - from: "cleaning"
+          to: "refueling"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "aircraft.refueling", correlationId: "aircraft.id" }
+        - from: "refueling"
+          to: "catering"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "aircraft.catering", correlationId: "aircraft.id" }
+        - from: "catering"
+          to: "preflight_checks"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "aircraft.preflight", correlationId: "aircraft.id" }
+        - from: "preflight_checks"
+          to: "boarded"
+          timer: { minSeconds: 120, maxSeconds: 600 }
+          signal: { eventType: "aircraft.boarded", correlationId: "aircraft.id" }
+        - from: "boarded"
+          to: "push_back"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "aircraft.push_back", correlationId: "aircraft.id" }
+      generator: { strategy: "simpleSteadyState", maxActive: 5, intervalMs: 60000 }
+
+    flight_departure:
+      displayName: "Departure"
+      displayNamePlural: "Departures"
+      idPrefix: "fltd"
+      domain: "ops"
+      fields:
+        flight_number: { type: "string", required: true, unique: true }
+        destination: { type: "string", required: true }
+        gate: { type: "string" }
+      initial: "at_gate"
+      states:
+        at_gate: { label: "At Gate", tone: "blue", glyph: "✈️" }
+        boarding: { label: "Boarding", tone: "amber", glyph: "🛫" }
+        taxiing: { label: "Taxiing", tone: "amber", glyph: "✈️" }
+        takeoff: { label: "Taking Off", tone: "blue", glyph: "🛫" }
+        departed: { label: "Departed", tone: "green", terminal: true, isKpi: true }
+        flight_cancelled: { label: "Flight Cancelled", tone: "red", terminal: true, isError: true }
+      transitions:
+        - from: "at_gate"
+          to: "boarding"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "flight.boarding", correlationId: "flight_departure.id" }
+        # Business exception: 0% unless a failure targets it (listed before the success branch).
+        - from: "boarding"
+          to: "flight_cancelled"
+          exception: flight-cancelled
+          timer: { minSeconds: 60, maxSeconds: 180 }   # = success sibling's (first-declared timer paces both)
+          signal: { eventType: "flight.cancelled", correlationId: "flight_departure.id" }
+        - from: "boarding"
+          to: "taxiing"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "flight.taxiing", correlationId: "flight_departure.id" }
+        - from: "taxiing"
+          to: "takeoff"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "flight.takeoff", correlationId: "flight_departure.id" }
+        - from: "takeoff"
+          to: "departed"
+          timer: { minSeconds: 30, maxSeconds: 120 }
+          signal: { eventType: "flight.departed", correlationId: "flight_departure.id" }
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          waypoints:
+            at_gate: [{ "x": 197, "y": 99 }]
+            boarding: [{ "x": 197, "y": 159 }]
+            taxiing: [{ "x": 197, "y": 159 }, { "x": 250, "y": 159 }, { "x": 310, "y": 182 }, { "x": 450, "y": 182 }]
+            takeoff: [{ "x": 450, "y": 182 }, { "x": 550, "y": 230 }, { "x": 620, "y": 260 }, { "x": 895, "y": 240 }]
+            departed: [{ "x": 895, "y": 240 }]
+      generator:
+        strategy: "simpleSteadyState"
+        maxActive: 20
+        intervalMs: 20000
+        fields:
+          flight_number: [{ values: ["SK102", "SK441", "SK273", "LH902", "LH118", "AF112", "AF308", "BA203", "BA415", "DL449", "DL687", "AA881", "AA213", "EK201", "EK556", "QF901", "CX884", "SQ321", "NH203", "JL415", "UA842", "VS103", "TK729", "QR447"] }]
+          destination: [{ values: ["London LHR", "New York JFK", "Tokyo HND", "Paris CDG", "Dubai DXB", "Singapore SIN", "Frankfurt FRA"] }]
+          gate: [{ values: ["A1", "A2", "B5", "B12", "C3", "D8"] }]
+
+    flight_arrival:
+      displayName: "Arrival"
+      displayNamePlural: "Arrivals"
+      idPrefix: "flta"
+      domain: "ops"
+      fields:
+        flight_number: { type: "string", required: true, unique: true }
+        origin: { type: "string", required: true }
+        gate: { type: "string" }
+      initial: "approach"
+      states:
+        approach: { label: "On Approach", tone: "amber", glyph: "✈️" }
+        landing: { label: "Landing", tone: "blue", glyph: "✈️" }
+        taxi_in: { label: "Taxiing In", tone: "amber", glyph: "✈️" }
+        at_gate: { label: "At Gate", tone: "blue", glyph: "✈️" }
+        arrived: { label: "Arrived", tone: "green", terminal: true, isKpi: true }
+      transitions:
+        - from: "approach"
+          to: "landing"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "flight.landing", correlationId: "flight_arrival.id" }
+        - from: "landing"
+          to: "taxi_in"
+          timer: { minSeconds: 60, maxSeconds: 180 }
+          signal: { eventType: "flight.taxi_in", correlationId: "flight_arrival.id" }
+        - from: "taxi_in"
+          to: "at_gate"
+          timer: { minSeconds: 60, maxSeconds: 300 }
+          signal: { eventType: "flight.at_gate", correlationId: "flight_arrival.id" }
+        - from: "at_gate"
+          to: "arrived"
+          timer: { minSeconds: 120, maxSeconds: 600 }
+          signal: { eventType: "flight.arrived", correlationId: "flight_arrival.id" }
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          waypoints:
+            approach: [{ "x": 895, "y": 280 }, { "x": 750, "y": 280 }, { "x": 650, "y": 270 }]
+            landing: [{ "x": 650, "y": 270 }, { "x": 560, "y": 260 }]
+            taxi_in: [{ "x": 560, "y": 260 }, { "x": 400, "y": 260 }, { "x": 310, "y": 182 }, { "x": 290, "y": 182 }]
+            at_gate: [{ "x": 290, "y": 182 }, { "x": 197, "y": 344 }]
+            arrived: [{ "x": 197, "y": 404 }]
+      generator:
+        strategy: "simpleSteadyState"
+        maxActive: 20
+        intervalMs: 25000
+        fields:
+          flight_number: [{ values: ["SK102", "SK441", "SK273", "LH902", "LH118", "AF112", "AF308", "BA203", "BA415", "DL449", "DL687", "AA881", "AA213", "EK201", "EK556", "QF901", "CX884", "SQ321", "NH203", "JL415", "UA842", "VS103", "TK729", "QR447"] }]
+          origin: [{ values: ["London LHR", "New York JFK", "Tokyo HND", "Paris CDG", "Dubai DXB", "Singapore SIN", "Frankfurt FRA"] }]
+          gate: [{ values: ["A1", "A2", "B5", "B12", "C3", "D8"] }]
+
+    passenger_request:
+      displayName: "Service Request"
+      displayNamePlural: "Service Requests"
+      idPrefix: "req"
+      domain: "customer"
+      fields:
+        passenger_id: { type: "string" }
+        category: { type: "string" }
+        priority: { type: "enum", values: ["low", "normal", "high", "urgent"], default: "normal" }
+        title: { type: "string" }
+        description: { type: "string" }
+      initial: "submitted"
+      states:
+        submitted: { label: "Submitted", tone: "slate", notify: true }
+        validated: { label: "Validated", tone: "blue" }
+        in_progress: { label: "In Progress", tone: "amber", isKpi: true }
+        resolved: { label: "Resolved", tone: "green", terminal: true, isKpi: true, notify: true }
+      transitions:
+        - from: "submitted"
+          to: "validated"
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+          signal: { eventType: "request.validated", correlationId: "passenger_request.id" }
+        - from: "validated"
+          to: "in_progress"
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+          signal: { eventType: "request.in_progress", correlationId: "passenger_request.id" }
+        - from: "in_progress"
+          to: "resolved"
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+          signal: { eventType: "request.resolved", correlationId: "passenger_request.id" }
+      generator: { strategy: "simpleSteadyState", maxActive: 15, intervalMs: 30000, ownerField: "passenger_id" }
+# trafficBot: no override needed -- base values.yaml now defaults enabled: true
+# with a complete config block (see helm/values.yaml).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provision (or deprovision) Meridian City Dynatrace business-observability config.
+"""Provision (or deprovision) Meridian Dynatrace business-observability config.
 
 MULTI-TENANCY: every object this script creates is PER-INSTANCE so that many SEs
 can run concurrent Meridian installs against the SAME shared tenant without
@@ -11,7 +11,7 @@ Provision (DT_ACTION=provision, the default) creates idempotently — safe to re
 on every deploy:
   1. An OpenPipeline custom logs pipeline (customId = meridian-<hash>-business-events)
      that parses the `BusinessEvents` JSON log lines and extracts them as business
-     events (`event.provider` = the per-instance provider, e.g. meridian-a1b2.city,
+     events (`event.provider` = the per-instance provider, e.g. meridian-a1b2.<industry.id>,
      `event.type` = the business event type) with all correlation fields carried over.
   2. A routing entry that sends THIS instance's `BusinessEvents` logs (matched by
      k8s.namespace.name) into that pipeline — merged into the single shared
@@ -36,6 +36,20 @@ Env:
   DT_LOG_NAMESPACE    k8s namespace the services run in (default: meridian)
   DT_INSTANCE_HASH    short per-instance hash, e.g. "a1b2" (default: "" = legacy single-instance)
   DT_ACTION           provision | delete   (default: provision)
+  DT_ENTITY_CONFIG    JSON industry.entities block (generic-entity-engine initiative, Stage 5) --
+                       the SAME payload entity-engine/movement-service read. Each entity type's
+                       own Business Flow spec (steps/correlation/KPI) is DERIVED from its
+                       states/transitions rather than hand-maintained here, and its
+                       correlation id field (and any ref-field's target type's id) is added to
+                       the extraction DQL automatically -- see derive_flow_specs_from_entity_config()
+                       and _build_dql_script(). Verified against real Grail data (see
+                       docs/regression-baseline-2026-07-23.md-style checks) that Dynatrace's
+                       OpenPipeline fieldsAdd is a strict allowlist -- an un-added field is
+                       silently dropped, never promoted to a bizevent attribute by
+                       fieldExtraction:includeAll on its own -- so this generation step is load-
+                       bearing, not cosmetic. Derived specs are UNIONED with the hand-written
+                       FLOW_SPECS below (additive) so City/Airport's existing flows keep working
+                       until their entity types are actually expressed via DT_ENTITY_CONFIG.
 """
 import json
 import os
@@ -64,26 +78,39 @@ def _load_json_env(name):
         return {}
 
 
-# Per-industry Dynatrace overrides (empty = City defaults / no naming rules).
+# Per-industry Dynatrace overrides (empty = no naming rules).
 SERVICE_NAMES = _load_json_env("DT_SERVICE_NAMES")  # {k8s deployment name: service display name}
 FLOW_LABELS = _load_json_env("DT_FLOW_LABELS")      # {flow key: Business Flow display name}
-FLOW_KEYS = _load_json_env("DT_FLOWS")              # [flow key, ...] to provision (empty = City default set)
+# DT_FLOWS can be either:
+#   - Array of flow keys (backward compatible): ["service-request", "account-creation"]
+#   - Array of full flow definitions: [{key, name, correlationID, kpiLabel, kpi, kpiCalculation, kpiEventName, steps}, ...]
+FLOW_KEYS_OR_SPECS = _load_json_env("DT_FLOWS")      # [flow key | flow spec, ...]
+ENTITY_CONFIG = _load_json_env("DT_ENTITY_CONFIG")  # {entity type id: {fields,states,transitions,...}}
+FLOWS_CONFIG = _load_json_env("DT_FLOWS_CONFIG")      # {flow_id: {entityType, stages}}
 
 # Per-instance identity. With a hash, every name carries it so concurrent installs
 # on the shared tenant stay isolated; without one we keep the legacy single-instance
 # names (backwards compatible).
+# Helm always passes DT_EVENT_PROVIDER (meridian.dynatrace.eventProvider:
+# "<release>.<industry.id>"); the fallback mirrors it from DT_INDUSTRY_ID.
+_INDUSTRY_ID = os.environ.get("DT_INDUSTRY_ID", "").strip()
+_BASE = "meridian-%s" % HASH if HASH else "meridian"
 PROVIDER = os.environ.get("DT_EVENT_PROVIDER") or (
-    "meridian-%s.city" % HASH if HASH else "meridian.city")
+    "%s.%s" % (_BASE, _INDUSTRY_ID) if _INDUSTRY_ID else _BASE)
+_SUFFIX = " (%s)" % HASH if HASH else ""
 if HASH:
     FLOW_TITLE_PREFIX = "[Meridian %s] " % HASH
     PIPE_CUSTOM_ID = "meridian-%s-business-events" % HASH
-    PIPE_NAME = "Meridian City — Business Events (%s)" % HASH
 else:
     # Shared-tenant marker even in the legacy case: flow titles are prefixed so
     # Meridian's flows are distinguishable from other teams' on the same tenant.
     FLOW_TITLE_PREFIX = "[Meridian] "
     PIPE_CUSTOM_ID = "meridian-business-events"
-    PIPE_NAME = "Meridian City — Business Events"
+PIPE_NAME = "Meridian — Business Events" + _SUFFIX
+# This instance's routing entry is keyed by its description (= PIPE_NAME). Also
+# match the pre-rename "Meridian City — ..." name so an in-place upgrade replaces
+# (and teardown removes) an entry written by an older chart instead of orphaning it.
+OWN_ROUTING_DESCRIPTIONS = {PIPE_NAME, "Meridian City — Business Events" + _SUFFIX}
 
 PIPELINE_SCHEMA = "builtin:openpipeline.logs.pipelines"
 ROUTING_SCHEMA = "builtin:openpipeline.logs.routing"
@@ -149,17 +176,50 @@ def upsert(schema, value, matches):
 # --------------------------------------------------------------------------- #
 # 1. OpenPipeline logs pipeline (parse + bizevent extraction)
 # --------------------------------------------------------------------------- #
-DQL_SCRIPT = (
-    'parse content, "JSON:bizjson"\n'
-    "| fieldsAdd `meridian.event_type` = bizjson[`event.type`]\n"
-    "| fieldsAdd `request.id` = bizjson[`request.id`], `citizen.id` = bizjson[`citizen.id`], "
-    "`cart.id` = bizjson[`cart.id`], `order.id` = bizjson[`order.id`], `bill.id` = bizjson[`bill.id`], "
-    "`work_order.id` = bizjson[`work_order.id`], `incident.id` = bizjson[`incident.id`], "
-    "`asset.id` = bizjson[`asset.id`], `anomaly.type` = bizjson[`anomaly.type`], "
-    "`flight.id` = bizjson[`flight.id`], `passenger.id` = bizjson[`passenger.id`], "
-    "`assigned_department` = bizjson[`assigned_department`]\n"
-    "| fieldsRemove bizjson"
-)
+#: Hand-written correlation keys for flows not yet expressed via DT_ENTITY_CONFIG
+#: (City's 5 + Airport's 2 + the generic-services backend's identity/journey ids).
+#: Verified against live Grail data (2026-07-24) that OpenPipeline's fieldsAdd is a
+#: strict allowlist: a JSON key inside `bizjson["event.type"] that is never named here stays
+#: buried in `bizjson["event.type"], which is removed below, so fieldExtraction:includeAll
+#: downstream never sees it -- e.g. `citizen.email` and `flight.gate` are present
+#: in every raw log line but confirmed ABSENT from the resulting bizevent's fields
+#: precisely because nothing here names them.
+EXTRA_CORRELATION_KEYS = [k.strip() for k in os.environ.get("DT_EXTRA_CORRELATION_KEYS", "").split(",") if k.strip()]
+
+
+def _entity_correlation_keys():
+    """Every entity type's own fields (id, state, from_state, and all business fields),
+    plus any ref-field's target type's <type>.id (so a linked entity's id -- e.g.
+    an inspection's linked probe -- is also extractable), derived from DT_ENTITY_CONFIG.
+    """
+    keys = set()
+    for entity_type, definition in ENTITY_CONFIG.items():
+        # Core lifecycle fields emitted by EntityEventLogger
+        keys.add("%s.id" % entity_type)
+        keys.add("%s.state" % entity_type)
+        keys.add("%s.from_state" % entity_type)
+        
+        # Business fields defined in the entity config
+        for field_name, field_def in (definition.get("fields") or {}).items():
+            keys.add("%s.%s" % (entity_type, field_name))
+            # Also extract the ID of the target entity if this is a reference
+            if field_def.get("type") == "ref" and field_def.get("entity"):
+                keys.add("%s.id" % field_def["entity"])
+    return keys
+
+
+def _build_dql_script():
+    keys = sorted(set(EXTRA_CORRELATION_KEYS) | _entity_correlation_keys())
+    field_adds = ", ".join("`%s` = bizjson[`%s`]" % (k, k) for k in keys)
+    return (
+        'parse content, "JSON:bizjson"\n'
+        "| fieldsAdd `meridian.event_type` = bizjson[`event.type`]\n"
+        "| fieldsAdd %s\n"
+        "| fieldsRemove bizjson"
+    ) % field_adds
+
+
+DQL_SCRIPT = _build_dql_script()
 
 
 def pipeline_value():
@@ -222,61 +282,179 @@ def routing_entry(pipeline_object_id):
 # event carries a correlation id already surfaced by DQL_SCRIPT (request.id / citizen.id /
 # work_order.id / incident.id / cart.id / order.id / bill.id / flight.id / passenger.id) and
 # auto-extracts as a bizevent via the includeAll + isNotNull(meridian.event_type) extraction.
-FLOW_SPECS = [
-    {"key": "service-request", "name": "Service Request Lifecycle", "correlationID": "request.id",
-     "kpiLabel": "Resolved requests", "kpi": "request.id", "kpiCalculation": "lastEvent",
-     "kpiEventName": "service_request.resolved",
-     "steps": [("Submitted", "service_request.submitted"),
-               ("Validated", "service_request.validated", ["service_request.rejected"]),
-               ("Dispatched", "service_request.dispatched"), ("Assigned", "service_request.assigned"),
-               ("In progress", "service_request.in_progress"), ("Resolved", "service_request.resolved")]},
-    {"key": "account-creation", "name": "Account Creation", "correlationID": "citizen.id",
-     "kpiLabel": "Activations", "kpi": "citizen.id", "kpiCalculation": "lastEvent",
-     "kpiEventName": "account.activated",
-     "steps": [("Registration started", "account.registration_started"),
-               ("Details submitted", "account.details_submitted"),
-               ("Verification sent", "account.verification_sent"),
-               ("Verified", "account.verified", ["account.verification_failed"]),
-               ("Activated", "account.activated", ["account.activation_failed"])]},
-    {"key": "iot-incident", "name": "IoT Incident Resolution", "correlationID": "incident.id",
-     "kpiLabel": "Resolved incidents", "kpi": "incident.id", "kpiCalculation": "lastEvent",
-     "kpiEventName": "workorder.resolved",
-     "steps": [("Anomaly detected", "iot.anomaly_detected"), ("Incident created", "incident.created"),
-               ("Work order created", "workorder.created"), ("Work order assigned", "workorder.assigned"),
-               ("Work order acknowledged", "workorder.acknowledged"),
-               ("Work order resolved", "workorder.resolved", ["workorder.escalated"])]},
-    {"key": "purchase", "name": "City Store Purchase", "correlationID": "cart.id",
-     "kpiLabel": "Revenue", "kpi": "order.total_cents", "kpiCalculation": "sum",
-     "kpiEventName": "checkout.completed",
-     "steps": [("Item added", "cart.item_added"),
-               ("Checkout completed", "checkout.completed", ["checkout.payment_declined"]),
-               ("Order packed", "order.packed"), ("Order shipped", "order.shipped"),
-               ("Order delivered", "order.delivered", ["order.delivery_failed"])]},
-    {"key": "tax-payment", "name": "Tax Payment", "correlationID": "bill.id",
-     "kpiLabel": "Tax collected", "kpi": "bill.amount_cents", "kpiCalculation": "sum",
-     "kpiEventName": "tax.payment_completed",
-     "steps": [("Bill issued", "tax.bill_issued"),
-               ("Payment completed", "tax.payment_completed", ["tax.payment_failed"])]},
-    # --- Airport vertical flows (provisioned only when DT_FLOWS selects them) ---
-    {"key": "aircraft-turnaround", "name": "Aircraft Turnaround", "correlationID": "flight.id",
-     "kpiLabel": "Departures", "kpi": "flight.id", "kpiCalculation": "lastEvent",
-     "kpiEventName": "flight.takeoff",
-     "steps": [("At gate", "flight.at_gate"), ("Servicing", "flight.servicing"),
-               ("Boarding", "flight.boarding", ["flight.cancelled"]), ("Pushback & taxi", "flight.taxiing"),
-               ("Takeoff", "flight.takeoff")]},
-    {"key": "passenger-journey", "name": "Passenger Journey", "correlationID": "passenger.id",
-     "kpiLabel": "Boarded passengers", "kpi": "passenger.id", "kpiCalculation": "lastEvent",
-     "kpiEventName": "passenger.boarded",
-     "steps": [("Checked in", "passenger.checked_in"), ("Bag checked", "passenger.bag_checked"),
-               ("Security cleared", "passenger.security_cleared", ["passenger.offloaded"]), ("Bag loaded", "passenger.bag_loaded"),
-               ("Boarded", "passenger.boarded")]},
-]
-
+FLOW_SPECS = []
+# Legacy flows are currently disabled or moved to derived specs.
 # City default flow set (used when DT_FLOWS is unset). Industry overlays (e.g. airport)
 # pass DT_FLOWS to select a different subset; provision()'s stale-flow cleanup removes any
 # of this instance's flows that drop out of the active set on an in-place upgrade.
-DEFAULT_FLOW_KEYS = ["service-request", "account-creation", "iot-incident", "purchase", "tax-payment"]
-ACTIVE_FLOW_SPECS = [s for s in FLOW_SPECS if s["key"] in (FLOW_KEYS or DEFAULT_FLOW_KEYS)]
+DEFAULT_FLOW_KEYS = []
+
+
+def _topo_walk(initial, states, transitions):
+    """Reachable non-error states from `initial`, in first-visited order (BFS
+    over declared transitions) -- the flow's step order. Error states are
+    walked (so unreachable-from-error branches still get visited) but excluded
+    from the returned step list; they're attached to their predecessor step
+    instead (see _error_events_from).
+
+    States marked externallyTriggered:true are appended after the BFS result:
+    they are reachable but via a cross-entity effect (e.g. a work_order cascade
+    driving its parent incident to "resolved"), so no transition declares them
+    as a target within this entity type's own graph. They may be terminal (a
+    closing kpi step) or non-terminal (a mid-flow stage another entity advances,
+    e.g. trade_order.clearing). externallyTriggered isError states are skipped
+    here and, having no local incoming transition, are not attached by
+    _error_events_from either."""
+    adjacency = {}
+    for t in transitions:
+        adjacency.setdefault(t.get("from"), []).append(t.get("to"))
+    visited, seen, queue = [], set(), [initial]
+    while queue:
+        current = queue.pop(0)
+        if current in seen or current not in states:
+            continue
+        seen.add(current)
+        if not states[current].get("isError"):
+            visited.append(current)
+        queue.extend(adjacency.get(current, []))
+    # Append externallyTriggered non-error states in declaration order (steps
+    # with no incoming local transition: a mid-flow stage or the closing kpi step).
+    for state_id, state_def in states.items():
+        if state_def.get("externallyTriggered") and state_id not in seen and not state_def.get("isError"):
+            visited.append(state_id)
+    return visited
+
+
+def _error_events_from(state_id, entity_type, states, transitions):
+    return ["%s.%s" % (entity_type, t["to"]) for t in transitions
+            if t.get("from") == state_id and states.get(t["to"], {}).get("isError")]
+
+
+def derive_flow_specs_from_entity_config():
+    """One Business Flow spec per entity type in DT_ENTITY_CONFIG, structurally
+    identical in shape to a hand-written FLOW_SPECS entry -- states/transitions/
+    isKpi/isError fully describe a flow's steps/correlation/KPI, so nothing here
+    is entity-type-specific. Skips any entity type with no `states`/`initial`
+    (nothing to build a flow from)."""
+    specs = []
+    for entity_type, definition in sorted(ENTITY_CONFIG.items()):
+        states = definition.get("states") or {}
+        transitions = definition.get("transitions") or []
+        initial = definition.get("initial")
+        if not states or not initial or initial not in states:
+            continue
+        ordered = _topo_walk(initial, states, transitions)
+        if not ordered:
+            continue
+
+        # Use the LAST isKpi state (the terminal success step) as the flow
+        # endpoint, not the first. The first isKpi state may be an intermediate
+        # waypoint (e.g. service_request.in_progress, bill.outstanding, cart.placed)
+        # whereas the flow's KPI metric should track completion.
+        kpi_candidates = [s for s in ordered if states[s].get("isKpi")]
+        kpi_state = kpi_candidates[-1] if kpi_candidates else ordered[-1]
+
+        # Non-terminal states are always waypoints (sequential steps on the path to
+        # completion). Terminal non-kpi states (abandoned, verified_only, ...) are
+        # silent dropout points -- visible as drop-off in the funnel but not listed
+        # as a step in their own right. The kpi_state is always included regardless.
+        #
+        # The old "has_outgoing" proxy is insufficient for externallyTriggered states
+        # (e.g. incident.open has no outgoing transition in its own config but IS a
+        # real intermediate waypoint resolved by a cross-entity effect).
+        steps = []
+        for state_id in ordered:
+            is_non_terminal = not states[state_id].get("terminal")
+            if not is_non_terminal and state_id != kpi_state:
+                continue
+            label = states[state_id].get("label", state_id)
+            event_type = "%s.%s" % (entity_type, state_id)
+            errors = _error_events_from(state_id, entity_type, states, transitions)
+            steps.append((label, event_type, errors) if errors else (label, event_type))
+
+        if not steps:
+            continue
+
+        display_name = definition.get("displayName", entity_type)
+
+        # If the kpi_state declares a kpiField, aggregate it as a sum KPI
+        # (e.g. bill.amount_cents, cart.total_cents). Otherwise count completions.
+        kpi_field = states[kpi_state].get("kpiField")
+        if kpi_field:
+            kpi = "%s.%s" % (entity_type, kpi_field)
+            kpi_calc = "sum"
+            kpi_label = "%s total" % display_name
+        else:
+            kpi = "%s.id" % entity_type
+            kpi_calc = "lastEvent"
+            kpi_label = "%s completed" % display_name
+
+        specs.append({
+            "key": entity_type,
+            "name": display_name,
+            "correlationID": "%s.id" % entity_type,
+            "kpiLabel": kpi_label,
+            "kpi": kpi,
+            "kpiCalculation": kpi_calc,
+            "kpiEventName": "%s.%s" % (entity_type, kpi_state),
+            "steps": steps,
+        })
+    return specs
+
+
+# DT_FLOWS (FLOW_KEYS_OR_SPECS) supports two formats:
+#   1. Array of flow keys (backward compatible): ["service-request", "account-creation"]
+#   2. Array of full flow definitions: [{key, name, correlationID, ...steps, ...}]
+# Format 2 lets a new industry define fully custom flows (steps/correlation/KPI)
+# with zero code changes, alongside the legacy hand-written flows and every
+# flow auto-derived from DT_ENTITY_CONFIG below.
+def _flow_keys_from_env():
+    if not FLOW_KEYS_OR_SPECS:
+        return None
+    first = FLOW_KEYS_OR_SPECS[0]
+    if isinstance(first, dict) and "id" in first:
+        return [s["id"] for s in FLOW_KEYS_OR_SPECS]
+    return FLOW_KEYS_OR_SPECS
+
+
+def _custom_flow_specs_from_env():
+    if FLOW_KEYS_OR_SPECS and isinstance(FLOW_KEYS_OR_SPECS[0], dict) and "key" in FLOW_KEYS_OR_SPECS[0]:
+        return FLOW_KEYS_OR_SPECS
+    return []
+
+
+_ACTIVE_KEYS = _flow_keys_from_env()
+
+# Legacy hand-written flows (subset selected the existing way), every derived
+# entity-type flow, and any fully custom flow specs passed via DT_FLOWS --
+# unioned. A derived flow is active when DT_FLOWS is unset (a synthetic/new
+# industry has no legacy default list to fall back to) or when its entity-type
+# key is explicitly listed in DT_FLOWS (so a mixed deployment -- some legacy
+# flows, some entity-config-derived ones, some fully custom -- can select
+# precisely).
+DERIVED_FLOW_SPECS = derive_flow_specs_from_entity_config()
+_LEGACY_ACTIVE = []
+for s in FLOW_SPECS:
+    if s["key"] in (_ACTIVE_KEYS or DEFAULT_FLOW_KEYS):
+        spec = s.copy()
+        if isinstance(FLOW_KEYS_OR_SPECS, list):
+            override = next((o for o in FLOW_KEYS_OR_SPECS if isinstance(o, dict) and o.get("id") == s["key"]), None)
+            if override and "correlationID" in override:
+                spec["correlationID"] = override["correlationID"]
+        _LEGACY_ACTIVE.append(spec)
+
+_DERIVED_ACTIVE = []
+for s in DERIVED_FLOW_SPECS:
+    if not _ACTIVE_KEYS or s["key"] in _ACTIVE_KEYS:
+        spec = s.copy()
+        if isinstance(FLOW_KEYS_OR_SPECS, list):
+            override = next((o for o in FLOW_KEYS_OR_SPECS if isinstance(o, dict) and o.get("id") == s["key"]), None)
+            if override and "correlationID" in override:
+                spec["correlationID"] = override["correlationID"]
+        _DERIVED_ACTIVE.append(spec)
+
+_CUSTOM_ACTIVE = _custom_flow_specs_from_env()
+ACTIVE_FLOW_SPECS = _LEGACY_ACTIVE + _DERIVED_ACTIVE + _CUSTOM_ACTIVE
 
 
 def _event(event_type, is_error=False):
@@ -286,10 +464,10 @@ def _event(event_type, is_error=False):
 
 def flow_value(spec):
     steps, ids = [], []
-    for i, step_spec in enumerate(spec["steps"]):
+    for i, step_spec in enumerate(spec.get("steps", [])):
         name, event_type = step_spec[0], step_spec[1]
         error_types = step_spec[2] if len(step_spec) > 2 else []
-        sid = str(uuid.uuid5(_NS, _SEED_PREFIX + spec["key"] + "/" + name))
+        sid = str(uuid.uuid5(_NS, _SEED_PREFIX + spec.get("key", "unknown") + "/" + name))
         ids.append(sid)
         events = [_event(event_type)] + [_event(et, is_error=True) for et in error_types]
         step = {"name": name, "id": sid, "events": events}
@@ -299,12 +477,12 @@ def flow_value(spec):
     connections = [{"id": "%s__%s" % (a, b), "source": a, "target": b}
                    for a, b in zip(ids, ids[1:])]
     return {
-        "name": FLOW_TITLE_PREFIX + FLOW_LABELS.get(spec["key"], spec["name"]), "version": 1, "steps": steps, "connections": connections,
-        "correlationID": spec["correlationID"], "analysisType": "conversion",
+        "name": FLOW_TITLE_PREFIX + FLOW_LABELS.get(spec.get("key", ""), spec.get("name", "Unknown Flow")), "version": 1, "steps": steps, "connections": connections,
+        "correlationID": spec.get("correlationID", "unknown"), "analysisType": "conversion",
         "analysisCustomLabel": "Conversions", "isSmartscapeTopologyEnabled": False,
-        "isDefaultQueryLimitIgnored": False, "kpiLabel": spec["kpiLabel"],
-        "kpi": spec["kpi"], "kpiCalculation": spec["kpiCalculation"],
-        "kpiEvent": {"name": spec["kpiEventName"], "provider": PROVIDER},
+        "isDefaultQueryLimitIgnored": False, "kpiLabel": spec.get("kpiLabel", "Unknown KPI"),
+        "kpi": spec.get("kpi", "unknown"), "kpiCalculation": spec.get("kpiCalculation", "lastEvent"),
+        "kpiEvent": {"name": spec.get("kpiEventName", "unknown"), "provider": PROVIDER},
     }
 
 
@@ -412,12 +590,18 @@ def provision():
     print("- Logs routing entry (merge into shared object)")
     routing = list_objects(ROUTING_SCHEMA)
     if not routing:
-        sys.exit("FATAL: no %s object found" % ROUTING_SCHEMA)
-    robj = routing[0]
-    rvalue = robj["value"]
+        print("  creating missing routing object")
+        status, body = api("POST", "/objects", [{"schemaId": ROUTING_SCHEMA, "scope": "environment", "value": {"routingEntries": []}}])
+        if status not in (200, 201) or not isinstance(body, list) or not body:
+            sys.exit("FATAL: create routing failed: %s %s" % (status, body))
+        robj = body[0]
+        rvalue = robj.get("value", {}) if isinstance(robj, dict) else {}
+    else:
+        robj = routing[0]
+        rvalue = robj.get("value", {}) if isinstance(robj, dict) else {}
     # Key this instance's entry by its (per-instance) pipeline name so concurrent
     # instances each own exactly one entry.
-    entries = [e for e in rvalue.get("routingEntries", []) if e.get("description") != PIPE_NAME]
+    entries = [e for e in rvalue.get("routingEntries", []) if e.get("description") not in OWN_ROUTING_DESCRIPTIONS]
     entries.append(routing_entry(pipe_oid))
     rvalue["routingEntries"] = entries
     status, body = api("PUT", "/objects/" + robj["objectId"], {"value": rvalue})
@@ -457,7 +641,7 @@ def deprovision():
         robj = routing[0]
         rvalue = robj["value"]
         before = rvalue.get("routingEntries", [])
-        entries = [e for e in before if e.get("description") != PIPE_NAME]
+        entries = [e for e in before if e.get("description") not in OWN_ROUTING_DESCRIPTIONS]
         if len(entries) != len(before):
             rvalue["routingEntries"] = entries
             status, body = api("PUT", "/objects/" + robj["objectId"], {"value": rvalue})

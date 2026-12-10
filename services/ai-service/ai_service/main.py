@@ -7,9 +7,11 @@ Import-time setup (BEFORE uvicorn serves the app):
   3. Instrument FastAPI with OTel (HTTP server spans)
 
 Startup hook:
-  1. Read initial fault injection config from env vars
-  2. Instantiate the LLM provider (driven by LLM_PROVIDER env var)
-  3. Wire up ChatService → FastAPI app
+  1. Instantiate the LLM provider (driven by LLM_PROVIDER env var)
+  2. Wire up ChatService → FastAPI app
+
+Fault injection: the uniform fault agent (fault_agent/, synced from libs/fault-agent)
+is installed on the app in api.py and driven by demo-control-api via /admin/faults.
 
 Shutdown:
   1. Close the httpx client in ChatService
@@ -27,8 +29,8 @@ from pythonjsonlogger import jsonlogger
 from .api import app, set_chat_service
 from .chat import ChatService
 from .db import close as db_close, init_db
-from .fault import fault_state
 from .otel import init_otel
+from .fault_agent import agent as fault_agent
 
 logger = logging.getLogger(__name__)
 
@@ -109,14 +111,6 @@ _chat_service: ChatService | None = None
 async def startup() -> None:
     global _chat_service
 
-    # Fault injection — seed from env vars (overridable at runtime via /admin/fault)
-    fault_state.llm_latency_enabled = (
-        os.getenv("FAULT_LLM_LATENCY_ENABLED", "false").lower() == "true"
-    )
-    fault_state.llm_latency_seconds = float(
-        os.getenv("FAULT_LLM_LATENCY_SECONDS", "0")
-    )
-
     # LLM provider + chat service
     provider = _make_provider()
     _chat_service = ChatService(provider)
@@ -131,7 +125,7 @@ async def startup() -> None:
         extra={
             "llm_provider": os.getenv("LLM_PROVIDER", "openai"),
             "llm_model": os.getenv("LLM_MODEL", "gpt-4o"),
-            "llm_latency_enabled": fault_state.llm_latency_enabled,
+            "faults_active": len(fault_agent.registry.active()),
         },
     )
 

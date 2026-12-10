@@ -1,79 +1,56 @@
 'use strict'
 
-/**
- * Journey registry.
- *
- * Each journey has:
- *   name    — identifier used in logs and the /api/v1/scenario endpoint
- *   key     — matches the SCENARIOS config key from config.js
- *   weight  — relative probability (higher = more often)
- *   journey — module with a run() function
- *
- * The weighted pool is a flat array where each entry appears `weight` times,
- * making random selection O(1) without a search loop.
- */
+const { JOURNEY_DEFINITIONS } = require('../journeyDefinitions')
+const { runGenericJourney } = require('../genericJourney')
 
-const config = require('../config')
+const chatbot = require('./chatbot')
 
-// NOTE: service-request advancement is now driven server-side by citizen-service's
-// RequestLifecycleScheduler, so the bot only SUBMITS requests — the old
-// handleOpenRequests journey has been retired to avoid double-driving the lifecycle.
 const REGISTRY = [
-  { name: 'citizenRequest', key: 'citizenRequests', weight: 25, journey: require('./citizenRequest') },
-  { name: 'accountCreation', key: 'accountCreation', weight: 20, journey: require('./accountCreation') },
-  { name: 'browsing',        key: 'browsing',        weight: 25, journey: require('./browsing') },
-  { name: 'storePurchase',   key: 'storePurchase',   weight: 20, journey: require('./storePurchase') },
-  { name: 'payTax',          key: 'payTax',          weight: 15, journey: require('./payTax') },
-  { name: 'injectAnomaly',   key: 'injectAnomaly',   weight:  8, journey: require('./injectAnomaly') },
-  // Lowest weight on purpose: keeps a thin, steady `meridian.chat` baseline (so the
-  // llm-latency scenario has a baseline to deviate from) while keeping real LLM cost modest.
-  { name: 'chatbot',         key: 'chatbot',         weight:  5, journey: require('./chatbot') },
+  ...Object.entries(JOURNEY_DEFINITIONS).map(([key, def]) => ({
+    name: key,
+    key: key,
+    weight: def.weight,
+    run: () => runGenericJourney(def)
+  })),
+  // Industry-agnostic: asks the assistant one of `industry.data.chatQuestions`.
+  // Lowest weight on purpose -- a thin, steady `meridian.chat` baseline for the
+  // llm-latency scenario at modest LLM cost. Named 'chatbot' because Demo
+  // Control's chat-traffic toggle looks it up by that name.
+  { name: 'chatbot', key: 'chatbot', weight: 5, run: chatbot.run },
 ]
 
-// Runtime enable/disable overrides set via the control API (POST /api/v1/journey).
-// Keyed by journey key; when present, takes precedence over the config default so an
-// operator can toggle e.g. chat traffic live without a redeploy. In-memory only:
-// resets to the config/env defaults on pod restart (same as start/stop and faults).
 const _overrides = {}
 
+// Every resolved definition comes from the active industry's flow list, so it is
+// on by default; Demo Control can toggle individual journeys off/on.
 function isEnabled(entry) {
-  return entry.key in _overrides
-    ? _overrides[entry.key]
-    : Boolean(config.SCENARIOS[entry.key])
+  if (entry.key in _overrides) return _overrides[entry.key]
+  // Chat traffic calls a real, paid LLM API: OFF unless explicitly opted in
+  // (trafficBot.config.scenarios.chatbot -> SCENARIO_CHATBOT=true) or switched on
+  // from Demo Control. Runtime toggles are in-memory, so a restart is OFF again.
+  if (entry.key === 'chatbot') return process.env.SCENARIO_CHATBOT === 'true'
+  return true
 }
 
-// Build weighted pool from enabled journeys
 function buildPool() {
   return REGISTRY
     .filter(isEnabled)
-    .flatMap(e => Array(e.weight).fill({ name: e.name, run: e.journey.run }))
+    .flatMap(e => Array(e.weight).fill({ name: e.name, run: e.run }))
 }
 
 let _pool = buildPool()
 
-/**
- * Pick a random journey from the enabled weighted pool.
- * Returns null if all journeys are disabled.
- */
 function pickJourney() {
   if (_pool.length === 0) return null
   return _pool[Math.floor(Math.random() * _pool.length)]
 }
 
-/**
- * Get a specific journey by name or config key.
- * Used by the /api/v1/scenario endpoint.
- */
 function getJourney(nameOrKey) {
   const entry = REGISTRY.find(e => e.name === nameOrKey || e.key === nameOrKey)
   if (!entry) return null
-  return { name: entry.name, run: entry.journey.run }
+  return { name: entry.name, run: entry.run }
 }
 
-/**
- * Enable or disable a journey at runtime and rebuild the weighted pool.
- * Returns the updated { name, key, enabled } entry, or null for an unknown journey.
- */
 function setJourneyEnabled(nameOrKey, enabled) {
   const entry = REGISTRY.find(e => e.name === nameOrKey || e.key === nameOrKey)
   if (!entry) return null
@@ -82,10 +59,6 @@ function setJourneyEnabled(nameOrKey, enabled) {
   return { name: entry.name, key: entry.key, enabled: _overrides[entry.key] }
 }
 
-/**
- * Return summary of all journeys (enabled + disabled) for status reporting.
- * `enabled` reflects the effective state (runtime override if set, else config).
- */
 function listJourneys() {
   return REGISTRY.map(e => ({
     name:    e.name,

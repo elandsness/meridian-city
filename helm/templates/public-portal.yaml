@@ -1,4 +1,29 @@
 {{- if .Values.publicPortal.enabled }}
+{{- $hash := include "meridian.instanceHash" . -}}
+
+{{- /* Collect remote image URLs that need to be downloaded at pod startup.
+     Each entry: {url, file}. Mirrors the URL-replacement logic in
+     industry-configmap.yaml — the two must stay in sync. */ -}}
+{{- $assets := list -}}
+{{- if hasPrefix "http" (default "" .Values.industry.theme.heroImage) -}}
+{{- $assets = append $assets (dict "url" .Values.industry.theme.heroImage "file" (printf "hero-%s.jpg" $hash)) -}}
+{{- end -}}
+{{- if hasPrefix "http" (default "" .Values.industry.theme.favicon) -}}
+{{- $assets = append $assets (dict "url" .Values.industry.theme.favicon "file" (printf "favicon-%s.png" $hash)) -}}
+{{- end -}}
+{{- if hasPrefix "http" (default "" .Values.industry.theme.logo) -}}
+{{- $assets = append $assets (dict "url" .Values.industry.theme.logo "file" (printf "logo-%s.png" $hash)) -}}
+{{- end -}}
+{{- range ((.Values.industry.screens).public | default list) -}}
+{{- if kindIs "map" . -}}
+{{- if and (eq (default "" .template) "status-map") ((.background).src) -}}
+{{- if hasPrefix "http" (default "" .background.src) -}}
+{{- $assets = append $assets (dict "url" .background.src "file" (printf "mapbg-%s-%s.jpg" .id $hash)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,8 +40,13 @@ spec:
   template:
     metadata:
       annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
         checksum/config: {{ include (print $.Template.BasePath "/frontend-nginx-configmap.yaml") . | sha256sum }}
         checksum/industry-config: {{ include (print $.Template.BasePath "/industry-configmap.yaml") . | sha256sum }}
+        # Forces a pod restart whenever the generated logo's inputs change --
+        # logo.svg is subPath-mounted, which Kubernetes never live-updates in a
+        # running pod (see provision-branding-job.yaml for the full story).
+        checksum/branding: {{ printf "%s|%s|%s|%s" .Values.industry.company.name .Values.industry.theme.colors.brand .Values.industry.theme.colors.accent (.Values.industry.theme.icon | default "") | sha256sum }}
       labels:
         app: public-portal
         {{- include "meridian.labels" . | nindent 8 }}
@@ -29,6 +59,30 @@ spec:
         - name: industry-config
           configMap:
             name: industry-config
+        - name: branding
+          configMap:
+            name: {{ include "meridian.fullname" . }}-branding
+        {{- if $assets }}
+        - name: industry-assets
+          emptyDir: {}
+        {{- end }}
+      {{- if $assets }}
+      initContainers:
+        - name: fetch-industry-assets
+          image: curlimages/curl:latest
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              {{- range $assets }}
+              curl -sLf {{ .url | quote }} -o "/assets/{{ .file }}" \
+                && echo "OK: {{ .file }}" \
+                || echo "WARN: download failed, {{ .file }} will be missing"
+              {{- end }}
+          volumeMounts:
+            - name: industry-assets
+              mountPath: /assets
+      {{- end }}
       containers:
         - name: public-portal
           image: {{ include "meridian.image" (dict "repository" .Values.publicPortal.image.repository "tag" .Values.publicPortal.image.tag "context" $) }}
@@ -43,6 +97,13 @@ spec:
             - name: industry-config
               mountPath: /usr/share/nginx/html/config.json
               subPath: config.json
+            - name: branding
+              mountPath: /usr/share/nginx/html/logo.svg
+              subPath: logo.svg
+            {{- if $assets }}
+            - name: industry-assets
+              mountPath: /usr/share/nginx/html/industry-assets
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /

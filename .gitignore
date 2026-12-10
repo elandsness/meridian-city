@@ -13,7 +13,6 @@ secrets/
 **/secret.yaml
 
 # Claude Code per-user local config (machine-specific; not shared)
-.claude/settings.local.json
 
 # Build artifacts
 **/target/
@@ -56,3 +55,10 @@ logs/
 # k8s local overrides
 kubeconfig
 *.kubeconfig
+
+# Hermes Agent state
+.agent/
+.claude-*
+!.claude/agents/
+.claude/*
+# Removed suspect negation to prevent unintentional un-ignoring of root config

@@ -18,9 +18,20 @@ spec:
   storage:
     type: persistent-claim
     size: {{ .Values.kafka.storage.size }}
+    {{- with .Values.kafka.storage.storageClassName }}
+    storageClassName: {{ . | quote }}
+    {{- end }}
     deleteClaim: false
   resources:
     {{- toYaml .Values.kafka.resources | nindent 4 }}
+  {{- with (include "meridian.podAnnotations" .) }}
+  # Single broker: an Autopilot scale-down eviction would stall every Kafka consumer.
+  template:
+    pod:
+      metadata:
+        annotations:
+          {{- . | nindent 10 }}
+  {{- end }}
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka
@@ -49,4 +60,12 @@ spec:
   entityOperator:
     topicOperator: {}
     userOperator: {}
+    {{- with (include "meridian.podAnnotations" .) }}
+    # Keep Autopilot's node consolidation from evicting it (see meridian.podAnnotations).
+    template:
+      pod:
+        metadata:
+          annotations:
+            {{- . | nindent 12 }}
+    {{- end }}
 {{- end }}

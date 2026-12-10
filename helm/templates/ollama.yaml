@@ -29,6 +29,8 @@ spec:
       app: ollama
   template:
     metadata:
+      annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
       labels:
         app: ollama
         {{- include "meridian.labels" . | nindent 8 }}

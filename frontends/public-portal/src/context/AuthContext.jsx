@@ -31,8 +31,6 @@ export function AuthProvider({ children }) {
     setUser(null)
   }, [])
 
-  // Tag the RUM session with the citizen identity (on login and on reload while
-  // a session is already stored). No-op when RUM is absent.
   useEffect(() => {
     if (user) identifyUser(user.email || user.username || user.id)
   }, [user])

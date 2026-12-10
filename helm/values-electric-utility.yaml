@@ -1,0 +1,1753 @@
+# =============================================================================
+# Calderwick Power & Light -- investor-owned electric utility (FICTIONAL brand)
+# Service territory (fictional): Calderwick County and the Marrowind Coast --
+# Port Ansel, Brackwater Point, Fernhollow, Tillbrook, Larkin Mills, Highmoor
+# Ridge, Oxbow Junction, Quarry Flats and Cinder Hollow.
+# =============================================================================
+#   ./scripts/deploy.sh install -f helm/values-custom.yaml -f helm/values-electric-utility.yaml
+#
+# BUSINESS FOCUS: outage response and storm readiness.
+#
+# THE PORTAL is Calderwick's customer website (docs/authoring-kit/AUTHORING_PROMPT.md,
+# "THE PORTAL EXPERIENCE CONTRACT"). Persona: a residential customer in Fernhollow
+# with a MyCalderwick account, signed in as themselves -- e.g. a parent whose
+# elderly father uses an oxygen concentrator. Top tasks, each a signed-in screen:
+#   1. Report an outage and follow it to restoration -> "Report an outage" (entity-journey outage_report)
+#   2. Get outage / ETR / storm alerts by text       -> "Outage alerts"    (entity-journey alert_enrollment)
+#   3. Register a medical / priority need            -> "Medical & priority registration" (entity-journey priority_registration)
+#   4. Pay my bill (secondary)                       -> "Pay my bill"      (entity-journey bill_payment)
+#   5. See the outage map / ETRs                     -> "Outage map"       (entity-map outage_event, PUBLIC data)
+#   plus "Help & requests" (service-requests), "Alerts & messages" (inbox), "My account".
+# The public home page is a utility homepage: ticker, hero, the live outage map
+# (every utility publishes one; no customer owns an outage), an outage/report
+# status lookup, outage counts, Storm Watch, storm-prep tips, and the assistant.
+#
+# THE FLOWS (Dynatrace), one per entity type:
+#   customer  outage_report          Report -> AMI meter ping -> linked to outage -> crew -> restored
+#                                    exception: outage-report-intake-failed
+#   customer  alert_enrollment       Opt-in -> contact verified -> alerts active
+#                                    exception: alert-opt-in-failed
+#   customer  priority_registration  Medical/priority form -> clinician cert -> flagged in OMS
+#                                    exception: priority-flag-sync-failed
+#   customer  bill_payment           Payment -> authorized -> posted          exception: bill-payment-declined
+#   ops       outage_event           OMS outage: detected -> assessing -> crew dispatched -> on site ->
+#                                    repairing -> restored (FLISR auto-restore branch)
+#                                    exception: etr-missed. Moves on the outage map along its feeder.
+#   ops       restoration_order      Crew work order spawned by its outage   exception: crew-dispatch-failed
+#   ops       damage_assessment      Patrol/damage assessment spawned by its outage
+#   ops       ami_event              Smart-meter last-gasp ingestion pipeline exception: last-gasp-dropped
+#   ops       storm_event            Storm readiness levels 3 -> 2 -> 1 -> restoration -> demobilized
+#   ops       mutual_aid_request     Mutual-aid crews, spawned at Readiness Level 2
+#                                    exception: mutual-aid-unfilled
+# Industry failures (storm story): storm-outage-report-surge, ami-last-gasp-backlog,
+# etr-engine-slowdown, crew-dispatch-failure, priority-customer-sync-failure,
+# outage-alert-delivery-delay.
+#
+# Ownership: the four customer entities carry `customer_id` (generator.ownerField +
+# the screens' ownerField). Generated (background) instances have no customer_id,
+# so they feed Dynatrace but never show on anyone's personal screen. Demo the
+# portal signed in as a registered customer; the demo/dynatrace operator logins
+# have no customer id and see every instance on entity-journey screens.
+# =============================================================================
+
+industry:
+  version: 1
+  id: electric-utility
+  primaryFlow: "outage_event"
+
+  company:
+    name: "Calderwick Power & Light"
+    short: "Calderwick"
+    tagline: "Keeping the lights on, whatever blows in."
+    assistant:
+      name: "Gale"
+      persona: "Calderwick Power & Light's storm-ready virtual assistant"
+      supportPhone: "1-555-OUT-CPL1 (1-555-688-2751)"
+      systemPrompt: |
+        You are Gale, the virtual assistant for Calderwick Power & Light, the electric
+        utility serving Calderwick County and the Marrowind Coast (Port Ansel, Brackwater
+        Point, Fernhollow, Tillbrook, Larkin Mills, Highmoor Ridge, Oxbow Junction,
+        Quarry Flats and Cinder Hollow). Help customers report outages, understand their
+        estimated time of restoration (ETR) and crew status, enroll in outage text alerts,
+        register for the medical / priority customer program, prepare for storms, and pay
+        their bill. Always put safety first: anyone who sees a downed line must stay at
+        least 35 feet away and call 911 and the outage line. Never promise an exact
+        restoration time; explain that ETRs are refined once crews assess the damage.
+        Be calm, warm and plain-spoken.
+
+  theme:
+    colors:
+      brand: "#2E1F5E"        # storm-sky violet
+      brandDeep: "#1D1340"
+      brandSoft: "#4B3A8F"
+      brandTint: "#EEEAF8"
+      accent: "#F5B700"       # high-visibility volt yellow
+      accentSoft: "#FFD24D"
+      accentInk: "#3D2C00"
+    # logo / favicon intentionally omitted: the branding-provisioner Job generates an
+    # on-brand mark from colors.brand + company.name (and `icon`) at deploy time.
+    icon: "⚡"
+
+  # `terminology` is a MAP and deep-merges with the city base: override every noun.
+  terminology:
+    customer: "Customer"
+    customerPlural: "Customers"
+    request: "Service request"
+    requestPlural: "Service requests"
+    incident: "Outage"
+    incidentPlural: "Outages"
+    workOrder: "Restoration order"
+    asset: "Grid asset"
+    assetPlural: "Grid assets"
+    requestCategories: ["outage-follow-up", "vegetation-near-lines", "streetlight-out", "meter-issue", "storm-damage-claim", "billing-question", "new-service", "other"]
+
+  # `iot.deviceTypes` is a LIST and replaces the city fleet wholesale. Grid
+  # telemetry feeds Dynatrace and ops-dashboard only (utilities don't publish
+  # substation/meter telemetry -- it's critical infrastructure), so no portal
+  # status-map. `zones` tag each device with its district for DT dimensions.
+  iot:
+    enabled: true
+    tickIntervalMs: 30000
+    deviceTypes:
+      # AMI smart meters. A last gasp = voltage collapsing to 0 (see ami-last-gasp-backlog).
+      - type: "smart_meter"
+        displayName: "AMI Smart Meter"
+        count: 80
+        zones: ["port-ansel", "brackwater-point", "fernhollow", "tillbrook", "larkin-mills", "highmoor-ridge", "oxbow-junction", "quarry-flats", "cinder-hollow"]
+        metrics:
+          - { name: "iot.meter.service_voltage", unit: "V", min: 114, max: 126, pattern: "steady" }
+          - { name: "iot.meter.interval_kwh", unit: "kWh", min: 0.2, max: 3.5, pattern: "cyclic", periodSeconds: 3600 }
+          - { name: "iot.meter.rf_signal_rssi", unit: "dBm", min: -95, max: -60, pattern: "driftRandom" }
+        logs:
+          emitProbabilityPerTick: 0.04
+          messages:
+            - { level: "info", template: "Meter {device_id} 15-minute interval read uploaded to head-end" }
+            - { level: "info", template: "Meter {device_id} power-restore notification sent" }
+            - { level: "warn", template: "Meter {device_id} last-gasp transmitted: loss of supply voltage" }
+      - type: "distribution_transformer"
+        displayName: "Pole-Top Transformer"
+        count: 24
+        zones: ["port-ansel", "brackwater-point", "fernhollow", "tillbrook", "larkin-mills", "highmoor-ridge", "oxbow-junction", "quarry-flats", "cinder-hollow"]
+        metrics:
+          - { name: "iot.transformer.load_pct", unit: "%", min: 30, max: 95, pattern: "cyclic", periodSeconds: 3600 }
+          - { name: "iot.transformer.oil_temp", unit: "Cel", min: 45, max: 85, pattern: "driftRandom" }
+        logs:
+          emitProbabilityPerTick: 0.03
+          messages:
+            - { level: "warn", template: "Transformer {device_id} load above 90% of nameplate rating" }
+      - type: "substation"
+        displayName: "Distribution Substation"
+        count: 4
+        zones: ["port-ansel", "fernhollow", "highmoor-ridge", "quarry-flats"]
+        metrics:
+          - { name: "iot.substation.bus_voltage", unit: "kV", min: 12.2, max: 12.8, pattern: "steady" }
+          - { name: "iot.substation.power_transformer_temp", unit: "Cel", min: 40, max: 75, pattern: "driftRandom" }
+          - { name: "iot.substation.feeder_load_mw", unit: "MW", min: 4, max: 18, pattern: "cyclic", periodSeconds: 3600 }
+        logs:
+          emitProbabilityPerTick: 0.05
+          messages:
+            - { level: "info", template: "Substation {device_id} SCADA heartbeat OK" }
+            - { level: "warn", template: "Substation {device_id} feeder breaker reclose operation" }
+        children:
+          - type: "line_recloser"
+            displayName: "Feeder Recloser"
+            countPerParent: 2
+            metrics:
+              - { name: "iot.recloser.line_current", unit: "A", min: 80, max: 420, pattern: "driftRandom" }
+              - { name: "iot.recloser.operations_count", unit: "{operations}", min: 0, max: 3, pattern: "steady" }
+            logs:
+              emitProbabilityPerTick: 0.03
+              messages:
+                - { level: "warn", template: "Recloser {device_id} (substation {parent_id}) fault current detected, shot 1 of 3" }
+                - { level: "error", template: "Recloser {device_id} (substation {parent_id}) LOCKOUT after 3 shots" }
+      # Utility-owned weather stations: this is where the storm shows up first.
+      - type: "weather_station"
+        displayName: "Grid Weather Station"
+        count: 9
+        zones: ["port-ansel", "brackwater-point", "fernhollow", "tillbrook", "larkin-mills", "highmoor-ridge", "oxbow-junction", "quarry-flats", "cinder-hollow"]
+        metrics:
+          - { name: "iot.weather.wind_gust", unit: "mph", min: 5, max: 35, pattern: "cyclic", periodSeconds: 1800 }
+          - { name: "iot.weather.ice_accretion", unit: "in", min: 0, max: 0.15, pattern: "steady" }
+          - { name: "iot.weather.air_temp", unit: "degF", min: 22, max: 44, pattern: "driftRandom" }
+          - { name: "iot.weather.lightning_strikes_10min", unit: "{strikes}", min: 0, max: 3, pattern: "steady" }
+        logs:
+          emitProbabilityPerTick: 0.04
+          messages:
+            - { level: "info", template: "Weather station {device_id} observation published" }
+            - { level: "warn", template: "Weather station {device_id} gust above 45 mph -- vegetation contact risk elevated" }
+
+  # Signed-in screens: the customer's own things (entity-journey + ownerField
+  # customer_id) named after their tasks, plus the public outage map.
+  screens:
+    public:
+      - "home"
+      - id: "report-outage"
+        label: "Report an outage"
+        template: "entity-journey"
+        entityType: "outage_report"
+        ownerField: "customer_id"
+        description: "Tell us your power is out and follow restoration from report to lights-on. We check your smart meter first, so you'll often hear from us before you finish your coffee."
+        steps:
+          - { state: "reported", label: "Reported" }
+          - { state: "meter_pinged", label: "Meter checked" }
+          - { state: "matched_to_outage", label: "Linked to outage" }
+          - { state: "crew_assigned", label: "Crew assigned" }
+          - { state: "crew_on_site", label: "Crew on site" }
+          - { state: "restored", label: "Power restored" }
+        fields:
+          - "outage_type"
+          - "service_address"
+          - "callback_channel"
+          - { key: "next_transition_at", label: "next update" }
+        emptyIcon: "🔦"
+        emptyTitle: "No outage reports -- and we hope it stays that way"
+        emptyMessage: "If your lights go out, report it here in seconds. We'll ping your smart meter, link you to the outage, and text you the crew status and estimated restoration time. See a downed line? Stay 35 feet away and call 911."
+        startLabel: "Report an outage"
+        startFormTitle: "Report an outage"
+        startForm:
+          - { key: "outage_type", label: "What's happening?", required: true }
+          - { key: "service_address", label: "Service address", placeholder: "e.g. 41 Wrenfield Lane, Fernhollow" }
+          - { key: "callback_channel", label: "How should we update you?" }
+      - id: "outage-alerts"
+        label: "Outage alerts"
+        template: "entity-journey"
+        entityType: "alert_enrollment"
+        ownerField: "customer_id"
+        description: "Get outage, ETR and storm-readiness alerts by text, email or phone the moment we know."
+        steps:
+          - { state: "requested", label: "Requested" }
+          - { state: "verification_sent", label: "Code sent" }
+          - { state: "contact_verified", label: "Verified" }
+          - { state: "active", label: "Alerts on" }
+        fields:
+          - "channel"
+          - "alert_types"
+        emptyIcon: "📲"
+        emptyTitle: "You're not signed up for outage alerts yet"
+        emptyMessage: "Storm season is here. Turn on alerts and we'll tell you when an outage is detected at your address, when a crew is on the way, and when power is back -- no need to refresh the map."
+        startLabel: "Turn on outage alerts"
+        startFormTitle: "Turn on outage alerts"
+        startForm:
+          - { key: "channel", label: "Send alerts by", required: true }
+          - { key: "alert_types", label: "What should we alert you about?", required: true }
+      - id: "medical-priority"
+        label: "Medical & priority registration"
+        template: "entity-journey"
+        entityType: "priority_registration"
+        ownerField: "customer_id"
+        description: "Register household members who depend on electrically powered medical equipment. Registered homes are flagged in our outage system, get proactive storm calls and a priority callback."
+        steps:
+          - { state: "submitted", label: "Submitted" }
+          - { state: "certification_requested", label: "Clinician form sent" }
+          - { state: "certified", label: "Certified" }
+          - { state: "flagged_in_oms", label: "Priority active" }
+        fields:
+          - "program"
+          - "equipment"
+          - "backup_power"
+          - { key: "next_transition_at", label: "next step" }
+        emptyIcon: "🩺"
+        emptyTitle: "No medical or priority registration on file"
+        emptyMessage: "If someone at home relies on oxygen, dialysis, a ventilator or refrigerated medication, register now -- before the next storm. Registration doesn't guarantee uninterrupted power, so keep a backup plan too."
+        startLabel: "Register a medical need"
+        startFormTitle: "Medical & priority registration"
+        startForm:
+          - { key: "program", label: "Program", required: true }
+          - { key: "equipment", label: "Equipment at home", required: true }
+          - { key: "backup_power", label: "Backup power on site" }
+      - id: "pay-bill"
+        label: "Pay my bill"
+        template: "entity-journey"
+        entityType: "bill_payment"
+        ownerField: "customer_id"
+        description: "Pay your electric bill and see it post to your account."
+        steps:
+          - { state: "submitted", label: "Submitted" }
+          - { state: "authorized", label: "Authorized" }
+          - { state: "posted", label: "Posted" }
+        fields:
+          - "amount_usd"
+          - "payment_method"
+          - "billing_period"
+        emptyIcon: "💡"
+        emptyTitle: "No payments yet"
+        emptyMessage: "Pay your Calderwick bill in under a minute by bank account, card or text. Storm-affected customers can ask about payment extensions under Help & requests."
+        startLabel: "Make a payment"
+        startFormTitle: "Make a payment"
+        startForm:
+          - { key: "amount_usd", label: "Amount ($)", required: true, placeholder: "142" }
+          - { key: "payment_method", label: "Pay with", required: true }
+      # Outage maps are published by every real utility and no customer owns an
+      # outage (contract rule 2), so all active outages are fine here.
+      - id: "outage-map"
+        label: "Outage map"
+        template: "entity-map"
+        entityType: "outage_event"
+        title: "Calderwick outage map -- live"
+        viewBox: "0 0 1000 560"
+        background:
+          kind: "shapes"
+          shapes: &outageMapShapes
+            # Land
+            - { type: "rect", x: 0, "y": 0, width: 1000, height: 560, fill: "#F4F1FA", rx: 12 }
+            # Faded street grid: country roads, town street grids, a few arterials (decorative only;
+            # outage dots still move along outage_event.computed.position.routes, which are not drawn)
+            - { type: "line", x1: 10, y1: 0, x2: 10, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 56, y1: 0, x2: 56, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 96, y1: 0, x2: 96, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 148, y1: 0, x2: 148, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 182, y1: 0, x2: 182, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 216, y1: 0, x2: 216, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 250, y1: 0, x2: 250, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 296, y1: 0, x2: 296, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 330, y1: 0, x2: 330, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 370, y1: 0, x2: 370, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 404, y1: 0, x2: 404, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 438, y1: 0, x2: 438, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 0, x2: 490, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 542, y1: 0, x2: 542, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 576, y1: 0, x2: 576, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 0, x2: 616, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 650, y1: 0, x2: 650, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 702, y1: 0, x2: 702, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 736, y1: 0, x2: 736, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 770, y1: 0, x2: 770, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 810, y1: 0, x2: 810, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 844, y1: 0, x2: 844, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 896, y1: 0, x2: 896, y2: 560, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 8, x2: 925, y2: 8, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 44, x2: 925, y2: 44, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 74, x2: 925, y2: 74, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 110, x2: 925, y2: 110, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 152, x2: 925, y2: 152, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 200, x2: 925, y2: 200, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 236, x2: 925, y2: 236, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 266, x2: 925, y2: 266, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 308, x2: 925, y2: 308, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 344, x2: 925, y2: 344, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 374, x2: 925, y2: 374, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 410, x2: 925, y2: 410, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 452, x2: 925, y2: 452, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 482, x2: 925, y2: 482, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 512, x2: 925, y2: 512, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 542, x2: 925, y2: 542, stroke: "#EAE5F3", strokeWidth: 1, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 116, x2: 840, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 854, y1: 105, x2: 854, y2: 184, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 868, y1: 105, x2: 868, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 879, y1: 116, x2: 879, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 893, y1: 105, x2: 893, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 907, y1: 105, x2: 907, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 918, y1: 105, x2: 918, y2: 195, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 105, x2: 920, y2: 105, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 116, x2: 909, y2: 116, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 127, x2: 920, y2: 127, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 138, x2: 920, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 149, x2: 920, y2: 149, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 158, x2: 920, y2: 158, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 169, x2: 920, y2: 169, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 840, y1: 183, x2: 920, y2: 183, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 851, y1: 194, x2: 909, y2: 194, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 398, x2: 812, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 821, y1: 409, x2: 821, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 830, y1: 398, x2: 830, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 841, y1: 398, x2: 841, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 855, y1: 398, x2: 855, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 866, y1: 398, x2: 866, y2: 471, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 880, y1: 398, x2: 880, y2: 482, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 891, y1: 398, x2: 891, y2: 471, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 900, y1: 398, x2: 900, y2: 471, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 398, x2: 908, y2: 398, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 823, y1: 412, x2: 908, y2: 412, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 423, x2: 908, y2: 423, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 434, x2: 908, y2: 434, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 443, x2: 908, y2: 443, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 823, y1: 457, x2: 908, y2: 457, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 466, x2: 908, y2: 466, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 823, y1: 477, x2: 908, y2: 477, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 232, x2: 710, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 720, y1: 222, x2: 720, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 730, y1: 222, x2: 730, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 738, y1: 222, x2: 738, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 748, y1: 222, x2: 748, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 761, y1: 232, x2: 761, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 771, y1: 222, x2: 771, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 781, y1: 232, x2: 781, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 791, y1: 232, x2: 791, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 799, y1: 222, x2: 799, y2: 288, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 812, y1: 222, x2: 812, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 222, x2: 800, y2: 222, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 235, x2: 810, y2: 235, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 720, y1: 248, x2: 810, y2: 248, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 261, x2: 800, y2: 261, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 274, x2: 810, y2: 274, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 282, x2: 810, y2: 282, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 710, y1: 295, x2: 810, y2: 295, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 74, x2: 490, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 505, y1: 62, x2: 505, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 520, y1: 62, x2: 520, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 532, y1: 62, x2: 532, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 542, y1: 62, x2: 542, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 554, y1: 62, x2: 554, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 564, y1: 62, x2: 564, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 576, y1: 74, x2: 576, y2: 126, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 588, y1: 74, x2: 588, y2: 138, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 62, x2: 590, y2: 62, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 77, x2: 590, y2: 77, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 89, x2: 590, y2: 89, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 99, x2: 590, y2: 99, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 111, x2: 578, y2: 111, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 490, y1: 123, x2: 590, y2: 123, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 502, y1: 135, x2: 590, y2: 135, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 298, x2: 605, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 614, y1: 298, x2: 614, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 625, y1: 298, x2: 625, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 639, y1: 309, x2: 639, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 650, y1: 298, x2: 650, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 661, y1: 298, x2: 661, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 672, y1: 298, x2: 672, y2: 351, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 686, y1: 298, x2: 686, y2: 362, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 298, x2: 695, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 309, x2: 695, y2: 309, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 320, x2: 684, y2: 320, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 329, x2: 695, y2: 329, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 340, x2: 695, y2: 340, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 605, y1: 349, x2: 695, y2: 349, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 360, x2: 695, y2: 360, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 470, y1: 444, x2: 470, y2: 496, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 432, x2: 482, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 494, y1: 432, x2: 494, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 506, y1: 432, x2: 506, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 516, y1: 432, x2: 516, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 528, y1: 444, x2: 528, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 543, y1: 444, x2: 543, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 555, y1: 432, x2: 555, y2: 496, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 570, y1: 432, x2: 570, y2: 508, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 470, y1: 432, x2: 558, y2: 432, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 470, y1: 444, x2: 570, y2: 444, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 456, x2: 558, y2: 456, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 468, x2: 570, y2: 468, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 478, x2: 570, y2: 478, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 488, x2: 570, y2: 488, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 482, y1: 498, x2: 558, y2: 498, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 242, x2: 435, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 443, y1: 242, x2: 443, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 456, y1: 242, x2: 456, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 466, y1: 242, x2: 466, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 474, y1: 242, x2: 474, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 484, y1: 252, x2: 484, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 494, y1: 252, x2: 494, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 504, y1: 242, x2: 504, y2: 308, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 517, y1: 242, x2: 517, y2: 318, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 445, y1: 242, x2: 515, y2: 242, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 250, x2: 515, y2: 250, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 258, x2: 515, y2: 258, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 445, y1: 268, x2: 525, y2: 268, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 445, y1: 281, x2: 525, y2: 281, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 289, x2: 525, y2: 289, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 297, x2: 525, y2: 297, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 307, x2: 525, y2: 307, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 435, y1: 317, x2: 525, y2: 317, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 50, x2: 310, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 322, y1: 38, x2: 322, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 337, y1: 38, x2: 337, y2: 90, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 347, y1: 38, x2: 347, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 359, y1: 50, x2: 359, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 371, y1: 50, x2: 371, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 381, y1: 38, x2: 381, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 393, y1: 38, x2: 393, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 405, y1: 38, x2: 405, y2: 102, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 322, y1: 38, x2: 410, y2: 38, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 50, x2: 410, y2: 50, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 322, y1: 62, x2: 410, y2: 62, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 74, x2: 398, y2: 74, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 89, x2: 410, y2: 89, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 310, y1: 101, x2: 398, y2: 101, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 252, x2: 65, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 77, y1: 264, x2: 77, y2: 316, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 87, y1: 264, x2: 87, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 97, y1: 264, x2: 97, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 109, y1: 252, x2: 109, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 119, y1: 252, x2: 119, y2: 316, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 129, y1: 252, x2: 129, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 141, y1: 252, x2: 141, y2: 328, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 153, y1: 252, x2: 153, y2: 316, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 252, x2: 155, y2: 252, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 262, x2: 143, y2: 262, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 274, x2: 155, y2: 274, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 286, x2: 155, y2: 286, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 298, x2: 155, y2: 298, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 313, x2: 143, y2: 313, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 65, y1: 325, x2: 155, y2: 325, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 462, x2: 28, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 40, y1: 474, x2: 40, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 50, y1: 462, x2: 50, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 62, y1: 462, x2: 62, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 72, y1: 462, x2: 72, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 84, y1: 462, x2: 84, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 96, y1: 474, x2: 96, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 106, y1: 462, x2: 106, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 462, x2: 112, y2: 462, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 474, x2: 112, y2: 474, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 40, y1: 486, x2: 100, y2: 486, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 498, x2: 100, y2: 498, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 510, x2: 100, y2: 510, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 522, x2: 100, y2: 522, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 28, y1: 534, x2: 100, y2: 534, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 462, x2: 335, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 347, y1: 462, x2: 347, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 359, y1: 462, x2: 359, y2: 526, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 371, y1: 474, x2: 371, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 383, y1: 474, x2: 383, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 395, y1: 474, x2: 395, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 410, y1: 462, x2: 410, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 422, y1: 462, x2: 422, y2: 538, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 462, x2: 425, y2: 462, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 472, x2: 425, y2: 472, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 484, x2: 425, y2: 484, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 347, y1: 494, x2: 425, y2: 494, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 504, x2: 425, y2: 504, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 516, x2: 425, y2: 516, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 335, y1: 531, x2: 425, y2: 531, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 96, x2: 158, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 167, y1: 96, x2: 167, y2: 164, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 96, x2: 178, y2: 164, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 192, y1: 96, x2: 192, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 201, y1: 96, x2: 201, y2: 164, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 215, y1: 107, x2: 215, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 226, y1: 96, x2: 226, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 237, y1: 107, x2: 237, y2: 153, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 96, x2: 242, y2: 96, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 107, x2: 242, y2: 107, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 116, x2: 242, y2: 116, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 125, x2: 231, y2: 125, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 136, x2: 242, y2: 136, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 158, y1: 145, x2: 231, y2: 145, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 169, y1: 156, x2: 231, y2: 156, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 407, x2: 178, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 192, y1: 407, x2: 192, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 203, y1: 396, x2: 203, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 212, y1: 396, x2: 212, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 223, y1: 396, x2: 223, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 232, y1: 407, x2: 232, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 241, y1: 396, x2: 241, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 250, y1: 407, x2: 250, y2: 464, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 261, y1: 407, x2: 261, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 396, x2: 262, y2: 396, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 407, x2: 262, y2: 407, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 416, x2: 251, y2: 416, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 430, x2: 262, y2: 430, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 189, y1: 444, x2: 251, y2: 444, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 453, x2: 262, y2: 453, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 178, y1: 462, x2: 262, y2: 462, stroke: "#E3DDEF", strokeWidth: 1.2, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 186, x2: 925, y2: 204, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 0, y1: 404, x2: 925, y2: 452, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 306, y1: 0, x2: 330, y2: 560, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 616, y1: 0, x2: 600, y2: 560, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            - { type: "line", x1: 60, y1: 520, x2: 920, y2: 120, stroke: "#DCD4EA", strokeWidth: 2.5, strokeLinecap: "round" }
+            # Marrowind Bay (east coast) and the Cald River
+            - { type: "rect", x: 925, "y": 0, width: 75, height: 560, fill: "#CFE3F2" }
+            - { type: "text", x: 962, "y": 270, text: "MARROWIND", fill: "#6B8FAF", fontSize: 10, textAnchor: "middle" }
+            - { type: "text", x: 962, "y": 284, text: "BAY", fill: "#6B8FAF", fontSize: 10, textAnchor: "middle" }
+            - { type: "line", x1: 0, y1: 330, x2: 420, y2: 350, stroke: "#CFE3F2", strokeWidth: 12, strokeLinecap: "round" }
+            - { type: "line", x1: 420, y1: 350, x2: 925, y2: 300, stroke: "#CFE3F2", strokeWidth: 12, strokeLinecap: "round" }
+            - { type: "text", x: 330, "y": 336, text: "Cald River", fill: "#6B8FAF", fontSize: 10, textAnchor: "start" }
+            # Substations
+            - { type: "rect", x: 753, "y": 253, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 760, "y": 290, text: "Ansel Harbor Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            - { type: "rect", x: 473, "y": 273, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 462, "y": 268, text: "Fernhollow Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "end", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            - { type: "rect", x: 193, "y": 123, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 200, "y": 160, text: "Highmoor Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            - { type: "rect", x: 213, "y": 423, width: 14, height: 14, fill: "#2E1F5E", rx: 2, opacity: 0.75 }
+            - { type: "text", x: 220, "y": 418, text: "Quarry Flats Sub", fill: "#2E1F5E", fontSize: 10, textAnchor: "middle", stroke: "#F4F1FA", strokeWidth: 3, paintOrder: "stroke" }
+            # Districts
+            - { type: "text", x: 880, "y": 104, text: "Port Ansel", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 860, "y": 496, text: "Brackwater Point", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 540, "y": 62, text: "Tillbrook", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 665, "y": 377, text: "Fernhollow", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 520, "y": 521, text: "Larkin Mills", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 360, "y": 34, text: "Highmoor Ridge", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 110, "y": 344, text: "Oxbow Junction", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 70, "y": 548, text: "Quarry Flats", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+            - { type: "text", x: 380, "y": 548, text: "Cinder Hollow", fill: "#4B3A8F", fontSize: 12, textAnchor: "middle", fontWeight: "600", stroke: "#F4F1FA", strokeWidth: 4, paintOrder: "stroke" }
+      - id: "service-requests"
+        label: "Help & requests"
+      - id: "messages"
+        label: "Alerts & messages"
+      - id: "my-account"
+        label: "My account"
+
+  # Public home page = a utility homepage for a signed-out visitor.
+  home:
+    public:
+      # Rule P7: generated flavor ticker leads the home page.
+      - id: "calderwickband"
+        template: "ticker"
+        height: "slim"
+        position: "full"
+        label: "⚡ LINE CREW CHATTER"
+        items:
+          - "Lineworker Restores Power To Entire Cul-De-Sac, Receives Seven Casseroles And One Very Grateful Golden Retriever"
+          - "Squirrel Behind Tuesday's Fernhollow Outage Issues Formal Apology, Denies Any Involvement In Wednesday's"
+          - "Smart Meter On Tillbrook Lane Sends Last Gasp So Dramatic It Is Nominated For A Regional Theater Award"
+          - "Port Ansel Residents Describe Last Night's Weather As 'Breezy'; Anemometer Respectfully Disagrees"
+          - "Mutual-Aid Crews From Greywater Valley Arrive, Are Immediately Asked For Their Chili Recipe"
+          - "Bucket Truck 42 Celebrates Its 1,000th Tree Limb, Requests No Cake, Only Fresh Gloves"
+          - "Local Dad Resets Every Blinking Microwave Clock Within Four Minutes Of Restoration, Sets Personal Best"
+          - "Highmoor Ridge Transformer Found Humming In B-Flat; Church Choir Requests A Duet"
+      - id: "calderwick-hero"
+        template: "welcome-hero"
+        position: "full"
+      # Every utility publishes a live outage map; no customer owns an outage.
+      - id: "outage-map-home"
+        template: "entity-map"
+        entityType: "outage_event"
+        title: "Outage map -- crews and restoration, live"
+        position: "full"
+        viewBox: "0 0 1000 560"
+        background:
+          kind: "shapes"
+          shapes: *outageMapShapes
+      # Public "check status" box: one outage id or one report number in, that
+      # one item's status out. No sign-in, never a list, no names or amounts.
+      - id: "outage-status-lookup"
+        template: "entity-tracker"
+        position: "full"
+        title: "Check outage status & ETR"
+        description: "Enter your outage report number (orp-...) or an outage number from the map (out-...)."
+        placeholder: "orp-... or out-..."
+        buttonLabel: "Check status"
+        notFoundMessage: "We couldn't find that number. Report numbers start with orp- and are in your confirmation text."
+        lookups:
+          - entityType: "outage_report"
+            field: "id"
+            fields: ["outage_type", { key: "next_transition_at", label: "next update" }]
+            steps: ["reported", "meter_pinged", "matched_to_outage", "crew_assigned", "crew_on_site", "restored"]
+          - entityType: "outage_event"
+            field: "id"
+            fields: ["feeder", "cause", "customers_out", "etr_window", { key: "next_transition_at", label: "next update" }]
+            steps: ["detected", "assessing", "crew_dispatched", "crew_on_site", "repairing", "restored"]
+      - id: "outages-now"
+        template: "entity-summary-card"
+        entityType: "outage_event"
+        label: "Outages right now"
+      - id: "storm-watch"
+        template: "announcements"
+        title: "Storm Watch"
+        items:
+          - { title: "Readiness Level 3: High Wind Watch Thursday", body: "Forecast gusts of 50-60 mph along the Marrowind Coast from Thursday afternoon. We have pre-staged line and vegetation crews in Port Ansel and Brackwater Point and requested mutual-aid crews.", tone: "amber" }
+          - { title: "Ice accretion advisory: Highmoor Ridge", body: "Up to a quarter inch of ice possible on elevated lines Friday morning. Ice-laden limbs are the top cause of winter outages here.", tone: "amber" }
+          - { title: "How we restore power", body: "Public safety hazards and critical facilities first, then feeders serving the most customers, then taps and single homes. ETRs show 'Assessing' until crews see the damage.", tone: "blue" }
+      - id: "storm-ready"
+        template: "announcements"
+        title: "Be storm ready"
+        items:
+          - { title: "Turn on outage alerts", body: "Sign in and open Outage alerts. We'll text you when an outage is detected at your address, when a crew is on the way, and when power is back.", tone: "blue" }
+          - { title: "Depend on medical equipment?", body: "Register under Medical & priority registration before the storm. Registered homes get proactive calls and a priority callback.", tone: "green" }
+          - { title: "Downed lines: stay 35 feet away", body: "Always assume a downed wire is energized. Call 911, then report it on 1-555-688-2751.", tone: "red" }
+          - { title: "Generator safety", body: "Never run a portable generator indoors or plug it into a wall outlet -- backfeed can injure line crews working down the street." }
+      - id: "ask-gale"
+        template: "chat-teaser"
+        title: "Ask Gale"
+        subtitle: "Outage status, ETRs, storm prep, medical registration and billing help -- any hour, any weather."
+
+  # Backend-only demo-data pools (traffic-bot, workflow-service, ai-service).
+  data:
+    zones: ["port-ansel", "brackwater-point", "fernhollow", "tillbrook", "larkin-mills", "highmoor-ridge", "oxbow-junction", "quarry-flats", "cinder-hollow"]
+    requestTemplates:
+      - { category: "outage-follow-up", title: "Power restored but one circuit still out", description: "Crew restored the street last night but half my house is still dark. Possibly a single leg out at the service drop." }
+      - { category: "vegetation-near-lines", title: "Branch resting on primary line", description: "Large oak limb on Wrenfield Lane is leaning on the overhead line after the windstorm." }
+      - { category: "streetlight-out", title: "Streetlight out near school crossing", description: "Pole 4471 streetlight on Mill Road in Larkin Mills has been dark for three nights." }
+      - { category: "meter-issue", title: "Smart meter display blank", description: "My meter display has been blank since the outage and the bill shows an estimated read." }
+      - { category: "storm-damage-claim", title: "Appliance damage after restoration surge", description: "Refrigerator compressor failed when power came back after the Highmoor Ridge outage." }
+      - { category: "billing-question", title: "Payment extension after storm", description: "We were out for four days and lost a week of work; can I get a payment extension?" }
+      - { category: "new-service", title: "Move-in at new address", description: "Starting service at 12 Tern Street, Port Ansel on the 15th." }
+      - { category: "other", title: "Question about mutual-aid trucks", description: "Lots of out-of-county trucks parked at the fairgrounds -- are they working for Calderwick?" }
+    chatQuestions:
+      - "Is there an outage at my address?"
+      - "When will my power be restored?"
+      - "Why does my ETR say Assessing?"
+      - "How do I sign up for outage text alerts?"
+      - "How do I register my dad's oxygen concentrator?"
+      - "Is it safe to use a portable generator?"
+
+  # Every requestCategories key has a routing entry and vice versa (incl. `other`).
+  routing:
+    "outage-follow-up": "Distribution Control Center - Customer Callbacks"
+    "vegetation-near-lines": "Vegetation Management"
+    "streetlight-out": "Streetlight Maintenance"
+    "meter-issue": "Metering & AMI Operations"
+    "storm-damage-claim": "Claims & Risk Management"
+    "billing-question": "Customer Care - Billing"
+    "new-service": "New Service & Connections"
+    "other": "General Support"
+
+  dynatrace:
+    serviceNames:
+      "customer-entity-service": "Customer Outage & Account Services"
+      "ops-entity-service": "Outage Management System (OMS)"
+      "identity-service": "MyCalderwick Accounts"
+      "workflow-service": "Customer Case Management"
+      "routing-service": "Case Routing"
+      "movement-service": "Outage Map & Crew Positioning"
+      "notification-service": "Outage Alerts (SMS & Email)"
+      "api-gateway": "Calderwick Digital Gateway"
+      "iot-simulator": "AMI Head-End & Grid Telemetry"
+      "ai-service": "Gale Virtual Assistant"
+    flowLabels:
+      "outage_event": "Outage Restoration (OMS)"
+      "outage_report": "Customer Outage Report"
+      "restoration_order": "Crew Restoration Order"
+      "damage_assessment": "Damage Assessment"
+      "ami_event": "AMI Last-Gasp Ingestion"
+      "storm_event": "Storm Readiness"
+      "mutual_aid_request": "Mutual-Aid Crew Request"
+      "alert_enrollment": "Outage Alert Enrollment"
+      "priority_registration": "Medical & Priority Registration"
+      "bill_payment": "Bill Payment"
+    flows:
+      - "outage_event"
+      - "outage_report"
+      - "restoration_order"
+      - "damage_assessment"
+      - "ami_event"
+      - "storm_event"
+      - "mutual_aid_request"
+      - "alert_enrollment"
+      - "priority_registration"
+      - "bill_payment"
+
+  # Industry-neutral defaults (slowdown, 5xx, DB, memory, LLM, IoT, generic
+  # business-exceptions) are inherited from helm/values.yaml. These add the
+  # storm stories and drop the city-only payment composite.
+  failures:
+    catalog:
+      payment-processor-degradation: null
+
+      storm-outage-report-surge:
+        name: "Storm Surge: Outage Reporting Overwhelmed"
+        description: "Wind gusts spike across the territory, outage reports flood in, the reporting service slows and starts returning 503s, then reports are lost before they reach the OMS."
+        category: application
+        params:
+          - { name: rate, label: "Lost outage reports", type: number, min: 5, max: 100, step: 5, default: 25, unit: "%" }
+          - { name: delay_ms, label: "Added latency", type: number, min: 500, max: 8000, step: 250, default: 2500, unit: "ms" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          # Steps are cumulative: each fired step's actions stay active until the failure clears.
+          - at: 0
+            actions:
+              - type: iot_anomaly
+                rate: 1.0
+                params: { device_type: weather_station, metric: "iot.weather.wind_gust", magnitude: { type: percent, value: 180 } }
+          - at: 30
+            actions:
+              - { type: latency, target: customer-entity-service, rate: 0.6, match: { entity_type: outage_report }, params: { delay_ms: "$delay_ms", jitter_ms: 500 } }
+          - at: 90
+            actions:
+              - { type: http_error, target: customer-entity-service, rate: 0.2, match: { entity_type: outage_report }, params: { status: 503, message: "Outage intake queue full" } }
+          - at: 150
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [outage-report-intake-failed] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_INFO
+            target: customer-entity-service
+            title: "Storm Readiness Level 1 declared -- IVR overflow redirected to web outage reporting"
+            properties: { "storm.name": "Winter Storm Corwin", "storm.readiness_level": "1" }
+
+      ami-last-gasp-backlog:
+        name: "AMI Last-Gasp Ingestion Backlog"
+        description: "A feeder lockout drops hundreds of smart meters at once. A new head-end adapter can't keep up: AMI event processing slows and its database writes fail, then last-gasp messages are dropped and outages go undetected."
+        category: iot
+        params:
+          - { name: rate, label: "Meters losing power", type: number, min: 10, max: 100, step: 10, default: 40, unit: "%" }
+          - { name: drop_rate, label: "Dropped last gasps", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - type: iot_anomaly
+                rate: "$rate"
+                params: { device_type: smart_meter, metric: "iot.meter.service_voltage", magnitude: { type: setValue, value: 0 } }
+          - at: 45
+            actions:
+              - { type: latency, target: ops-entity-service, rate: 0.7, match: { entity_type: ami_event }, params: { delay_ms: 3000, jitter_ms: 600 } }
+              - { type: db_error, target: ops-entity-service, rate: 0.3, match: { entity_type: ami_event } }
+          - at: 120
+            actions:
+              - type: business_exception
+                rate: "$drop_rate"
+                params: { exceptions: [last-gasp-dropped] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: ops-entity-service
+            title: "AMI head-end event adapter v7.3.0 rollout"
+            properties: { "dt.event.deployment.version": "7.3.0", "dt.event.deployment.name": "ami-headend-adapter" }
+
+      etr-engine-slowdown:
+        name: "ETR Prediction Engine Slowdown"
+        description: "A new estimated-time-of-restoration model ships mid-storm: outage updates slow to a crawl, ETR calculations time out, then restorations start blowing through the ETR customers were promised."
+        category: application
+        params:
+          - { name: delay_ms, label: "Added ETR latency", type: number, min: 1000, max: 10000, step: 500, default: 4000, unit: "ms" }
+          - { name: rate, label: "Missed ETRs", type: number, min: 5, max: 100, step: 5, default: 35, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: ops-entity-service, rate: 0.8, match: { entity_type: outage_event }, params: { delay_ms: "$delay_ms", jitter_ms: 800 } }
+          - at: 90
+            actions:
+              - { type: exception, target: ops-entity-service, rate: 0.15, match: { entity_type: outage_event }, params: { message: "EtrPredictionTimeoutException: ETR model exceeded 30s budget for feeder lockout" } }
+          - at: 150
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [etr-missed] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: ops-entity-service
+            title: "ETR prediction model v2026.12.1 deployed"
+            properties: { "dt.event.deployment.version": "2026.12.1", "dt.event.deployment.name": "etr-prediction-model" }
+
+      crew-dispatch-failure:
+        name: "Crew Dispatch Failure (Mutual-Aid Onboarding)"
+        description: "Importing the mutual-aid crew roster breaks the dispatch service: restoration orders throw exceptions, then orders can't be assigned to crews and mutual-aid requests go unfilled."
+        category: business
+        params:
+          - { name: rate, label: "Failed dispatches", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: exception, target: ops-entity-service, rate: 0.3, match: { entity_type: restoration_order }, params: { message: "NullPointerException: crew roster entry missing qualification code for mutual-aid crew" } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [crew-dispatch-failed, mutual-aid-unfilled] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: ops-entity-service
+            title: "Mutual-aid crew roster import (Regional Mutual Assistance Group)"
+            properties: { "config.change": "crew-roster source switched to RMAG feed v2" }
+
+      priority-customer-sync-failure:
+        name: "Medical-Priority Flag Sync Failure"
+        description: "The registry that pushes medical and life-support customers into the outage system starts failing its database writes, then certified customers never get their priority flag -- right before the storm."
+        category: database
+        params:
+          - { name: rate, label: "Unflagged registrations", type: number, min: 5, max: 100, step: 5, default: 40, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: customer-entity-service, rate: 0.5, match: { entity_type: priority_registration } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [priority-flag-sync-failed] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: customer-entity-service
+            title: "Medical-priority registry sync repointed to new OMS endpoint"
+            properties: { "config.change": "priority-sync.target oms-v4 -> oms-v5" }
+
+      outage-alert-delivery-delay:
+        name: "Outage Text Alerts Delayed"
+        description: "The SMS aggregator throttles Calderwick mid-storm: outage alerts lag by many seconds, then new alert opt-ins fail contact verification."
+        category: application
+        params:
+          - { name: delay_ms, label: "Alert delivery delay", type: number, min: 1000, max: 15000, step: 500, default: 6000, unit: "ms" }
+          - { name: rate, label: "Failed opt-ins", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: notification-service, rate: 0.8, params: { delay_ms: "$delay_ms", jitter_ms: 1000 } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [alert-opt-in-failed] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: notification-service
+            title: "SMS aggregator throughput cap lowered to 20 msg/s"
+            properties: { "config.change": "sms.provider.max_tps 120 -> 20" }
+
+  entities:
+    # The chart's base values.yaml (city) is merged UNDER this overlay. Null every
+    # city entity -- including service_request: redefining a base key deep-merges
+    # instead of replacing it. This industry's entities use new keys below.
+    citizen: null
+    service_request: null
+    bill: null
+    cart: null
+    incident: null
+    work_order: null
+    transit_trip: null
+
+    # -------------------------------------------------------------------------
+    # OUTAGE EVENT -- the OMS outage (a locked-out feeder, a blown fuse, a failed
+    # transformer). Public on the outage map. Moves along its feeder: detected
+    # and assessed at the substation, then the marker travels down the feeder
+    # while the crew patrols to the fault, and parks at the fault until restored.
+    # Spawns its damage assessment (assessing) and restoration order (dispatch).
+    # -------------------------------------------------------------------------
+    outage_event:
+      displayName: "Outage"
+      displayNamePlural: "Outages"
+      idPrefix: "out"
+      domain: "ops"
+      fields:
+        feeder:
+          type: enum
+          label: "circuit"
+          values: ["AH-11", "AH-14", "FH-21", "FH-23", "FH-25", "HM-31", "HM-33", "QF-41", "QF-43"]
+        cause:
+          type: enum
+          values: ["Tree contact", "Wind - conductor down", "Ice loading", "Lightning", "Equipment failure", "Animal contact", "Vehicle hit pole", "Heat - transformer overload", "Under investigation"]
+        device:
+          type: enum
+          label: "protective device"
+          values: ["Feeder breaker", "Line recloser", "Lateral fuse", "Distribution transformer", "Service drop"]
+        customers_out: { type: number, label: "customers out" }
+        critical_customers: { type: number, label: "medical / critical customers" }
+        etr_window: { type: string, label: "ETR", default: "Assessing damage" }
+      initial: "detected"
+      states:
+        detected: { label: "Outage Detected", tone: "red" }
+        assessing: { label: "Assessing Damage", tone: "orange" }
+        crew_dispatched: { label: "Crew Dispatched", tone: "amber" }
+        crew_on_site: { label: "Crew On Site", tone: "blue" }
+        repairing: { label: "Repairs Underway", tone: "blue" }
+        restored: { label: "Power Restored", tone: "green", terminal: true, isKpi: true, kpiField: "customers_out" }
+        auto_restored: { label: "Restored by Automated Switching", tone: "green", terminal: true }
+        etr_missed: { label: "Restoration Delayed - ETR Missed", tone: "red", terminal: true, isError: true }
+      transitions:
+        - from: "detected"
+          to: "assessing"
+          timer: { minSeconds: 45, maxSeconds: 90 }
+          signal: { eventType: "outage_event.assessing", correlationId: "outage_event.id" }
+          effects:
+            - action: "spawnLinked"
+              entityType: "damage_assessment"
+              fields:
+                outage_event_id: { from: "id" }
+                feeder: { from: "feeder" }
+                cause: { from: "cause" }
+        # FLISR: ~18% of outages are isolated and re-fed by automated switching
+        # before a crew is needed. Same timer as the dispatch sibling.
+        - from: "assessing"
+          to: "auto_restored"
+          when: { probability: 0.18 }
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "outage_event.auto_restored", correlationId: "outage_event.id" }
+        - from: "assessing"
+          to: "crew_dispatched"
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "outage_event.crew_dispatched", correlationId: "outage_event.id" }
+          effects:
+            - { action: "set", target: self, field: "etr_window", value: "Crew en route - ETR to follow" }
+            - action: "spawnLinked"
+              entityType: "restoration_order"
+              fields:
+                outage_event_id: { from: "id" }
+                feeder: { from: "feeder" }
+                device: { from: "device" }
+        - from: "crew_dispatched"
+          to: "crew_on_site"
+          timer: { minSeconds: 120, maxSeconds: 200 }
+          signal: { eventType: "outage_event.crew_on_site", correlationId: "outage_event.id" }
+          effects:
+            - { action: "set", target: self, field: "etr_window", value: "Within 4 hours" }
+        - from: "crew_on_site"
+          to: "repairing"
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "outage_event.repairing", correlationId: "outage_event.id" }
+          effects:
+            - { action: "set", target: self, field: "etr_window", value: "Within 2 hours" }
+        # Business exception: 0% unless a failure targets etr-missed. Listed before its success sibling.
+        - from: "repairing"
+          to: "etr_missed"
+          exception: etr-missed
+          timer: { minSeconds: 120, maxSeconds: 240 }
+          signal: { eventType: "outage_event.etr_missed", correlationId: "outage_event.id" }
+        - from: "repairing"
+          to: "restored"
+          timer: { minSeconds: 120, maxSeconds: 240 }
+          signal: { eventType: "outage_event.restored", correlationId: "outage_event.id" }
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          pathField: feeder
+          # Same coordinates as the outage map's feeder `line` shapes. Each route
+          # runs substation -> feeder end (the fault location).
+          routes:
+            "AH-11": { name: "AH-11 Port Ansel North", subtitle: "Ansel Harbor Sub", color: "#4B3A8F", waypoints: [{ x: 760, "y": 260 }, { x: 820, "y": 200 }, { x: 880, "y": 150 }] }
+            "AH-14": { name: "AH-14 Brackwater Point", subtitle: "Ansel Harbor Sub", color: "#4B3A8F", waypoints: [{ x: 760, "y": 260 }, { x: 800, "y": 350 }, { x: 860, "y": 440 }] }
+            "FH-21": { name: "FH-21 Tillbrook", subtitle: "Fernhollow Sub", color: "#C98F00", waypoints: [{ x: 480, "y": 280 }, { x: 500, "y": 190 }, { x: 540, "y": 100 }] }
+            "FH-23": { name: "FH-23 Fernhollow East", subtitle: "Fernhollow Sub", color: "#C98F00", waypoints: [{ x: 480, "y": 280 }, { x: 580, "y": 300 }, { x: 650, "y": 330 }] }
+            "FH-25": { name: "FH-25 Larkin Mills", subtitle: "Fernhollow Sub", color: "#C98F00", waypoints: [{ x: 480, "y": 280 }, { x: 470, "y": 380 }, { x: 520, "y": 470 }] }
+            "HM-31": { name: "HM-31 Highmoor Ridge", subtitle: "Highmoor Sub", color: "#2F7D6B", waypoints: [{ x: 200, "y": 130 }, { x: 280, "y": 90 }, { x: 360, "y": 70 }] }
+            "HM-33": { name: "HM-33 Oxbow Junction", subtitle: "Highmoor Sub", color: "#2F7D6B", waypoints: [{ x: 200, "y": 130 }, { x: 150, "y": 220 }, { x: 110, "y": 290 }] }
+            "QF-41": { name: "QF-41 Quarry Flats", subtitle: "Quarry Flats Sub", color: "#A0522D", waypoints: [{ x: 220, "y": 430 }, { x: 130, "y": 470 }, { x: 70, "y": 500 }] }
+            "QF-43": { name: "QF-43 Cinder Hollow", subtitle: "Quarry Flats Sub", color: "#A0522D", waypoints: [{ x: 220, "y": 430 }, { x: 310, "y": 470 }, { x: 380, "y": 500 }] }
+          waypoints:
+            detected: start
+            assessing: start
+            crew_dispatched: route
+            crew_on_site: end
+            repairing: end
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 30000
+        maxActive: 14
+        fields:
+          feeder: {}
+          cause: [{ values: ["Tree contact", "Tree contact", "Wind - conductor down", "Wind - conductor down", "Ice loading", "Lightning", "Equipment failure", "Animal contact", "Vehicle hit pole", "Heat - transformer overload", "Under investigation"] }]
+          device: [{ values: ["Feeder breaker", "Line recloser", "Line recloser", "Lateral fuse", "Lateral fuse", "Lateral fuse", "Distribution transformer", "Distribution transformer", "Service drop"] }]
+          customers_out: { min: 4, max: 2400 }
+          critical_customers: { min: 0, max: 6 }
+
+    # -------------------------------------------------------------------------
+    # OUTAGE REPORT -- a customer telling us their power is out.
+    # Portal: "Report an outage" (entity-journey, ownerField customer_id). We
+    # ping the customer's AMI meter first: ~10% of reports find the meter
+    # energized (problem is inside the home) and close without a truck roll.
+    # -------------------------------------------------------------------------
+    outage_report:
+      displayName: "Outage Report"
+      displayNamePlural: "Outage Reports"
+      idPrefix: "orp"
+      domain: "customer"
+      fields:
+        name: { type: string, label: "customer" }
+        customer_id: { type: string, label: "customer id" }
+        outage_type:
+          type: enum
+          label: "what's happening"
+          values: ["Power is completely out", "Partial power / lights dim", "Lights flickering", "Wire down (stay 35 ft away)", "Tree on line", "Sparking or noise from equipment"]
+        service_address: { type: string, label: "service address" }
+        callback_channel:
+          type: enum
+          label: "updates by"
+          values: ["Text message", "Email", "Phone call", "No updates needed"]
+        outage_event_id: { type: ref, entity: outage_event, label: "outage" }
+      initial: "reported"
+      states:
+        reported:
+          label: "Outage Reported"
+          tone: "slate"
+          glyph: "📞"
+          notification:
+            title: "We've got your outage report"
+            body: "Thanks, {name}. We're checking your smart meter at {service_address} now and will update you by {callback_channel}."
+        meter_pinged: { label: "Smart Meter Checked", tone: "blue", glyph: "📡" }
+        matched_to_outage:
+          label: "Linked to Known Outage"
+          tone: "amber"
+          glyph: "🗺️"
+          notification:
+            title: "Your report is linked to an outage in your area"
+            body: "Your meter confirms the power is out. You're part of an outage we're already working; you'll see it on the outage map."
+        crew_assigned:
+          label: "Crew Assigned"
+          tone: "amber"
+          glyph: "🚚"
+          notification:
+            title: "A crew is on the way"
+            body: "A Calderwick line crew has been assigned to the outage affecting {service_address}. We'll share an estimated restoration time once they assess the damage."
+        crew_on_site:
+          label: "Crew On Site"
+          tone: "blue"
+          glyph: "👷"
+          notification:
+            title: "Crew on site"
+            body: "Our crew is working on the equipment serving your home. Please stay clear of downed lines and the work area."
+        restored:
+          label: "Power Restored"
+          tone: "green"
+          glyph: "💡"
+          terminal: true
+          isKpi: true
+          notification:
+            title: "Your power is back on"
+            body: "Power has been restored at {service_address}. If you're still out, report again and we'll check your service line."
+        resolved_no_outage:
+          label: "Meter On - Issue Inside the Home"
+          tone: "slate"
+          glyph: "🏠"
+          terminal: true
+          notification:
+            title: "Your meter shows power is reaching your home"
+            body: "Our check shows your meter is energized, so the problem may be a tripped breaker inside. Check your panel, or call an electrician."
+        intake_failed:
+          label: "Report Not Received"
+          tone: "red"
+          glyph: "⚠️"
+          terminal: true
+          isError: true
+          notification:
+            title: "We couldn't log your outage report"
+            body: "We're sorry, {name}: our outage systems are very busy because of the storm and your report didn't go through. Please try again or call 1-555-688-2751."
+      transitions:
+        # Business exception: 0% unless a failure targets it (storm-outage-report-surge).
+        - from: "reported"
+          to: "intake_failed"
+          exception: outage-report-intake-failed
+          timer: { minSeconds: 20, maxSeconds: 45 }
+          signal: { eventType: "outage_report.intake_failed", correlationId: "outage_report.id" }
+        - from: "reported"
+          to: "meter_pinged"
+          timer: { minSeconds: 20, maxSeconds: 45 }
+          signal: { eventType: "outage_report.meter_pinged", correlationId: "outage_report.id" }
+        # Realistic drop-off, not an error. Same timer as its sibling.
+        - from: "meter_pinged"
+          to: "resolved_no_outage"
+          when: { probability: 0.1 }
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "outage_report.resolved_no_outage", correlationId: "outage_report.id" }
+        - from: "meter_pinged"
+          to: "matched_to_outage"
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "outage_report.matched_to_outage", correlationId: "outage_report.id" }
+        - from: "matched_to_outage"
+          to: "crew_assigned"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "outage_report.crew_assigned", correlationId: "outage_report.id" }
+        - from: "crew_assigned"
+          to: "crew_on_site"
+          timer: { minSeconds: 120, maxSeconds: 200 }
+          signal: { eventType: "outage_report.crew_on_site", correlationId: "outage_report.id" }
+        - from: "crew_on_site"
+          to: "restored"
+          timer: { minSeconds: 180, maxSeconds: 360 }
+          signal: { eventType: "outage_report.restored", correlationId: "outage_report.id" }
+      # Link each report to an outage still in flight. Not required: a customer's
+      # report must never wait on (or fail for) a missing outage record.
+      linkOnCreate:
+        outage_event_id:
+          query: { entity: "outage_event" }
+          required: false
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 15000
+        maxActive: 30
+        ownerField: "customer_id"
+        fields:
+          name: { faker: "fullName" }
+          outage_type: [{ values: ["Power is completely out", "Power is completely out", "Power is completely out", "Partial power / lights dim", "Lights flickering", "Wire down (stay 35 ft away)", "Tree on line", "Sparking or noise from equipment"] }]
+          service_address: { faker: "streetAddress" }
+          callback_channel: [{ values: ["Text message", "Text message", "Text message", "Email", "Phone call", "No updates needed"] }]
+
+    # -------------------------------------------------------------------------
+    # ALERT ENROLLMENT -- opting in to outage / ETR / storm alerts.
+    # Portal: "Outage alerts" (entity-journey, ownerField customer_id).
+    # -------------------------------------------------------------------------
+    alert_enrollment:
+      displayName: "Outage Alert Enrollment"
+      displayNamePlural: "Outage Alert Enrollments"
+      idPrefix: "alr"
+      domain: "customer"
+      fields:
+        name: { type: string, label: "customer" }
+        customer_id: { type: string, label: "customer id" }
+        channel:
+          type: enum
+          label: "send by"
+          values: ["Text message", "Email", "Text + email", "Voice call"]
+        alert_types:
+          type: enum
+          label: "alerts"
+          values: ["Outages + restoration (ETR) updates", "Outages, ETRs + storm readiness", "Everything, incl. planned maintenance"]
+      initial: "requested"
+      states:
+        requested: { label: "Requested", tone: "slate", glyph: "📝" }
+        verification_sent:
+          label: "Verification Code Sent"
+          tone: "blue"
+          glyph: "🔐"
+          notification:
+            title: "Confirm your outage alerts"
+            body: "We sent a verification code by {channel}. Reply to confirm and you're all set."
+        contact_verified: { label: "Contact Verified", tone: "blue", glyph: "✅" }
+        active:
+          label: "Alerts Active"
+          tone: "green"
+          glyph: "📲"
+          terminal: true
+          isKpi: true
+          notification:
+            title: "Outage alerts are on"
+            body: "You'll now get {alert_types} by {channel}. Text OUT to report an outage and STATUS for your ETR."
+        opt_in_failed:
+          label: "Verification Failed"
+          tone: "red"
+          glyph: "⚠️"
+          terminal: true
+          isError: true
+          notification:
+            title: "We couldn't verify your alert contact"
+            body: "Your verification code didn't reach you. Please try signing up for outage alerts again."
+      transitions:
+        - from: "requested"
+          to: "verification_sent"
+          timer: { minSeconds: 15, maxSeconds: 40 }
+          signal: { eventType: "alert_enrollment.verification_sent", correlationId: "alert_enrollment.id" }
+        # Business exception: 0% unless a failure targets it (outage-alert-delivery-delay).
+        - from: "verification_sent"
+          to: "opt_in_failed"
+          exception: alert-opt-in-failed
+          timer: { minSeconds: 45, maxSeconds: 120 }
+          signal: { eventType: "alert_enrollment.opt_in_failed", correlationId: "alert_enrollment.id" }
+        - from: "verification_sent"
+          to: "contact_verified"
+          timer: { minSeconds: 45, maxSeconds: 120 }
+          signal: { eventType: "alert_enrollment.contact_verified", correlationId: "alert_enrollment.id" }
+        - from: "contact_verified"
+          to: "active"
+          timer: { minSeconds: 15, maxSeconds: 40 }
+          signal: { eventType: "alert_enrollment.active", correlationId: "alert_enrollment.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 45000
+        maxActive: 10
+        ownerField: "customer_id"
+        fields:
+          name: { faker: "fullName" }
+          channel: [{ values: ["Text message", "Text message", "Text message", "Email", "Text + email", "Voice call"] }]
+          alert_types: {}
+
+    # -------------------------------------------------------------------------
+    # PRIORITY REGISTRATION -- medical-necessity / life-support / priority
+    # customer program. Ends with the priority flag set in the OMS, so the
+    # outage system knows to call ahead of a storm and prioritize the callback.
+    # Portal: "Medical & priority registration" (entity-journey, ownerField customer_id).
+    # -------------------------------------------------------------------------
+    priority_registration:
+      displayName: "Medical & Priority Registration"
+      displayNamePlural: "Medical & Priority Registrations"
+      idPrefix: "mpr"
+      domain: "customer"
+      fields:
+        name: { type: string, label: "customer" }
+        customer_id: { type: string, label: "customer id" }
+        program:
+          type: enum
+          values: ["Life-support equipment", "Medical necessity", "Senior / disability priority callback"]
+        equipment:
+          type: enum
+          values: ["Oxygen concentrator", "Home dialysis", "CPAP / BiPAP", "Ventilator", "Refrigerated medication", "Power wheelchair / lift"]
+        backup_power:
+          type: enum
+          label: "backup power"
+          values: ["No backup", "Battery backup under 8 hours", "Battery backup over 8 hours", "Generator on site"]
+      initial: "submitted"
+      states:
+        submitted:
+          label: "Application Submitted"
+          tone: "slate"
+          glyph: "📝"
+          notification:
+            title: "We received your medical & priority registration"
+            body: "Thanks, {name}. We'll send a short certification form for your clinician to confirm the {equipment}."
+        certification_requested: { label: "Clinician Form Requested", tone: "blue", glyph: "🩺" }
+        certified:
+          label: "Clinician Certified"
+          tone: "blue"
+          glyph: "✅"
+          notification:
+            title: "Your clinician certified your registration"
+            body: "We're adding your home to the priority list in our outage system now."
+        flagged_in_oms:
+          label: "Priority Active in Outage System"
+          tone: "green"
+          glyph: "⭐"
+          terminal: true
+          isKpi: true
+          notification:
+            title: "Your home is registered as a priority customer"
+            body: "Before major storms we'll call you ahead of time, and during an outage you'll get a priority callback. Please keep a backup plan for your {equipment}."
+        certification_expired: { label: "Form Not Returned", tone: "slate", glyph: "⌛", terminal: true }
+        flag_sync_failed:
+          label: "Priority Flag Not Applied"
+          tone: "red"
+          glyph: "⚠️"
+          terminal: true
+          isError: true
+          notification:
+            title: "We need to finish your priority registration"
+            body: "Your certification was approved, but we couldn't apply your priority flag. Our Customer Care team will call you to complete it."
+      transitions:
+        - from: "submitted"
+          to: "certification_requested"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "priority_registration.certification_requested", correlationId: "priority_registration.id" }
+        # Realistic drop-off, not an error. Same timer as its sibling.
+        - from: "certification_requested"
+          to: "certification_expired"
+          when: { probability: 0.08 }
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "priority_registration.certification_expired", correlationId: "priority_registration.id" }
+        - from: "certification_requested"
+          to: "certified"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "priority_registration.certified", correlationId: "priority_registration.id" }
+        # Business exception: 0% unless a failure targets it (priority-customer-sync-failure).
+        - from: "certified"
+          to: "flag_sync_failed"
+          exception: priority-flag-sync-failed
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "priority_registration.flag_sync_failed", correlationId: "priority_registration.id" }
+        - from: "certified"
+          to: "flagged_in_oms"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "priority_registration.flagged_in_oms", correlationId: "priority_registration.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 90000
+        maxActive: 6
+        ownerField: "customer_id"
+        fields:
+          name: { faker: "fullName" }
+          program: {}
+          equipment: {}
+          backup_power: {}
+
+    # -------------------------------------------------------------------------
+    # BILL PAYMENT -- secondary flow. Not the city's `bill` (nulled above).
+    # Portal: "Pay my bill" (entity-journey, ownerField customer_id).
+    # -------------------------------------------------------------------------
+    bill_payment:
+      displayName: "Bill Payment"
+      displayNamePlural: "Bill Payments"
+      idPrefix: "pay"
+      domain: "customer"
+      fields:
+        name: { type: string, label: "customer" }
+        customer_id: { type: string, label: "customer id" }
+        amount_usd: { type: number, label: "amount ($)" }
+        payment_method:
+          type: enum
+          label: "paid with"
+          values: ["Bank account (ACH)", "Debit card", "Credit card", "Pay by text"]
+        billing_period:
+          type: enum
+          label: "billing period"
+          values: ["October 2026", "November 2026", "December 2026"]
+      initial: "submitted"
+      states:
+        submitted: { label: "Payment Submitted", tone: "slate", glyph: "🧾" }
+        authorized: { label: "Payment Authorized", tone: "blue", glyph: "🔒" }
+        posted:
+          label: "Payment Posted"
+          tone: "green"
+          glyph: "✅"
+          terminal: true
+          isKpi: true
+          kpiField: "amount_usd"
+          notification:
+            title: "Payment posted: ${amount_usd}"
+            body: "Thanks, {name}. Your ${amount_usd} payment for {billing_period} has posted to your Calderwick account."
+        declined:
+          label: "Payment Declined"
+          tone: "red"
+          glyph: "⛔"
+          terminal: true
+          isError: true
+          notification:
+            title: "Your payment didn't go through"
+            body: "Your ${amount_usd} payment by {payment_method} was declined. No late fee has been applied; please try another payment method."
+      transitions:
+        # Business exception: 0% unless a failure targets it (e.g. the OOTB "Business Exceptions" failure).
+        - from: "submitted"
+          to: "declined"
+          exception: bill-payment-declined
+          timer: { minSeconds: 15, maxSeconds: 45 }
+          signal: { eventType: "bill_payment.declined", correlationId: "bill_payment.id" }
+        - from: "submitted"
+          to: "authorized"
+          timer: { minSeconds: 15, maxSeconds: 45 }
+          signal: { eventType: "bill_payment.authorized", correlationId: "bill_payment.id" }
+        - from: "authorized"
+          to: "posted"
+          timer: { minSeconds: 60, maxSeconds: 150 }
+          signal: { eventType: "bill_payment.posted", correlationId: "bill_payment.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 30000
+        maxActive: 15
+        ownerField: "customer_id"
+        fields:
+          name: { faker: "fullName" }
+          amount_usd: { min: 38, max: 412 }
+          payment_method: [{ values: ["Bank account (ACH)", "Bank account (ACH)", "Debit card", "Credit card", "Credit card", "Pay by text"] }]
+          billing_period: [{ values: ["December 2026", "December 2026", "November 2026", "October 2026"] }]
+
+    # -------------------------------------------------------------------------
+    # RESTORATION ORDER -- the crew work order. Spawned by its outage at
+    # dispatch (copies feeder + device). No generator strategy: hints only;
+    # traffic-bot client creates link via linkOnCreate and are capped by maxActive.
+    # Back office only -- no portal screen.
+    # -------------------------------------------------------------------------
+    restoration_order:
+      displayName: "Restoration Order"
+      displayNamePlural: "Restoration Orders"
+      idPrefix: "rst"
+      domain: "ops"
+      fields:
+        outage_event_id: { type: ref, entity: outage_event, label: "outage" }
+        feeder:
+          type: enum
+          label: "circuit"
+          values: ["AH-11", "AH-14", "FH-21", "FH-23", "FH-25", "HM-31", "HM-33", "QF-41", "QF-43"]
+        device:
+          type: enum
+          label: "protective device"
+          values: ["Feeder breaker", "Line recloser", "Lateral fuse", "Distribution transformer", "Service drop"]
+        crew:
+          type: enum
+          values: ["Line Crew 7 (Calderwick)", "Line Crew 12 (Calderwick)", "Troubleshooter T-3 (Calderwick)", "Vegetation Crew V-2 (Calderwick)", "Mutual Aid - Greywater Valley Electric Co-op Crew 4", "Mutual Aid - Sunderline Municipal Power Crew 2", "Contractor - Tallowmere Line Services Crew 9"]
+        priority:
+          type: enum
+          values: ["P1 - public safety / critical care", "P2 - feeder lockout", "P3 - tap or fuse", "P4 - single service"]
+      initial: "created"
+      states:
+        created: { label: "Order Created", tone: "slate", glyph: "🗂️" }
+        crew_assigned: { label: "Crew Assigned", tone: "blue", glyph: "👷" }
+        en_route: { label: "Crew En Route", tone: "amber", glyph: "🚚" }
+        on_site: { label: "On Site", tone: "amber", glyph: "📍" }
+        making_safe: { label: "Making Safe & Switching", tone: "orange", glyph: "🦺" }
+        repair_complete: { label: "Repair Complete", tone: "green", glyph: "✅", terminal: true, isKpi: true }
+        dispatch_failed: { label: "Dispatch Failed", tone: "red", glyph: "⚠️", terminal: true, isError: true }
+      transitions:
+        # Business exception: 0% unless a failure targets it (crew-dispatch-failure).
+        - from: "created"
+          to: "dispatch_failed"
+          exception: crew-dispatch-failed
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "restoration_order.dispatch_failed", correlationId: "restoration_order.id" }
+        - from: "created"
+          to: "crew_assigned"
+          timer: { minSeconds: 20, maxSeconds: 60 }
+          signal: { eventType: "restoration_order.crew_assigned", correlationId: "restoration_order.id" }
+        - from: "crew_assigned"
+          to: "en_route"
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "restoration_order.en_route", correlationId: "restoration_order.id" }
+        - from: "en_route"
+          to: "on_site"
+          timer: { minSeconds: 90, maxSeconds: 160 }
+          signal: { eventType: "restoration_order.on_site", correlationId: "restoration_order.id" }
+        - from: "on_site"
+          to: "making_safe"
+          timer: { minSeconds: 45, maxSeconds: 90 }
+          signal: { eventType: "restoration_order.making_safe", correlationId: "restoration_order.id" }
+        - from: "making_safe"
+          to: "repair_complete"
+          timer: { minSeconds: 150, maxSeconds: 300 }
+          signal: { eventType: "restoration_order.repair_complete", correlationId: "restoration_order.id" }
+      linkOnCreate:
+        outage_event_id:
+          query:
+            entity: "outage_event"
+            filter: { stateNotIn: ["detected", "restored", "auto_restored", "etr_missed"] }
+          required: true
+      generator:
+        maxActive: 20
+        fields:
+          feeder: {}
+          device: {}
+          crew: [{ values: ["Line Crew 7 (Calderwick)", "Line Crew 12 (Calderwick)", "Line Crew 12 (Calderwick)", "Troubleshooter T-3 (Calderwick)", "Troubleshooter T-3 (Calderwick)", "Vegetation Crew V-2 (Calderwick)", "Mutual Aid - Greywater Valley Electric Co-op Crew 4", "Mutual Aid - Sunderline Municipal Power Crew 2", "Contractor - Tallowmere Line Services Crew 9"] }]
+          priority: [{ values: ["P1 - public safety / critical care", "P2 - feeder lockout", "P2 - feeder lockout", "P3 - tap or fuse", "P3 - tap or fuse", "P3 - tap or fuse", "P4 - single service"] }]
+
+    # -------------------------------------------------------------------------
+    # DAMAGE ASSESSMENT -- patrol to find and log the damage. Spawned by its
+    # outage at "assessing". Hints only (no strategy). Back office only.
+    # -------------------------------------------------------------------------
+    damage_assessment:
+      displayName: "Damage Assessment"
+      displayNamePlural: "Damage Assessments"
+      idPrefix: "dmg"
+      domain: "ops"
+      fields:
+        outage_event_id: { type: ref, entity: outage_event, label: "outage" }
+        feeder:
+          type: enum
+          label: "circuit"
+          values: ["AH-11", "AH-14", "FH-21", "FH-23", "FH-25", "HM-31", "HM-33", "QF-41", "QF-43"]
+        cause:
+          type: enum
+          values: ["Tree contact", "Wind - conductor down", "Ice loading", "Lightning", "Equipment failure", "Animal contact", "Vehicle hit pole", "Heat - transformer overload", "Under investigation"]
+        damage_found:
+          type: enum
+          label: "damage found"
+          values: ["Pole broken", "Conductor down", "Crossarm damaged", "Transformer failed", "Tree on primary", "Fuse blown - no other damage"]
+        poles_down: { type: number, label: "poles down" }
+        assessor:
+          type: enum
+          values: ["Damage Assessor DA-1", "Damage Assessor DA-4", "Drone Team Skyline-2", "Patrol Truck P-9"]
+      initial: "queued"
+      states:
+        queued: { label: "Queued", tone: "slate", glyph: "🗂️" }
+        patrolling: { label: "Patrolling Line", tone: "amber", glyph: "🔦" }
+        damage_logged: { label: "Damage Logged", tone: "orange", glyph: "📋" }
+        materials_staged: { label: "Materials Staged", tone: "blue", glyph: "📦" }
+        completed: { label: "Assessment Complete", tone: "green", glyph: "✅", terminal: true, isKpi: true }
+      transitions:
+        - from: "queued"
+          to: "patrolling"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "damage_assessment.patrolling", correlationId: "damage_assessment.id" }
+        - from: "patrolling"
+          to: "damage_logged"
+          timer: { minSeconds: 90, maxSeconds: 180 }
+          signal: { eventType: "damage_assessment.damage_logged", correlationId: "damage_assessment.id" }
+        - from: "damage_logged"
+          to: "materials_staged"
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "damage_assessment.materials_staged", correlationId: "damage_assessment.id" }
+        - from: "materials_staged"
+          to: "completed"
+          timer: { minSeconds: 30, maxSeconds: 90 }
+          signal: { eventType: "damage_assessment.completed", correlationId: "damage_assessment.id" }
+      linkOnCreate:
+        outage_event_id:
+          query: { entity: "outage_event" }
+          required: true
+      generator:
+        maxActive: 20
+        fields:
+          feeder: {}
+          cause: {}
+          damage_found: [{ values: ["Pole broken", "Conductor down", "Conductor down", "Crossarm damaged", "Transformer failed", "Tree on primary", "Tree on primary", "Fuse blown - no other damage", "Fuse blown - no other damage"] }]
+          poles_down: { min: 0, max: 4 }
+          assessor: {}
+
+    # -------------------------------------------------------------------------
+    # AMI EVENT -- a smart-meter last gasp travelling the AMI pipeline into the
+    # OMS. ~25% are momentaries that self-clear (recloser shot succeeded).
+    # Back office only.
+    # -------------------------------------------------------------------------
+    ami_event:
+      displayName: "AMI Last-Gasp Event"
+      displayNamePlural: "AMI Last-Gasp Events"
+      idPrefix: "ami"
+      domain: "ops"
+      fields:
+        meter_id: { type: string, label: "meter" }
+        feeder:
+          type: enum
+          label: "circuit"
+          values: ["AH-11", "AH-14", "FH-21", "FH-23", "FH-25", "HM-31", "HM-33", "QF-41", "QF-43"]
+        comms_path:
+          type: enum
+          label: "comms path"
+          values: ["RF mesh", "Cellular", "Power-line carrier"]
+        outage_event_id: { type: ref, entity: outage_event, label: "outage" }
+      initial: "last_gasp_received"
+      states:
+        last_gasp_received: { label: "Last Gasp Received", tone: "slate", glyph: "📡" }
+        head_end_ingested: { label: "Ingested by Head-End", tone: "blue", glyph: "📥" }
+        validated: { label: "De-duplicated & Validated", tone: "blue", glyph: "🧹" }
+        correlated: { label: "Correlated to Outage", tone: "amber", glyph: "🔗" }
+        restore_ping: { label: "Power-Restore Ping", tone: "green", glyph: "💡", terminal: true, isKpi: true }
+        momentary_cleared: { label: "Momentary - Self-Cleared", tone: "slate", glyph: "↩️", terminal: true }
+        last_gasp_dropped: { label: "Last Gasp Dropped", tone: "red", glyph: "⚠️", terminal: true, isError: true }
+      transitions:
+        - from: "last_gasp_received"
+          to: "head_end_ingested"
+          timer: { minSeconds: 5, maxSeconds: 15 }
+          signal: { eventType: "ami_event.head_end_ingested", correlationId: "ami_event.id" }
+        # Business exception: 0% unless a failure targets it (ami-last-gasp-backlog).
+        - from: "head_end_ingested"
+          to: "last_gasp_dropped"
+          exception: last-gasp-dropped
+          timer: { minSeconds: 10, maxSeconds: 25 }
+          signal: { eventType: "ami_event.last_gasp_dropped", correlationId: "ami_event.id" }
+        - from: "head_end_ingested"
+          to: "validated"
+          timer: { minSeconds: 10, maxSeconds: 25 }
+          signal: { eventType: "ami_event.validated", correlationId: "ami_event.id" }
+        # Realistic drop-off (momentary interruption), not an error. Same timer as its sibling.
+        - from: "validated"
+          to: "momentary_cleared"
+          when: { probability: 0.25 }
+          timer: { minSeconds: 15, maxSeconds: 30 }
+          signal: { eventType: "ami_event.momentary_cleared", correlationId: "ami_event.id" }
+        - from: "validated"
+          to: "correlated"
+          timer: { minSeconds: 15, maxSeconds: 30 }
+          signal: { eventType: "ami_event.correlated", correlationId: "ami_event.id" }
+        - from: "correlated"
+          to: "restore_ping"
+          timer: { minSeconds: 240, maxSeconds: 540 }
+          signal: { eventType: "ami_event.restore_ping", correlationId: "ami_event.id" }
+      linkOnCreate:
+        outage_event_id:
+          query: { entity: "outage_event" }
+          required: false
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 8000
+        maxActive: 40
+        fields:
+          meter_id: [{ values: ["CPL-M-104417", "CPL-M-104982", "CPL-M-110356", "CPL-M-118204", "CPL-M-120773", "CPL-M-125519", "CPL-M-131046", "CPL-M-133890", "CPL-M-140212", "CPL-M-146655", "CPL-M-152308", "CPL-M-157741", "CPL-M-161129", "CPL-M-168460", "CPL-M-172915", "CPL-M-179384", "CPL-M-183027", "CPL-M-188652", "CPL-M-192270", "CPL-M-199803"] }]
+          feeder: {}
+          comms_path: [{ values: ["RF mesh", "RF mesh", "RF mesh", "Cellular", "Power-line carrier"] }]
+
+    # -------------------------------------------------------------------------
+    # STORM EVENT -- storm readiness levels (an ICS-style escalation ladder).
+    # ~30% of watched storms miss the territory and stand down. Reaching
+    # Level 2 spawns the mutual-aid request. Back office only.
+    # -------------------------------------------------------------------------
+    storm_event:
+      displayName: "Storm Event"
+      displayNamePlural: "Storm Events"
+      idPrefix: "stm"
+      domain: "ops"
+      fields:
+        name: { type: string, label: "storm" }
+        hazard:
+          type: enum
+          values: ["High wind", "Ice storm", "Severe thunderstorm", "Heat wave", "Nor'easter", "Heavy wet snow"]
+        forecast_peak_gust_mph: { type: number, label: "forecast peak gust (mph)" }
+        predicted_customers_out: { type: number, label: "predicted customers out" }
+        crews_needed: { type: number, label: "crews needed" }
+      initial: "monitoring"
+      states:
+        monitoring: { label: "Monitoring Forecast", tone: "slate", glyph: "🛰️" }
+        readiness_level_3: { label: "Readiness Level 3 - Elevated", tone: "blue", glyph: "🌬️" }
+        readiness_level_2: { label: "Readiness Level 2 - Pre-Staging Crews", tone: "amber", glyph: "🚚" }
+        readiness_level_1: { label: "Readiness Level 1 - Storm Event Declared", tone: "red", glyph: "⛈️" }
+        restoration_active: { label: "Restoration Underway", tone: "orange", glyph: "🛠️" }
+        demobilized: { label: "Demobilized - All Restored", tone: "green", glyph: "✅", terminal: true, isKpi: true }
+        stood_down: { label: "Stood Down - Storm Missed Territory", tone: "slate", glyph: "🌤️", terminal: true }
+      transitions:
+        # Realistic drop-off, not an error. Same timer as its sibling.
+        - from: "monitoring"
+          to: "stood_down"
+          when: { probability: 0.3 }
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "storm_event.stood_down", correlationId: "storm_event.id" }
+        - from: "monitoring"
+          to: "readiness_level_3"
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "storm_event.readiness_level_3", correlationId: "storm_event.id" }
+        - from: "readiness_level_3"
+          to: "readiness_level_2"
+          timer: { minSeconds: 90, maxSeconds: 150 }
+          signal: { eventType: "storm_event.readiness_level_2", correlationId: "storm_event.id" }
+          effects:
+            - action: "spawnLinked"
+              entityType: "mutual_aid_request"
+              fields:
+                storm_event_id: { from: "id" }
+                crews_requested: { from: "crews_needed" }
+                hazard: { from: "hazard" }
+        - from: "readiness_level_2"
+          to: "readiness_level_1"
+          timer: { minSeconds: 90, maxSeconds: 150 }
+          signal: { eventType: "storm_event.readiness_level_1", correlationId: "storm_event.id" }
+        - from: "readiness_level_1"
+          to: "restoration_active"
+          timer: { minSeconds: 120, maxSeconds: 200 }
+          signal: { eventType: "storm_event.restoration_active", correlationId: "storm_event.id" }
+        - from: "restoration_active"
+          to: "demobilized"
+          timer: { minSeconds: 300, maxSeconds: 480 }
+          signal: { eventType: "storm_event.demobilized", correlationId: "storm_event.id" }
+      generator:
+        strategy: "simpleSteadyState"
+        intervalMs: 240000
+        maxActive: 2
+        fields:
+          name: [{ values: ["Winter Storm Corwin", "Winter Storm Delphine", "Nor'easter Bramwell", "Ice Storm Hester", "Windstorm Odalys", "Derecho of the Cald Valley", "Heat Dome Marisol", "Squall Line Thaddeus"] }]
+          hazard: {}
+          forecast_peak_gust_mph: { min: 35, max: 90 }
+          predicted_customers_out: { min: 2000, max: 60000 }
+          crews_needed: { min: 20, max: 220 }
+
+    # -------------------------------------------------------------------------
+    # MUTUAL-AID REQUEST -- outside line crews requested through the regional
+    # mutual assistance group. Spawned by its storm at Readiness Level 2.
+    # Hints only (no strategy). Back office only.
+    # -------------------------------------------------------------------------
+    mutual_aid_request:
+      displayName: "Mutual-Aid Request"
+      displayNamePlural: "Mutual-Aid Requests"
+      idPrefix: "mar"
+      domain: "ops"
+      fields:
+        storm_event_id: { type: ref, entity: storm_event, label: "storm" }
+        partner:
+          type: enum
+          values: ["Greywater Valley Electric Co-op", "Sunderline Municipal Power", "Brennock Rural Electric", "Tallowmere Line Services (contractor)", "Bramblegate Tree & Line (vegetation contractor)"]
+        crews_requested: { type: number, label: "crews requested" }
+        hazard:
+          type: enum
+          values: ["High wind", "Ice storm", "Severe thunderstorm", "Heat wave", "Nor'easter", "Heavy wet snow"]
+        staging_site:
+          type: enum
+          label: "staging site"
+          values: ["Port Ansel Fairgrounds", "Highmoor Ridge Service Center", "Quarry Flats Staging Yard"]
+      initial: "requested"
+      states:
+        requested: { label: "Crews Requested", tone: "slate", glyph: "📨" }
+        crews_committed: { label: "Crews Committed", tone: "blue", glyph: "🤝" }
+        crews_traveling: { label: "Crews Traveling", tone: "amber", glyph: "🛣️" }
+        crews_staged: { label: "Crews Staged", tone: "amber", glyph: "🅿️" }
+        crews_working: { label: "Crews Working Restoration", tone: "orange", glyph: "👷" }
+        released: { label: "Crews Released Home", tone: "green", glyph: "🏠", terminal: true, isKpi: true, kpiField: "crews_requested" }
+        unfilled: { label: "Request Unfilled", tone: "red", glyph: "⚠️", terminal: true, isError: true }
+      transitions:
+        # Business exception: 0% unless a failure targets it (crew-dispatch-failure).
+        - from: "requested"
+          to: "unfilled"
+          exception: mutual-aid-unfilled
+          timer: { minSeconds: 45, maxSeconds: 90 }
+          signal: { eventType: "mutual_aid_request.unfilled", correlationId: "mutual_aid_request.id" }
+        - from: "requested"
+          to: "crews_committed"
+          timer: { minSeconds: 45, maxSeconds: 90 }
+          signal: { eventType: "mutual_aid_request.crews_committed", correlationId: "mutual_aid_request.id" }
+        - from: "crews_committed"
+          to: "crews_traveling"
+          timer: { minSeconds: 45, maxSeconds: 90 }
+          signal: { eventType: "mutual_aid_request.crews_traveling", correlationId: "mutual_aid_request.id" }
+        - from: "crews_traveling"
+          to: "crews_staged"
+          timer: { minSeconds: 120, maxSeconds: 200 }
+          signal: { eventType: "mutual_aid_request.crews_staged", correlationId: "mutual_aid_request.id" }
+        - from: "crews_staged"
+          to: "crews_working"
+          timer: { minSeconds: 60, maxSeconds: 120 }
+          signal: { eventType: "mutual_aid_request.crews_working", correlationId: "mutual_aid_request.id" }
+        - from: "crews_working"
+          to: "released"
+          timer: { minSeconds: 300, maxSeconds: 480 }
+          signal: { eventType: "mutual_aid_request.released", correlationId: "mutual_aid_request.id" }
+      linkOnCreate:
+        storm_event_id:
+          query:
+            entity: "storm_event"
+            filter: { stateNotIn: ["monitoring", "readiness_level_3", "demobilized", "stood_down"] }
+          required: true
+      generator:
+        maxActive: 4
+        fields:
+          partner: {}
+          crews_requested: { min: 6, max: 60 }
+          hazard: {}
+          staging_site: {}

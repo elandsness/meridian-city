@@ -1,74 +1,78 @@
 'use strict'
 
 /**
- * Scenario orchestration routes.
+ * DEPRECATED compatibility shim: the legacy /api/v1/scenarios/* contract the
+ * current ops-dashboard (and any external `x-demo-api-key` trigger scripts)
+ * still call, served by the config-driven failure orchestrator.
  *
- * GET    /api/v1/scenarios               — list all available scenarios
- * GET    /api/v1/scenarios/active        — currently active scenario (if any)
- * POST   /api/v1/scenarios/:id/start     — activate a scenario
- * DELETE /api/v1/scenarios/active        — reset active scenario + clear all faults
- * POST   /api/v1/scenarios/reset-all     — reset all scenarios + faults + IoT anomalies
+ * Remove once the ops-dashboard moves to /api/v1/failures/* (plan phase G5).
+ *
+ * Legacy shape differences handled here:
+ *   - list:  { scenarios: [{ id, name, description, params (number + select), fixed_targets, clear }] }
+ *   - start: flat body { ...params, clear_mode, clear_minutes }
+ *   - "the active scenario" = the most recently started failure (the old UI
+ *     showed one at a time); DELETE /active stops ALL active failures.
  */
 
-const { getActiveScenario, clearActiveScenario } = require('../state')
-const { listScenarios, activateScenario, resetAll } = require('../scenarios')
-const { clearAllFleetAnomalies } = require('../fleetOps')
+const { sendError } = require('./failures')
+const { clearAllFaultGates } = require('../iotOps')
+
+function legacyActive (orchestrator) {
+  const items = orchestrator.listActive()
+  if (!items.length) return null
+  const latest = items[items.length - 1]
+  return {
+    id: latest.id,
+    name: latest.name,
+    params: { ...latest.params, clear_mode: latest.clear_mode, clear_minutes: latest.clear_minutes },
+    started_at: latest.started_at,
+  }
+}
 
 /**
  * @param {import('fastify').FastifyInstance} fastify
  */
 async function scenarioRoutes (fastify) {
-  // GET /api/v1/scenarios
-  fastify.get('/api/v1/scenarios', async (_request, reply) => {
-    return reply.send({ scenarios: listScenarios() })
-  })
+  const { catalog, orchestrator } = fastify.failures
 
-  // GET /api/v1/scenarios/active
-  fastify.get('/api/v1/scenarios/active', async (_request, reply) => {
-    const active = getActiveScenario()
-    if (!active) return reply.send({ active: null })
-    return reply.send({ active })
-  })
+  fastify.get('/api/v1/scenarios', async () => ({
+    scenarios: catalog.list()
+      .filter((f) => f.available)
+      .map((f) => ({
+        id: f.id,
+        name: f.name,
+        description: f.description,
+        params: f.params,
+        fixed_targets: f.fixed_targets,
+        clear: f.clear,
+      })),
+  }))
 
-  // POST /api/v1/scenarios/:id/start
-  // Optional JSON body carries tunable param overrides (e.g. { seconds } or
-  // { cap_mb }); absent/unknown keys fall back to each scenario's defaults.
+  fastify.get('/api/v1/scenarios/active', async () => ({ active: legacyActive(orchestrator) }))
+
   fastify.post('/api/v1/scenarios/:id/start', async (request, reply) => {
-    const { id } = request.params
-    const result = await activateScenario(id, request.body || {})
-    if (!result.ok && result.error) {
-      return reply.status(404).send({ error: result.error })
+    const { clear_mode: clearMode, clear_minutes: clearMinutes, ...params } = request.body || {}
+    try {
+      const active = await orchestrator.start(request.params.id, { params, clear_mode: clearMode, clear_minutes: clearMinutes })
+      return reply.send({ ok: true, scenario: active.id, active })
+    } catch (err) {
+      return sendError(reply, err)
     }
-    return reply.send(result)
   })
 
-  // DELETE /api/v1/scenarios/active
-  fastify.delete('/api/v1/scenarios/active', async (_request, reply) => {
-    const active = getActiveScenario()
-    if (!active) {
-      return reply.send({ reset: true, message: 'no active scenario' })
-    }
-
-    const { resetScenario } = require('../scenarios')
-    await resetScenario(active.id).catch(() => {})
-    clearActiveScenario()
-
-    return reply.send({ reset: true, cleared: active.name })
+  fastify.delete('/api/v1/scenarios/active', async () => {
+    const ids = orchestrator.listActive().map((f) => f.id)
+    for (const id of ids) await orchestrator.stop(id).catch(() => {})
+    return ids.length ? { reset: true, cleared: ids } : { reset: true, message: 'no active scenario' }
   })
 
-  // POST /api/v1/scenarios/reset-all — nuclear reset: all faults + IoT anomalies
-  fastify.post('/api/v1/scenarios/reset-all', async (_request, reply) => {
-    const [faultResults] = await Promise.allSettled([resetAll()])
-
-    // Also clear IoT anomalies via the iot-simulator (per-device clears under
-    // /admin/anomaly/{id}); see fleetOps.clearAllFleetAnomalies.
-    const anomalyReset = await clearAllFleetAnomalies().catch(() => ({ ok: false, cleared: [] }))
-
-    return reply.send({
-      reset: true,
-      faults_reset: faultResults.status === 'fulfilled' ? faultResults.value : [],
-      anomalies_cleared: anomalyReset.cleared ?? [],
-    })
+  // Nuclear reset: every failure + every target agent + the iot-simulator's
+  // legacy per-device-type fault gates (still the IoT fault path until the
+  // iot_anomaly agent type lands).
+  fastify.post('/api/v1/scenarios/reset-all', async () => {
+    const result = await orchestrator.resetAll()
+    const gateReset = await clearAllFaultGates().catch(() => ({ ok: false, cleared: [] }))
+    return { reset: true, ...result, iot_fault_gates_cleared: gateReset.cleared ?? [] }
   })
 }
 

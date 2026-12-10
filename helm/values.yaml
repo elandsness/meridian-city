@@ -15,7 +15,15 @@
 appImageRegistry: "ghcr.io/your-org/meridian-city-platform"
 
 global:
+  localMode: false
   imageTag: "latest"
+  # GKE Autopilot's autoscaler keeps consolidating nodes, evicting pods as it goes;
+  # the entity services (slow JVM start) then drop out every few minutes and the
+  # portal loses its dynamic data. true annotates every app pod
+  # cluster-autoscaler.kubernetes.io/safe-to-evict: "false" (see
+  # meridian.podAnnotations in _helpers.tpl). Rollouts and node upgrades still work.
+  autoscaler:
+    preventScaleDownEviction: true
   # Namespace the instance's app resources deploy into. Leave empty to follow the
   # Helm release namespace (the `-n` flag) — scripts/deploy.sh installs each
   # instance into `meridian-<hash>`, so every install lands in its own namespace.
@@ -77,23 +85,1016 @@ industry:
     workOrder: "Work order"
     asset: "Asset"
     assetPlural: "Assets"
+    requestCategories: [infrastructure, utilities, safety, environment, transport, other]
   screens:
-    public: ["home", "service-requests", "store", "billing", "messages"]
-    ops: ["overview", "iot", "incidents", "requests", "analytics", "demo-control"]
+    public: ["home", "service-requests", "billing", "store", "messages", "my-account"]
     disabled: []
-  # Home-page module composition per SPA (module ids from frontends/*/src/config/homeModules.jsx).
-  # Absent falls back to the city bundle; an industry overlay supplies its own.
+  # Portal Store screen. Catalog + copy are config; an order is an instance of
+  # `entity` (its states/transitions are the order lifecycle). image_key picks a
+  # built-in illustration (mug/tee/sticker/dog) or falls back to a gift icon.
+  store:
+    title: "City store"
+    tagline: "Show your Meridian pride. Every checkout is simulated — no payment needed."
+    entity: cart
+    products:
+      - { id: prd-mug, name: "Meridian mug", description: "Start your morning with Meridian City pride.", price_cents: 1400, image_key: mug }
+      - { id: prd-tee, name: "City t-shirt", description: "Soft cotton tee with the Meridian skyline.", price_cents: 2400, image_key: tee }
+      - { id: prd-sticker, name: "Bumper sticker", description: "Show your civic spirit on the go.", price_cents: 500, image_key: sticker }
+      - { id: prd-dog, name: "Sweater for your dog", description: "Keep your best friend warm and stylish.", price_cents: 2800, image_key: dog }
+  # Home-page module composition for the public portal (module ids/templates from
+  # frontends/public-portal/src/config/componentRegistry.jsx, rendered by
+  # PageComposer; `position: full` spans both columns). Absent falls back to the
+  # city bundle; an industry overlay supplies its own. ops-dashboard is a fixed
+  # Command Center + Demo Control app and no longer reads a `home.ops`/`screens.ops`
+  # list -- see docs/RESKINNING_MODEL.md.
   home:
-    public: ["city-home", "quick-actions"]
-    ops: ["ops-overview"]
+    public:
+      - id: cityband
+        template: ticker
+        height: slim
+        position: full
+        label: "🏙️ CITY NEWS"
+        items:
+          - "Pothole on Elm Street Filled Within 48 Hours; Neighbors Hold Brief, Confused Celebration"
+          - "Blue Line Train Arrives Exactly On Time, Commuters Suspect Clocks Were Changed"
+          - "Library Waives Late Fee For Book Returned 31 Years Overdue, Asks If It Was Any Good"
+          - "City Pigeon Census Concludes; Pigeons Decline To Comment"
+          - "Snowplow Naming Contest Winner 'Sir Plows-a-Lot' Begins Official Duties"
+          - "Water Main Upgrade Complete — Taps Report Feeling Refreshed"
+          - "Parks Department Plants 400 Trees, Squirrels Submit Formal Thank-You Note"
+          - "Resident Pays Parking Ticket Online In Under A Minute, Briefly Considers Running For Council"
+      - city-home
+      - id: transit-map
+        entityType: transit_trip
+        title: "Meridian City transit"
+        viewBox: "0 0 720 470"
+      - quick-actions
   # Backend-only demo-data pools + dispatch routing. NOT rendered into the browser
   # config.json (see industry-configmap.yaml). Empty = services use their built-in
   # City defaults; an industry overlay (e.g. values-airport.yaml) supplies its own.
   data: {}
   routing: {}
-  # Per-industry Dynatrace: {serviceNames: {deployment: displayName}, flowLabels: {flowKey: name}}.
+  # Per-industry Dynatrace: {serviceNames: {deployment: displayName}, flowLabels: {flowKey: name}, flows: [...]}.
   # Applied by the provisioner Job, scoped to this instance's namespace. Empty = City defaults.
-  dynatrace: {}
+  # flows: array of {id, displayName, correlation, steps: [{event}], errors: [{event, isError}]}
+  dynatrace:
+    serviceNames: {}
+    flowLabels: {}
+    flows: []
+
+  # Generic service configuration — defines which services are enabled and their behavior.
+  # Each service section maps to a generic domain-pattern service.
+  services:
+    identity:
+      enabled: true
+      # Account lifecycle states (default: register → verify → activate)
+      accountLifecycle:
+        states: ["registered", "verification_sent", "verified", "activated"]
+        transitions:
+          - from: registered
+            to: verification_sent
+            timer: { minSeconds: 5, maxSeconds: 30 }
+          - from: verification_sent
+            to: verified
+            timer: { minSeconds: 60, maxSeconds: 300 }
+          - from: verified
+            to: activated
+            timer: { minSeconds: 30, maxSeconds: 120 }
+    workflow:
+      enabled: true
+      # Dispatch routing: category → department mapping
+      dispatchRules: {}
+      # Entity types this service owns (comma-separated)
+      ownedTypes: "request,incident,work_order"
+    transaction:
+      enabled: true
+      # Order fulfillment states (default: placed → packed → shipped → delivered)
+      orderFulfillment:
+        states: ["placed", "packed", "shipped", "delivered"]
+        transitions:
+          - from: placed
+            to: packed
+            timer: { minSeconds: 30, maxSeconds: 120 }
+          - from: packed
+            to: shipped
+            timer: { minSeconds: 60, maxSeconds: 300 }
+          - from: shipped
+            to: delivered
+            timer: { minSeconds: 120, maxSeconds: 600 }
+      # Bill generation rules
+      billGeneration:
+        enabled: true
+        interval: "quarterly"
+        defaultAmount: 15000
+    journey:
+      enabled: true
+      # Journey stages (configurable per industry)
+      stages: []
+      # Position interpolation for map display
+      positionInterpolation: "easeInOut"
+  # Fake IoT device fleet (services/iot-simulator). Top-level, like `entities`
+  # below -- NOT nested under `services` above, since (unlike services.identity/
+  # workflow/transaction/journey, which nothing currently reads) this block is
+  # real, consumed config: rendered to JSON by iot-config-configmap.yaml and
+  # mounted into iot-simulator. Independent of `entities` -- devices emit OTLP
+  # metrics/logs directly; Dynatrace's own AI does anomaly detection. See
+  # docs/industry-config.schema.json's `iot`/`deviceType` definitions. `vehicle`
+  # demonstrates one level of hierarchy (tire_sensor children) and all three
+  # value patterns (steady/driftRandom/cyclic).
+  iot:
+    enabled: true
+    tickIntervalMs: 30000
+    deviceTypes:
+      - type: "vehicle"
+        displayName: "City Vehicle"
+        count: 30
+        tickIntervalMs: 15000
+        metrics:
+          - { name: "iot.vehicle.speed", unit: "km/h", min: 0, max: 120, pattern: "driftRandom" }
+          - { name: "iot.vehicle.engine_temp", unit: "Cel", min: 70, max: 105, pattern: "steady" }
+          - { name: "iot.vehicle.fuel_level", unit: "%", min: 5, max: 100, pattern: "driftRandom" }
+        logs:
+          emitProbabilityPerTick: 0.1
+          messages:
+            - { level: "info", template: "Vehicle {device_id} reported GPS checkpoint" }
+        children:
+          - type: "tire_sensor"
+            displayName: "Tire Sensor"
+            countPerParent: 4
+            metrics:
+              - { name: "iot.tire.pressure", unit: "psi", min: 28, max: 36, pattern: "steady" }
+              - { name: "iot.tire.temp", unit: "Cel", min: 20, max: 60, pattern: "driftRandom" }
+      - type: "building"
+        displayName: "Smart Building"
+        count: 15
+        metrics:
+          - { name: "iot.building.hvac_temp", unit: "Cel", min: 18, max: 28, pattern: "cyclic", periodSeconds: 3600 }
+          - { name: "iot.building.co2_ppm", unit: "ppm", min: 350, max: 1200, pattern: "driftRandom" }
+          - { name: "iot.building.energy_kwh", unit: "kWh", min: 5, max: 80, pattern: "cyclic", periodSeconds: 86400 }
+        logs:
+          emitProbabilityPerTick: 0.05
+          messages:
+            - { level: "info", template: "Building {device_id} HVAC cycle completed" }
+      - type: "machine"
+        displayName: "Public Works Machine"
+        count: 10
+        metrics:
+          - { name: "iot.machine.vibration", unit: "mm/s", min: 0.5, max: 10, pattern: "driftRandom" }
+          - { name: "iot.machine.cycle_count", unit: "{count}", min: 0, max: 5000, pattern: "driftRandom" }
+          - { name: "iot.machine.error_rate", unit: "%", min: 0, max: 8, pattern: "steady" }
+  # Browser-visible analytics config: which Business Flow funnels to show and their labels.
+  # NOT omitted from config.json (unlike `dynatrace` which is backend-only provisioner data).
+  analytics:
+    flows:
+      - service-request
+      - account-creation
+      - purchase
+      - tax-payment
+    flowLabels:
+      service-request: "Service Request"
+      account-creation: "Account Creation"
+      purchase: "Purchase"
+      tax-payment: "Tax Payment"
+  # Config-driven failure catalog for Demo Control (served by demo-control-api
+  # at /api/v1/failures; see docs/failures.md). Keyed by failure id so overlays
+  # deep-merge: add your own entries, or set an id to null to drop one.
+  #
+  # A failure = time-staged `steps`, each a list of fault `actions`:
+  #   { type, target, rate, match, params }
+  #   - type: latency | http_error | exception | db_error | db_unavailable |
+  #           memory_leak | llm_latency | iot_anomaly | business_exception
+  #   - target: a service (helm/files/fault-capabilities.json lists what each
+  #     supports); business_exception / iot_anomaly are routed automatically
+  #   - "$<param>" substitutes an operator param; a param with unit "%" is
+  #     substituted as a fraction (30 -> 0.3)
+  # Everything below is industry-neutral and works with any overlay; a failure
+  # whose target isn't deployed (or, for business exceptions, that has none to
+  # swap) shows as unavailable instead of failing.
+  failures:
+    catalog:
+      backend-slowdown:
+        name: "Backend Slowdown"
+        description: "Adds latency to every request on the chosen service -- response time climbs and Davis opens a slowdown problem."
+        category: application
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: delay_ms, label: "Added latency", type: number, min: 200, max: 8000, step: 100, default: 2000, unit: "ms" }
+          - { name: rate, label: "Affected requests", type: number, min: 10, max: 100, step: 10, default: 100, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: "$target", rate: "$rate", params: { delay_ms: "$delay_ms", jitter_ms: 250 } }
+      backend-error-spike:
+        name: "Error Spike (5xx)"
+        description: "The chosen service answers a share of requests with HTTP 503 -- failure rate rises on the service and its callers."
+        category: application
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: rate, label: "Failing requests", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: http_error, target: "$target", rate: "$rate", params: { status: 503, message: "Service temporarily unavailable" } }
+      backend-exceptions:
+        name: "Code Exceptions"
+        description: "The chosen service throws a real exception in a share of requests -- failed requests with stack traces on the spans."
+        category: application
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: rate, label: "Failing requests", type: number, min: 5, max: 100, step: 5, default: 20, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: exception, target: "$target", rate: "$rate", params: { message: "Unhandled error processing request" } }
+      database-errors:
+        name: "Database Errors"
+        description: "Database calls from the chosen service fail with a real Postgres error -- failed DB calls point the root cause at the database."
+        category: database
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: rate, label: "Affected requests", type: number, min: 5, max: 100, step: 5, default: 40, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_error, target: "$target", rate: "$rate" }
+      database-outage:
+        name: "Database Outage"
+        description: "Connections to the database start timing out for the chosen service, then the pool is exhausted entirely after a minute."
+        category: database
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: customer-entity-service }
+          - { name: timeout_ms, label: "Connection timeout", type: number, min: 500, max: 10000, step: 500, default: 3000, unit: "ms" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: db_unavailable, target: "$target", rate: 0.3, params: { timeout_ms: "$timeout_ms" } }
+          - at: 60
+            actions:
+              - { type: db_unavailable, target: "$target", rate: 1.0, params: { timeout_ms: "$timeout_ms" } }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_CONFIGURATION
+            target: "$target"
+            title: "Database connection pool max size lowered"
+            properties: { "config.change": "spring.datasource.hikari.maximum-pool-size 10 -> 2" }
+      business-exceptions:
+        name: "Business Exceptions"
+        description: "Swap the success step for its business-exception step in the chosen share of flows -- every exception in this industry's business flows."
+        category: business
+        params:
+          - { name: rate, label: "Affected flows", type: number, min: 5, max: 100, step: 5, default: 30, unit: "%" }
+        clear: { mode: manual, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: "*" }
+      memory-leak:
+        name: "Memory Leak"
+        description: "The chosen service retains more and more memory up to a cap -- memory saturation, GC pressure, possibly an OOM kill."
+        category: infrastructure
+        params:
+          - { name: target, label: "Service", type: select, optionsFrom: services, default: analytics-service }
+          - { name: cap_mb, label: "Leak up to", type: number, min: 128, max: 1024, step: 64, default: 512, unit: "MB" }
+          - { name: ramp_seconds, label: "Over", type: number, min: 60, max: 900, step: 30, default: 180, unit: "s" }
+        clear: { mode: auto, minutes: 15, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: memory_leak, target: "$target", params: { cap_mb: "$cap_mb", ramp_seconds: "$ramp_seconds" } }
+      llm-latency:
+        name: "LLM Latency"
+        description: "The assistant's LLM calls slow down -- long gen_ai spans and a slow chat experience."
+        category: infrastructure
+        params:
+          - { name: delay_ms, label: "Added LLM latency", type: number, min: 1000, max: 30000, step: 1000, default: 10000, unit: "ms" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: llm_latency, target: ai-service, params: { delay_ms: "$delay_ms" } }
+      iot-sensor-anomaly:
+        name: "IoT Sensor Anomaly"
+        description: "Telemetry from one device type drifts out of its normal range -- metric anomaly detection fires on the device fleet."
+        category: iot
+        params:
+          - { name: device_type, label: "Device type", type: select, optionsFrom: iotDeviceTypes }
+          - { name: shift, label: "Reading shift", type: number, min: -90, max: 200, step: 10, default: -40, unit: "% shift" }
+          - { name: rate, label: "Affected readings", type: number, min: 10, max: 100, step: 10, default: 50, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - type: iot_anomaly
+                rate: "$rate"
+                params: { device_type: "$device_type", magnitude: { type: percent, value: "$shift" } }
+      # City-specific composite failure (overlays null it out: it targets city exceptions).
+      payment-processor-degradation:
+        name: "Payment Processor Degradation"
+        description: "Checkout and bill payment calls slow down, then the payment provider starts declining -- business impact follows the technical problem."
+        category: business
+        params:
+          - { name: rate, label: "Declined payments", type: number, min: 5, max: 100, step: 5, default: 25, unit: "%" }
+        clear: { mode: auto, minutes: 10, min: 1, max: 60 }
+        steps:
+          - at: 0
+            actions:
+              - { type: latency, target: customer-entity-service, match: { entity_type: cart }, params: { delay_ms: 1500, jitter_ms: 300 } }
+              - { type: latency, target: customer-entity-service, match: { entity_type: bill }, params: { delay_ms: 1500, jitter_ms: 300 } }
+          - at: 60
+            actions:
+              - type: business_exception
+                rate: "$rate"
+                params: { exceptions: [checkout-payment-declined, tax-payment-failed] }
+        dtEvents:
+          - phase: start
+            event_type: CUSTOM_DEPLOYMENT
+            target: customer-entity-service
+            title: "Payment gateway client v3.8.0 rollout"
+            properties: { "dt.event.deployment.version": "3.8.0", "dt.event.deployment.name": "payment-gateway-client" }
+  # Config-driven entity/lifecycle definitions for the generic entity engine.
+  # customer-entity-service owns: citizen, service_request, bill, cart
+  # ops-entity-service owns: incident, work_order
+  # See docs/industry-config.schema.json and the generic-entity-engine plan.
+  entities:
+    # -----------------------------------------------------------------------
+    # CITIZEN — account creation lifecycle
+    # Replaces citizen-service's AccountLifecycleScheduler.
+    # Created externally (traffic-bot / REST), no generator.
+    # -----------------------------------------------------------------------
+    citizen:
+      displayName: "Citizen"
+      displayNamePlural: "Citizens"
+      idPrefix: "cit"
+      domain: "customer"
+      fields:
+        first_name: { type: string }
+        last_name: { type: string }
+        email: { type: string }
+        zone_id: { type: string }
+        password: { type: password }
+      initial: verification_sent
+      states:
+        verification_sent: { label: "Verification Sent", tone: amber }
+        verified: { label: "Verified", tone: blue }
+        verification_failed:
+          label: "Verification Failed"
+          tone: red
+          terminal: true
+          isError: true
+        activated:
+          label: "Activated"
+          tone: green
+          terminal: true
+          isKpi: true
+        abandoned: { label: "Abandoned", tone: slate, terminal: true }
+        verified_only: { label: "Verified Only", tone: slate, terminal: true }
+        activation_failed:
+          label: "Activation Failed"
+          tone: red
+          terminal: true
+          isError: true
+      transitions:
+        # Exception path evaluated first -- 0% by default, so
+        # normal deploys never see it unless a failure is active.
+        - from: verification_sent
+          to: verification_failed
+          exception: account-verification-failed
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: verification_sent
+          to: verified
+          when: { probability: 0.85 }
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        # Catch-all: drop-off if neither fault nor probability fired.
+        - from: verification_sent
+          to: abandoned
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: verified
+          to: activation_failed
+          exception: account-activation-failed
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: verified
+          to: activated
+          when: { probability: 0.92 }
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: verified
+          to: verified_only
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+
+    # -----------------------------------------------------------------------
+    # SERVICE REQUEST — citizen-submitted request lifecycle
+    # Replaces CitizenService + RequestLifecycleScheduler.
+    # On submitted→validated: calls routing-service (department assignment)
+    # then calls ops-entity-service to create a linked work_order.
+    # citizen_id is plain string (not ref) so the field lives in data JSONB
+    # and can be queried directly -- no cross-entity effects from request→citizen.
+    # -----------------------------------------------------------------------
+    service_request:
+      displayName: "Service Request"
+      displayNamePlural: "Service Requests"
+      idPrefix: "req"
+      domain: "customer"
+      fields:
+        citizen_id: { type: string }
+        category: { type: string }
+        priority:
+          type: enum
+          values: [low, normal, high, urgent]
+          default: normal
+        title: { type: string }
+        description: { type: string }
+        zone_id: { type: string }
+        assigned_department: { type: string }
+        assigned_to: { type: string }
+      initial: submitted
+      states:
+        submitted:
+          label: "Submitted"
+          tone: slate
+          # Inbox copy for the owner. {field} = an entity field; built-ins:
+          # {id} {entity_type} {state} {state_label} {display_name}.
+          notification:
+            title: "Service request received"
+            body: "We've received your request {id} and will get it assigned."
+        rejected:
+          label: "Rejected"
+          tone: red
+          terminal: true
+          isError: true
+        validated: { label: "Validated", tone: blue }
+        in_progress:
+          label: "In Progress"
+          tone: amber
+          isKpi: true
+        resolved:
+          label: "Resolved"
+          tone: green
+          terminal: true
+          isKpi: true
+          notification:
+            title: "Service request resolved"
+            body: "Your request {id} has been resolved."
+        abandoned: { label: "Abandoned", tone: slate, terminal: true }
+      transitions:
+        # Manual advancement by ops-dashboard operators — these are user-triggerable
+        # only; the scheduler never picks them up (it skips userTriggerable transitions).
+        # Effects are intentionally omitted here so the auto-timer path (below) is the
+        # one that runs routing + work_order creation; ops advancement just moves state.
+        - from: submitted
+          to: validated
+          userTriggerable: true
+          label: "Start"
+        - from: validated
+          to: in_progress
+          userTriggerable: true
+          label: "Start"
+        - from: in_progress
+          to: resolved
+          userTriggerable: true
+          label: "Resolve"
+        # Auto-advancement via scheduler
+        - from: submitted
+          to: rejected
+          exception: service-request-rejected
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: submitted
+          to: validated
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+          effects:
+            # Step 1: ask routing-service for the responsible department;
+            # result is written back to assigned_department on this entity.
+            # Step 2 then reads that field to pass it to the work_order.
+            - action: callService
+              url: "${ROUTING_SERVICE_URL}/api/v1/route"
+              method: POST
+              body:
+                category: { from: category }
+                zone_id: { from: zone_id }
+              responseFields:
+                assigned_department: department
+            # Step 2: create a linked work_order on ops-entity-service.
+            # Best-effort -- a downstream failure is logged and skipped.
+            - action: callService
+              url: "${OPS_ENTITY_SERVICE_URL}/api/v1/entities/work_order"
+              method: POST
+              body:
+                request_id: { from: id }
+                title: { from: title }
+                priority: { from: priority }
+                assigned_department: { from: assigned_department }
+                zone_id: { from: zone_id }
+        - from: validated
+          to: in_progress
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: in_progress
+          to: resolved
+          when: { probability: 0.88 }
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        # Drop-off: ~12% of in_progress requests are abandoned (no match above).
+        - from: in_progress
+          to: abandoned
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+      # No generation strategy -- requests are only ever user-submitted. This block
+      # exists solely to declare ownerField: EntityKafkaPublisher reuses it to find
+      # which field holds the owning citizen's id for the "citizen_id" Kafka payload
+      # key notification-service expects (that field's name varies per industry,
+      # e.g. "passenger_id" for airport).
+      generator:
+        ownerField: citizen_id
+
+    # -----------------------------------------------------------------------
+    # BILL (tax bill) — quarterly billing lifecycle
+    # Replaces billing-service's BillingService + BillingScheduler.
+    # periodicHistoryBackfill: for every citizen, seeds 2-8 quarters of bill
+    # history on first tick, then issues one new bill per quarter.
+    # citizen_id is plain string (not ref) -- TransitionScheduler's
+    # groupingBy uses getField(), which reads data JSONB only.
+    # -----------------------------------------------------------------------
+    bill:
+      displayName: "Tax Bill"
+      displayNamePlural: "Tax Bills"
+      idPrefix: "bill"
+      domain: "customer"
+      fields:
+        citizen_id: { type: string }
+        period: { type: string }
+        amount_cents: { type: number, default: 0 }
+        issued_at: { type: string }
+        due_at: { type: string }
+        paid_at: { type: string }
+      initial: outstanding
+      states:
+        outstanding:
+          label: "Outstanding"
+          tone: amber
+          isKpi: true
+          notification:
+            title: "{period} tax bill issued"
+            body: "A new {period} tax bill is now due. View it under Pay bills."
+        paid:
+          label: "Paid"
+          tone: green
+          terminal: true
+          isKpi: true
+          kpiField: amount_cents
+          notification:
+            title: "Payment received"
+            body: "Thank you, your {period} tax bill is paid."
+        payment_failed:
+          label: "Payment Failed"
+          tone: red
+          terminal: true
+          isError: true
+      transitions:
+        # Exception path first -- "Pay Now" takes payment_failed only while a
+        # failure targets tax-payment-failed (0% otherwise).
+        - from: outstanding
+          to: payment_failed
+          userTriggerable: true
+          exception: tax-payment-failed
+          label: "Pay Now"
+        - from: outstanding
+          to: paid
+          userTriggerable: true
+          label: "Pay Now"
+          effects:
+            - action: set
+              target: self
+              field: paid_at
+              value: "${now}"
+      generator:
+        strategy: periodicHistoryBackfill
+        ownerEntityType: citizen
+        ownerField: citizen_id
+        periodField: period
+        backfill:
+          minPeriods: 2
+          maxPeriods: 8
+          outstandingMin: 1
+          outstandingMax: 2
+        amount:
+          minCents: 15000
+          maxCents: 45000
+        dueDays: 45
+
+    # -----------------------------------------------------------------------
+    # CART (collapses cart + order) — shopping and fulfillment lifecycle
+    # The portal Store screen (industry.store) keeps the cart in the browser,
+    # then at checkout creates one of these with the line items + totals and
+    # fires its "Checkout" action. The states below are the order lifecycle the
+    # Orders page renders (badge/timeline come straight from this config).
+    # -----------------------------------------------------------------------
+    cart:
+      displayName: "Order"
+      displayNamePlural: "Orders"
+      idPrefix: "cart"
+      domain: "customer"
+      fields:
+        citizen_id: { type: string }
+        total_cents: { type: number, default: 0 }
+        item_count: { type: number, default: 0 }
+        # Line items snapshotted from the browser cart at checkout:
+        # [{product_id, product_name, unit_price_cents, quantity}]
+        items: { type: list }
+      initial: open
+      states:
+        open: { label: "Open", tone: slate }
+        payment_declined:
+          label: "Payment Declined"
+          tone: red
+          terminal: true
+          isError: true
+        placed:
+          label: "Order Placed"
+          tone: blue
+          isKpi: true
+          notification:
+            title: "Order placed"
+            body: "Your order {id} has been placed. We'll let you know when it ships."
+        packed: { label: "Packed", tone: amber }
+        shipped: { label: "Shipped", tone: amber }
+        delivered:
+          label: "Delivered"
+          tone: green
+          terminal: true
+          isKpi: true
+          kpiField: total_cents
+          notification:
+            title: "Your package has arrived"
+            body: "Order {id} has been delivered. Enjoy!"
+        delivery_failed:
+          label: "Delivery Failed"
+          tone: red
+          terminal: true
+          isError: true
+      transitions:
+        # Exception path first -- checkout hits payment_declined only while a
+        # failure targets checkout-payment-declined (0% otherwise).
+        - from: open
+          to: payment_declined
+          userTriggerable: true
+          exception: checkout-payment-declined
+          label: Checkout
+        - from: open
+          to: placed
+          userTriggerable: true
+          label: Checkout
+        - from: placed
+          to: packed
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: packed
+          to: shipped
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: shipped
+          to: delivery_failed
+          exception: order-delivery-failed
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: shipped
+          to: delivered
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+      # No generation strategy -- carts are only ever user-created. Declares
+      # which field holds the owner's id so notify states reach their inbox.
+      generator:
+        ownerField: citizen_id
+
+    # -----------------------------------------------------------------------
+    # INCIDENT — operational incident lifecycle
+    # Replaces city-operations IncidentService.
+    # 'detecting' is a brief (5-30s) holding state that exists solely to run
+    # the spawnLinked effect atomically in the same transaction as creation --
+    # the entity engine has no 'creationEffects' hook, so this one-state
+    # detour is the declarative equivalent of createFromIot()'s synchronous
+    # incident+workorder creation block.
+    # To create incidents from an external Kafka feed, declare
+    # triggers.kafka: [{ topic: <name>, fieldMapping: {...} }] -- Helm then
+    # provisions that topic and ops-entity-service consumes it.
+    # -----------------------------------------------------------------------
+    incident:
+      displayName: "Incident"
+      displayNamePlural: "Incidents"
+      idPrefix: "inc"
+      domain: "ops"
+      fields:
+        asset_id: { type: string }
+        source:
+          type: enum
+          values: [manual, iot]
+          default: manual
+        severity:
+          type: enum
+          values: [low, medium, high, critical]
+          default: medium
+        title: { type: string }
+        description: { type: string }
+        zone_id: { type: string }
+      initial: detecting
+      states:
+        detecting: { label: "Detecting", tone: amber }
+        open:
+          label: "Open"
+          tone: red
+          isKpi: true
+        resolved:
+          label: "Resolved"
+          tone: green
+          terminal: true
+          isKpi: true
+          externallyTriggered: true  # reached via work_order completion callService, not a local transition
+      transitions:
+        # Manual resolution by ops-dashboard operators
+        - from: open
+          to: resolved
+          userTriggerable: true
+          label: "Resolve"
+        # Safety-net auto-resolve: incidents that aren't manually resolved (or
+        # whose work_order escalated without cascading) close after 1-2 hours so
+        # the device map doesn't accumulate permanent "warning" dots.
+        - from: open
+          to: resolved
+          timer: { minSeconds: 3600, maxSeconds: 7200 }
+        # Auto-detection → open
+        - from: detecting
+          to: open
+          timer: { minSeconds: 5, maxSeconds: 30 }
+          effects:
+            - action: spawnLinked
+              entityType: work_order
+              fields:
+                incident_id: { from: id }
+                title: { from: title }
+                zone_id: { from: zone_id }
+                priority:
+                  from: severity
+                  map:
+                    critical: urgent
+                    high: high
+                    medium: normal
+                    low: normal
+                  default: normal
+        # open→resolved is driven by the linked work_order's 'transition'
+        # effect (work_order.resolved cascades incident to resolved).
+        # No timer here -- incident resolution is always work_order-triggered.
+        #
+        # NOTE: this entity type no longer has any automatic creation path --
+        # the IoT anomaly -> incident Kafka bridge that used to populate it
+        # was removed (IoT problems are now observed directly in Dynatrace,
+        # not routed back into an internal incident board). Incidents here
+        # now only come from a direct POST to ops-entity-service.
+
+    # -----------------------------------------------------------------------
+    # WORK ORDER — field operations lifecycle
+    # Replaces city-operations WorkOrderService + WorkOrderLifecycleScheduler.
+    # incident_id is ref-typed so it lands in links JSONB, enabling the
+    # 'link.incident_id' transition effect target on the resolved transition.
+    # -----------------------------------------------------------------------
+    work_order:
+      displayName: "Work Order"
+      displayNamePlural: "Work Orders"
+      idPrefix: "wo"
+      domain: "ops"
+      fields:
+        incident_id: { type: ref, entity: incident }
+        request_id: { type: string }
+        title: { type: string }
+        assigned_department: { type: string }
+        assigned_to: { type: string }
+        priority:
+          type: enum
+          values: [normal, high, urgent]
+          default: normal
+        zone_id: { type: string }
+      initial: created
+      states:
+        created: { label: "Created", tone: slate }
+        assigned: { label: "Assigned", tone: blue }
+        acknowledged: { label: "Acknowledged", tone: amber }
+        resolved:
+          label: "Resolved"
+          tone: green
+          terminal: true
+          isKpi: true
+        escalated:
+          label: "Escalated"
+          tone: red
+          terminal: true
+          isError: true
+      transitions:
+        - from: created
+          to: assigned
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+          effects:
+            - action: set
+              target: self
+              field: assigned_to
+              value: "Field Operations Team"
+        - from: assigned
+          to: acknowledged
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+        - from: acknowledged
+          to: escalated
+          exception: work-order-escalated
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+          effects:
+            - action: transition
+              target: link.incident_id
+              to: resolved
+        - from: acknowledged
+          to: resolved
+          when: { probability: 0.85 }
+          timer: { minSeconds: 300, maxSeconds: 7200 }
+          effects:
+            # Cascade resolution to the linked incident (if any -- request-
+            # path work_orders have no incident link and this is a no-op).
+            - action: transition
+              target: link.incident_id
+              to: resolved
+        # Drop-off: ~15% of work orders loop (new timer) until resolved or
+        # escalated -- no explicit abandoned state needed; scheduleNext
+        # retries automatically when no transition matches.
+
+    # -----------------------------------------------------------------------
+    # TRANSIT TRIP — one vehicle's out-and-back run on a city line
+    # Drives the home page's live transit map (`transit-map` module). The
+    # network itself is computed.position.routes: each trip's `route` field
+    # picks its line, and each state maps to a token on it (start / route /
+    # end / reverse), so movement-service glides the vehicle along that
+    # line's stops. The map draws the lines + stations from the same routes.
+    # Delays are real states, so they show on the map AND as bizevents.
+    # -----------------------------------------------------------------------
+    transit_trip:
+      displayName: "Transit trip"
+      displayNamePlural: "Transit"
+      idPrefix: "trip"
+      domain: "ops"
+      fields:
+        route:
+          type: enum
+          values: [harbor, meridian, central, harborside, uptown, eastgate, riverwalk]
+      initial: boarding
+      states:
+        boarding: { label: "Boarding", tone: blue }
+        outbound: { label: "On time", tone: green }
+        outbound_delayed: { label: "Delayed", tone: amber }
+        layover: { label: "Layover", tone: slate }
+        inbound: { label: "On time", tone: green }
+        inbound_delayed: { label: "Delayed", tone: amber }
+        completed:
+          label: "Run complete"
+          tone: green
+          terminal: true
+          isKpi: true
+      transitions:
+        - from: boarding
+          to: outbound_delayed
+          when: { probability: 0.15 }
+          timer: { minSeconds: 20, maxSeconds: 45 }
+          signal: { eventType: "transit_trip.outbound_delayed", correlationId: "transit_trip.id" }
+        - from: boarding
+          to: outbound
+          timer: { minSeconds: 20, maxSeconds: 45 }
+          signal: { eventType: "transit_trip.outbound", correlationId: "transit_trip.id" }
+        - from: outbound
+          to: layover
+          timer: { minSeconds: 240, maxSeconds: 330 }
+          signal: { eventType: "transit_trip.layover", correlationId: "transit_trip.id" }
+        - from: outbound_delayed
+          to: layover
+          timer: { minSeconds: 360, maxSeconds: 480 }
+          signal: { eventType: "transit_trip.layover", correlationId: "transit_trip.id" }
+        - from: layover
+          to: inbound_delayed
+          when: { probability: 0.15 }
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "transit_trip.inbound_delayed", correlationId: "transit_trip.id" }
+        - from: layover
+          to: inbound
+          timer: { minSeconds: 30, maxSeconds: 60 }
+          signal: { eventType: "transit_trip.inbound", correlationId: "transit_trip.id" }
+        - from: inbound
+          to: completed
+          timer: { minSeconds: 240, maxSeconds: 330 }
+          signal: { eventType: "transit_trip.completed", correlationId: "transit_trip.id" }
+        - from: inbound_delayed
+          to: completed
+          timer: { minSeconds: 360, maxSeconds: 480 }
+          signal: { eventType: "transit_trip.completed", correlationId: "transit_trip.id" }
+      computed:
+        position:
+          type: point2d
+          interpolation: linear
+          pathField: route
+          waypoints:
+            boarding: start
+            outbound: route
+            outbound_delayed: route
+            layover: end
+            inbound: reverse
+            inbound_delayed: reverse
+          # Keyed by `route` value. Points carry an optional `name` (station) and
+          # `label` (where to draw it); movement-service only reads x/y.
+          routes:
+            harbor:
+              name: "Harbor Line"
+              subtitle: "Regional rail"
+              color: "#1D9E75"
+              waypoints:
+                - { x: 70, "y": 250, name: "West Harbor", label: { dx: 0, dy: 18, anchor: middle } }
+                - { x: 135, "y": 232, name: "Dockyard" }
+                - { x: 200, "y": 222, name: "Cannery Row", label: { dx: 0, dy: -12, anchor: middle } }
+                - { x: 270, "y": 230, name: "Riverside Quay" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+                - { x: 440, "y": 228, name: "Forge St", label: { dx: 0, dy: 18, anchor: middle } }
+                - { x: 510, "y": 214, name: "Ironworks" }
+                - { x: 582, "y": 200, name: "Eastgate Jct" }
+                - { x: 650, "y": 186, name: "East Industrial", label: { dx: 4, dy: -18, anchor: end } }
+            meridian:
+              name: "Meridian Line"
+              subtitle: "Regional rail"
+              color: "#7F77DD"
+              waypoints:
+                - { x: 350, "y": 46, name: "North Heights", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 368, "y": 102, name: "Greenfield" }
+                - { x: 374, "y": 158, name: "Highbridge", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+                - { x: 352, "y": 300, name: "Market Sq", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 372, "y": 352, name: "Bellevue" }
+                - { x: 398, "y": 410, name: "South District", label: { dx: 12, dy: 4, anchor: start } }
+            central:
+              name: "Central Loop"
+              subtitle: "Subway"
+              color: "#E24B4A"
+              waypoints:
+                - { x: 188, "y": 128, name: "Civic Plaza", label: { dx: -10, dy: -8, anchor: end } }
+                - { x: 256, "y": 150, name: "University" }
+                - { x: 318, "y": 196, name: "Old Town" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+                - { x: 424, "y": 294, name: "Riverside", label: { dx: 12, dy: 4, anchor: start } }
+                - { x: 476, "y": 352, name: "Stadium" }
+                - { x: 520, "y": 416, name: "Quarry End", label: { dx: 12, dy: 4, anchor: start } }
+            harborside:
+              name: "Harborside"
+              subtitle: "Bus"
+              color: "#EF9F27"
+              waypoints:
+                - { x: 96, "y": 176, name: "Harborside 1" }
+                - { x: 132, "y": 150, name: "Harborside 2" }
+                - { x: 174, "y": 131, name: "Harborside 3" }
+                - { x: 220, "y": 122, name: "Harborside 4" }
+                - { x: 264, "y": 128, name: "Harborside 5" }
+                - { x: 304, "y": 160, name: "Harborside 6" }
+                - { x: 336, "y": 200, name: "Harborside 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+            uptown:
+              name: "Uptown"
+              subtitle: "Bus"
+              color: "#378ADD"
+              waypoints:
+                - { x: 618, "y": 214, name: "Uptown 5" }
+                - { x: 588, "y": 178, name: "Uptown 4" }
+                - { x: 548, "y": 148, name: "Uptown 3" }
+                - { x: 502, "y": 128, name: "Uptown 2" }
+                - { x: 452, "y": 118, name: "Uptown 1" }
+                - { x: 420, "y": 150, name: "Uptown 6" }
+                - { x: 388, "y": 195, name: "Uptown 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+            eastgate:
+              name: "Eastgate"
+              subtitle: "Bus"
+              color: "#D4537E"
+              waypoints:
+                - { x: 628, "y": 306, name: "Eastgate 5" }
+                - { x: 592, "y": 332, name: "Eastgate 4" }
+                - { x: 548, "y": 346, name: "Eastgate 3" }
+                - { x: 502, "y": 336, name: "Eastgate 2" }
+                - { x: 452, "y": 322, name: "Eastgate 1" }
+                - { x: 418, "y": 295, name: "Eastgate 6" }
+                - { x: 388, "y": 262, name: "Eastgate 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+            riverwalk:
+              name: "Riverwalk"
+              subtitle: "Bus"
+              color: "#639922"
+              waypoints:
+                - { x: 96, "y": 306, name: "Riverwalk 1" }
+                - { x: 134, "y": 336, name: "Riverwalk 2" }
+                - { x: 180, "y": 356, name: "Riverwalk 3" }
+                - { x: 230, "y": 360, name: "Riverwalk 4" }
+                - { x: 276, "y": 344, name: "Riverwalk 5" }
+                - { x: 312, "y": 312, name: "Riverwalk 6" }
+                - { x: 340, "y": 278, name: "Riverwalk 7" }
+                - { x: 360, "y": 235, name: "Meridian Central", label: { dx: -12, dy: 30, anchor: end } }
+      generator:
+        strategy: simpleSteadyState
+        intervalMs: 20000
+        maxActive: 14
+        fields:
+          route: {}   # unlocks the enum's own values (one route per new trip)
 
 # ---------------------------------------------------------------------------
 # Dynatrace configuration
@@ -107,6 +1108,8 @@ dynatrace:
   # Required scopes: metrics.ingest, logs.ingest, openTelemetryTrace.ingest,
   #                  entities.read, settings.write, DataExport
   apiToken: ""
+  apiTokenExistingSecret: ""
+  apiTokenExistingSecretKey: ""
 
   # REQUIRED: OTLP ingest endpoint for OpenTelemetry data
   # Format: https://<environment-id>.live.dynatrace.com/api/v2/otlp
@@ -173,8 +1176,10 @@ dynatrace:
     #   settings:objects:read, settings:objects:write, settings:schemas:read
     # NOTE: this is a PLATFORM token, distinct from dynatrace.apiToken (classic).
     platformToken: ""
+    platformTokenExistingSecret: ""
+    platformTokenExistingSecretKey: ""
     # bizevent provider stamped on every extracted Meridian business event.
-    # Empty -> derived per-instance as "<release>.city" (e.g. meridian-a1b2.city)
+    # Empty -> derived per-instance as "<release>.<industry.id>" (e.g. meridian-a1b2.airport)
     # so each instance's bizevents, OpenPipeline, and Business Flows are isolated
     # on the shared tenant. Set a value only to pin a shared provider.
     eventProvider: ""
@@ -191,12 +1196,16 @@ llm:
   openai:
     # REQUIRED if provider=openai
     apiKey: ""
+    existingSecret: ""
+    existingSecretKey: ""
     model: "gpt-4o"
     baseUrl: "https://api.openai.com/v1"
 
   anthropic:
     # REQUIRED if provider=anthropic
     apiKey: ""
+    existingSecret: ""
+    existingSecretKey: ""
     model: "claude-sonnet-4-6"
 
   local:
@@ -231,6 +1240,16 @@ llm:
 auth:
   username: "demo"
   password: "dynatrace"
+  passwordExistingSecret: ""
+  passwordExistingSecretKey: ""
+  # Lets an external demo-automation system call the ops panel's scenario/trigger
+  # APIs (POST /api/v1/demo-control/scenarios/:id/start, etc. via api-gateway) with
+  # a stable `x-demo-api-key` header instead of logging in as the operator. Empty
+  # disables the header entirely (JWT-only, today's behavior). Set per-instance,
+  # e.g. `--set auth.demoApiKey=<generated-value>`, when wiring up external triggers.
+  demoApiKey: ""
+  demoApiKeyExistingSecret: ""
+  demoApiKeyExistingSecretKey: ""
 
 # ---------------------------------------------------------------------------
 # API Gateway (Node.js / Fastify)
@@ -261,14 +1280,15 @@ apiGateway:
   env: {}
 
 # ---------------------------------------------------------------------------
-# Citizen Service (Java / Spring Boot)
-# Manages citizen accounts and service request submission.
+# Identity Service (Java / Spring Boot)
+# Generic identity service for user registration, authentication, and account lifecycle.
+# Replaces citizen-service with configurable account lifecycle states and transitions.
 # ---------------------------------------------------------------------------
-citizenService:
+identityService:
   enabled: true
   replicaCount: 1
   image:
-    repository: "citizen-service"
+    repository: "identity-service"
     tag: ""
   service:
     type: ClusterIP
@@ -279,107 +1299,35 @@ citizenService:
       # Right-sized to observed working set (~550 MiB) + headroom; the old 384Mi
       # request ran at ~143% memory-request saturation (Dynatrace OOM/saturation problem).
       memory: "768Mi"
+      ephemeral-storage: "4Gi"
     limits:
       cpu: "1000m"
       memory: "1536Mi"
-  # Business-flow step durations default to a ~5 min – 2 hr band per transition (see
-  # request-lifecycle / account-lifecycle in citizen-service application.yml). Override the
-  # bands here to tune, e.g. for a live demo:
-  #   env:
-  #     REQUEST_LIFECYCLE_VALIDATED_MIN_SECONDS: "30"
-  #     REQUEST_LIFECYCLE_VALIDATED_MAX_SECONDS: "120"
-  #     ACCOUNT_LIFECYCLE_VERIFIED_MAX_SECONDS: "120"
+      ephemeral-storage: "4Gi"
+  # Account lifecycle configuration (overrides industry.services.identity.accountLifecycle)
+  # Default states: registered → verification_sent → verified → activated
+  accountLifecycle:
+    enabled: true
+    verifyProbability: 0.85
+    activateProbability: 0.92
+    verifiedDelaySeconds:
+      min: 60
+      max: 300
+    activatedDelaySeconds:
+      min: 30
+      max: 120
   env: {}
 
 # ---------------------------------------------------------------------------
-# Commerce Service (Java / Spring Boot)
-# City store: products, cart, one-click checkout, and the simulated order
-# lifecycle (placed -> packed -> shipped -> delivered). Emits commerce.events.
+# Workflow Service (Java / Spring Boot)
+# Generic workflow service for service requests, work orders, incidents, and asset management.
+# Replaces service-dispatch + city-operations with configurable state machines.
 # ---------------------------------------------------------------------------
-commerceService:
+workflowService:
   enabled: true
   replicaCount: 1
   image:
-    repository: "commerce-service"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8090
-  resources:
-    requests:
-      cpu: "200m"
-      # Right-sized to observed working set (~520 MiB) + headroom (was 384Mi → ~134% sat).
-      memory: "768Mi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-  # Order fulfillment delays (placed -> packed -> shipped -> delivered) default to a
-  # ~5 min – 2 hr band per transition (see fulfillment in commerce-service application.yml).
-  # Override here to tune, e.g.:
-  #   env:
-  #     FULFILLMENT_PACKED_MIN_SECONDS: "30"
-  #     FULFILLMENT_PACKED_MAX_SECONDS: "120"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# Billing Service (Java / Spring Boot)
-# Tax bills: quarterly history generated at registration (consumes citizens.events),
-# pay a bill (simulated). Emits billing.events.
-# ---------------------------------------------------------------------------
-billingService:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "billing-service"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8091
-  resources:
-    requests:
-      cpu: "200m"
-      # Right-sized to observed working set (~600 MiB) + headroom (was 384Mi → ~157% sat).
-      memory: "768Mi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-
-# ---------------------------------------------------------------------------
-# Service Dispatch (Java / Spring Boot)
-# Routes and assigns service requests; emits Business Events at each step.
-# ---------------------------------------------------------------------------
-serviceDispatch:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "service-dispatch"
-    tag: ""
-  service:
-    type: ClusterIP
-    port: 8082
-  resources:
-    requests:
-      cpu: "200m"
-      # Right-sized to observed working set (~495 MiB) + headroom (was 384Mi → ~129% sat).
-      memory: "768Mi"
-    limits:
-      cpu: "1000m"
-      memory: "1536Mi"
-  # service-dispatch emits the deferred dispatched/assigned business events at the absolute
-  # targets citizen-service supplies (no delay band here). Toggle the scheduler if needed:
-  #   env:
-  #     DISPATCH_LIFECYCLE_ENABLED: "true"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# City Operations (Java / Spring Boot)
-# City asset registry, work orders, and incident management.
-# ---------------------------------------------------------------------------
-cityOperations:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "city-operations"
+    repository: "workflow-service"
     tag: ""
   service:
     type: ClusterIP
@@ -389,76 +1337,323 @@ cityOperations:
       cpu: "200m"
       # Right-sized to observed working set (~575 MiB) + headroom (was 384Mi → ~150% sat).
       memory: "768Mi"
+      ephemeral-storage: "4Gi"
     limits:
       cpu: "1000m"
       memory: "1536Mi"
-  # Fault injection flags — set by demo-control-api at runtime
-  faultInjection:
-    dbSlowdownEnabled: false
-    dbSlowdownDelayMs: 0
-    cpuSpikeEnabled: false
-  # IoT Incident flow timing (anomaly -> incident.created -> workorder.created -> assigned
-  # -> acknowledged -> resolved) defaults to a ~5 min – 2 hr band per transition (see
-  # workorder-lifecycle in city-operations application.yml). Override here to tune, e.g.:
-  #   env:
-  #     WORKORDER_LIFECYCLE_INCIDENT_CREATED_MIN_SECONDS: "30"
-  #     WORKORDER_LIFECYCLE_INCIDENT_CREATED_MAX_SECONDS: "120"
+      ephemeral-storage: "4Gi"
+  # Workflow lifecycle configuration (overrides industry.services.workflow)
+  workflowLifecycle:
+    enabled: true
+    # Entity types this service owns (comma-separated)
+    ownedTypes: "service_request,work_order,incident"
+    # Dispatch routing: category → department mapping (industry-configurable)
+    dispatchRules: {}
   env: {}
 
 # ---------------------------------------------------------------------------
-# Flight Operations Service (Java / Spring Boot) — airport vertical
-# Flight lifecycle (turnaround + arrival) state machine + flight-board API.
+# Transaction Service (Java / Spring Boot)
+# Generic transaction service merging commerce-service + billing-service.
+# Handles carts, orders, bills, and payments with configurable fulfillment state machine.
+# Default OFF: verified zero frontend callers -- billing/store currently go through
+# customer-entity-service (/api/v1/entities/bill) and commerce-service (/api/v1/store)
+# instead. Enable per-industry only once something actually calls /api/v1/transaction.
 # ---------------------------------------------------------------------------
-flightOps:
-  enabled: true
+transactionService:
+  enabled: false
   replicaCount: 1
   image:
-    repository: "flight-ops"
+    repository: "transaction-service"
     tag: ""
   service:
     type: ClusterIP
-    port: 8092
+    port: 8090
   resources:
     requests:
-      cpu: "150m"
-      memory: "512Mi"
+      cpu: "200m"
+      memory: "768Mi"
+      ephemeral-storage: "4Gi"
     limits:
       cpu: "1000m"
-      memory: "1024Mi"
-  # Flight lifecycle timing + generator (defaults in flight-ops application.yml).
-  # Override per-instance, e.g.:
-  #   env:
-  #     FLIGHT_LIFECYCLE_MIN_SECONDS: "10"
-  #     FLIGHT_GENERATOR_MAX_ACTIVE: "24"
+      memory: "1536Mi"
+      ephemeral-storage: "4Gi"
+  # Order fulfillment delays (placed -> packed -> shipped -> delivered)
+  fulfillment:
+    packedMinSeconds: 300
+    packedMaxSeconds: 7200
+    shippedMinSeconds: 300
+    shippedMaxSeconds: 7200
+    deliveredMinSeconds: 300
+    deliveredMaxSeconds: 7200
+  # Bill issuance configuration
+  billing:
+    quarterly:
+      enabled: true
+      intervalMs: 3600000
+      initialDelayMs: 60000
+      minAmountCents: 15000
+      maxAmountCents: 45000
+      dueDays: 45
+  # Fault injection
+  fault:
+    dbSlowdownEnabled: false
+    dbSlowdownDelayMs: 0
+    paymentFailEnabled: false
+    paymentFailRate: 0.0
   env: {}
 
 # ---------------------------------------------------------------------------
-# Passenger Service (Java / Spring Boot) — airport vertical
-# Passenger journey (check-in → security → boarding, optional bag steps) + board API.
-# Best-effort links each journey to a departing flight from flight-ops (FLIGHT_OPS_URL).
+# Journey Service (Java / Spring Boot)
+# Generic journey service merging flight-ops + passenger-service. Configurable
+# journey stages + position interpolation, used by the moving-map/entity-map
+# style home modules (industry.services.journey.stages).
+# Default OFF: only needed by industry configs that use entityType: journey (a
+# fleet/moving-map screen or home module) -- see AUTHORING_PROMPT.md Step 3b.
+# Those configs must set journeyService.enabled: true as a top-level override
+# (see helm/values-trucking.yaml for the pattern).
 # ---------------------------------------------------------------------------
-passengerService:
-  enabled: true
+journeyService:
+  enabled: false
   replicaCount: 1
   image:
-    repository: "passenger-service"
+    repository: "journey-service"
     tag: ""
   service:
     type: ClusterIP
     port: 8093
   resources:
     requests:
+      cpu: "200m"
+      memory: "768Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "1000m"
+      memory: "1536Mi"
+      ephemeral-storage: "4Gi"
+  # Journey lifecycle timing (min-max seconds per stage transition)
+  lifecycle:
+    enabled: true
+    minSeconds: 300
+    maxSeconds: 7200
+  # Journey/passenger generator (active-count targets)
+  generator:
+    enabled: true
+    maxActive: 24
+    passengerMaxActive: 60
+    bagProbability: 0.7
+    entityTypes: ["flight", "passenger"]
+    initialStatuses:
+      flight: "initiated"
+      passenger: "initiated"
+    # Named routes with map coordinates for entity types other than flight/
+    # passenger (e.g. "truck") -- see JourneyGeneratorProperties.RouteConfig.
+    # Empty by default; an industry overlay supplies its own to get a moving
+    # map purely through config.
+    routes: []
+  # Fault injection
+  fault:
+    failuresEnabled: false
+    failureStage: ""
+    failureRate: 0.0
+  env: {}
+
+# ---------------------------------------------------------------------------
+# News Ticker Service (Node.js)
+# Configurable headline pools per industry, served over REST for the ticker
+# home module.
+# Default OFF: the current `ticker` home module (frontends/*/src/components/home/
+# Ticker.jsx) is fully static/client-side and never calls this service's API --
+# verified zero callers. Left fully wired and toggleable (set enabled: true) for
+# when the ticker component is rebuilt to consume live data from here.
+# ---------------------------------------------------------------------------
+newsTickerService:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: "news-ticker-service"
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8095
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+      ephemeral-storage: "4Gi"
+  env: {}
+
+# ---------------------------------------------------------------------------
+# Weather Service (Node.js)
+# Configurable location/units per industry, served over REST for the weather
+# home module.
+# Default OFF: the current `weather-widget` home module (frontends/*/src/components/
+# home/WeatherWidget.jsx) is a seeded fake-forecast generator and never calls this
+# service's API -- verified zero callers. Left fully wired and toggleable (set
+# enabled: true) for when the widget is rebuilt to consume live data from here.
+# ---------------------------------------------------------------------------
+weatherService:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: "weather-service"
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8096
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+      ephemeral-storage: "4Gi"
+  env: {}
+
+# ---------------------------------------------------------------------------
+# Entity Engine (Java / Spring Boot) — generic-entity-engine initiative, Stage 2
+# Generic config-driven entity/lifecycle engine, driven entirely by
+# industry.entities (see above). One deployment for now, owning every entity
+# type in the mounted config; Stage 6/7 retrofits City/Airport by deploying
+# this same image twice (customer-entity-service, ops-entity-service), each
+# given a `serviceRole` matched against a `domain` on every entity in
+# industry.entities — see docs/regression-baseline-2026-07-23.md and the
+# project_generic_entity_engine memory for the full plan.
+# ---------------------------------------------------------------------------
+# Stage 6: replaced by customerEntityService + opsEntityService below.
+# Kept here as disabled so any existing tooling that references entityEngine.*
+# doesn't crash; will be removed in Stage 10 cleanup.
+entityEngine:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: "entity-engine"
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8094
+  # Blank -- this disabled legacy stub is meant to be the sole deployment if ever
+  # re-enabled, so it should own every entity type (no domain filtering), matching
+  # its original single-deployment design intent.
+  serviceRole: ""
+  resources:
+    requests:
       cpu: "150m"
       memory: "512Mi"
     limits:
       cpu: "1000m"
       memory: "1024Mi"
-  # Journey timing + generator (defaults in passenger-service application.yml).
-  # Override per-instance, e.g.:
-  #   env:
-  #     PASSENGER_JOURNEY_MIN_SECONDS: "10"
-  #     PASSENGER_GENERATOR_MAX_ACTIVE: "60"
-  #     PASSENGER_GENERATOR_BAG_PROBABILITY: "0.7"
+  env: {}
+
+# ---------------------------------------------------------------------------
+# Customer Entity Service — entity-engine image, customer-facing entity types
+# Owns: every industry.entities type with domain: customer (serviceRole below)
+# Calls: routing-service (for department assignment), ops-entity-service
+#        (to create linked work_order on service request submission)
+# ---------------------------------------------------------------------------
+customerEntityService:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: "entity-engine"
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8094
+  serviceRole: "customer"
+  resources:
+    requests:
+      cpu: "150m"
+      memory: "512Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "1000m"
+      memory: "1024Mi"
+      ephemeral-storage: "4Gi"
+  env: {}
+
+# ---------------------------------------------------------------------------
+# Ops Entity Service — entity-engine image, ops-facing entity types
+# Owns: every industry.entities type with domain: ops (serviceRole below)
+# Listens: any topic those types declare under triggers.kafka[] (KAFKA_TRIGGERS_ENABLED=true)
+# ---------------------------------------------------------------------------
+opsEntityService:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: "entity-engine"
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8094
+  serviceRole: "ops"
+  resources:
+    requests:
+      cpu: "150m"
+      memory: "512Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "1000m"
+      memory: "1024Mi"
+      ephemeral-storage: "4Gi"
+  env: {}
+
+# ---------------------------------------------------------------------------
+# Routing Service — stateless (category, zone) → department decision
+# Called internally by customer-entity-service via callService effect;
+# no public gateway route (internal-only). Reads ROUTING_MAP from
+# industry.routing (same shape as old service-dispatch RoutingEngine).
+# ---------------------------------------------------------------------------
+routingService:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: "routing-service"
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8095
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "256Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+      ephemeral-storage: "4Gi"
+  env: {}
+
+# ---------------------------------------------------------------------------
+# Movement Service (Go) — generic-entity-engine initiative, Stage 2
+# Fast, dedicated tick that computes/persists computed.position for entity
+# types that declare it, reading the same mounted entity-config as
+# entity-engine. Deliberately its own process/language — see
+# services/movement-service's package doc for why.
+# ---------------------------------------------------------------------------
+movementService:
+  enabled: true
+  image:
+    repository: "movement-service"
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8095
+  tickMs: 2000
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+      ephemeral-storage: "4Gi"
   env: {}
 
 # ---------------------------------------------------------------------------
@@ -482,9 +1677,11 @@ analyticsService:
     requests:
       cpu: "100m"
       memory: "256Mi"
+      ephemeral-storage: "4Gi"
     limits:
       cpu: "500m"
       memory: "512Mi"
+      ephemeral-storage: "4Gi"
   env: {}
 
 # ---------------------------------------------------------------------------
@@ -505,58 +1702,12 @@ aiService:
     requests:
       cpu: "200m"
       memory: "256Mi"
+      ephemeral-storage: "4Gi"
     limits:
       cpu: "1000m"
       memory: "1Gi"
+      ephemeral-storage: "4Gi"
   # Fault injection: simulated LLM latency (seconds)
-  faultInjection:
-    llmLatencyEnabled: false
-    llmLatencySeconds: 0
-  env: {}
-
-# ---------------------------------------------------------------------------
-# IoT Ingestion (Go + OTel SDK)
-# Receives OTLP/gRPC telemetry from IoT simulators; publishes to Kafka.
-# ---------------------------------------------------------------------------
-iotIngestion:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "iot-ingestion"
-    tag: ""
-  service:
-    type: ClusterIP
-    grpcPort: 4317
-    httpPort: 4318
-  resources:
-    requests:
-      cpu: "100m"
-      memory: "128Mi"
-    limits:
-      cpu: "500m"
-      memory: "512Mi"
-  env: {}
-
-# ---------------------------------------------------------------------------
-# Telemetry Processor (Python / FastAPI + OTel SDK)
-# Kafka consumer: processes IoT telemetry, detects anomalies, stores in PostgreSQL.
-# ---------------------------------------------------------------------------
-telemetryProcessor:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: "telemetry-processor"
-    tag: ""
-  resources:
-    requests:
-      cpu: "200m"
-      memory: "256Mi"
-    limits:
-      cpu: "1000m"
-      memory: "1Gi"
-  # Fault injection: allocate large in-memory buffers to simulate memory pressure
-  faultInjection:
-    memoryPressureEnabled: false
   env: {}
 
 # ---------------------------------------------------------------------------
@@ -576,9 +1727,11 @@ notificationService:
     requests:
       cpu: "100m"
       memory: "128Mi"
+      ephemeral-storage: "4Gi"
     limits:
       cpu: "500m"
       memory: "512Mi"
+      ephemeral-storage: "4Gi"
   env: {}
 
 # ---------------------------------------------------------------------------
@@ -606,31 +1759,20 @@ demoControlApi:
 
 # ---------------------------------------------------------------------------
 # IoT Simulator (Go + OTel SDK)
-# Simulates a dynamic fleet of IoT devices emitting OTLP telemetry.
-# Fleet size and anomalies are configurable at runtime via demo-control-api.
+# Generic, config-driven fake IoT device fleet: device types/counts/metrics/
+# hierarchy come entirely from industry.iot (see docs/industry-config.schema.json).
+# Emits OTLP metrics/logs straight to the shared otel-collector -- no separate
+# ingestion hop. Fleet size and fault gates are managed at runtime via
+# demo-control-api's /api/v1/demo-control/iot/* routes.
 # ---------------------------------------------------------------------------
 iotSimulator:
   enabled: true
   image:
     repository: "iot-simulator"
     tag: ""
-  fleet:
-    vehicles:
-      count: 30
-      # Interval between telemetry emissions per device
-      emitIntervalSeconds: 15
-      # Baseline probability that any given device emits an anomalous reading
-      anomalyProbability: 0.01
-    buildings:
-      count: 15
-      emitIntervalSeconds: 15
-      anomalyProbability: 0.01
-    machines:
-      count: 10
-      emitIntervalSeconds: 15
-      anomalyProbability: 0.01
-  # Target for OTLP telemetry (the iot-ingestion service)
-  otlpEndpoint: "http://iot-ingestion:4317"
+  service:
+    type: ClusterIP
+    port: 8088
   resources:
     requests:
       cpu: "200m"
@@ -663,7 +1805,11 @@ trafficBot:
       storePurchase: true
       payTax: true
       injectAnomaly: true  # auto-inject/clear IoT anomalies so incidents flow without an operator
-      chatbot: true   # low-weight (lowest journey weight) steady chat traffic so the llm-latency scenario has a `meridian.chat` baseline to deviate from; set false to avoid real LLM API cost
+      # Chat traffic makes REAL, PAID LLM API calls, so it's off by default. true
+      # sends low-weight steady chat on every deploy (a `meridian.chat` baseline for
+      # the llm-latency scenario). Demo Control's chat-traffic toggle turns it on
+      # just until the pod restarts.
+      chatbot: false
   resources:
     requests:
       cpu: "100m"
@@ -705,11 +1851,13 @@ publicPortal:
     tls: []
   resources:
     requests:
-      cpu: "50m"
-      memory: "64Mi"
-    limits:
-      cpu: "200m"
+      cpu: "100m"
       memory: "256Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+      ephemeral-storage: "4Gi"
 
 # ---------------------------------------------------------------------------
 # Ops Dashboard (React / Vite)
@@ -739,11 +1887,13 @@ opsDashboard:
     tls: []
   resources:
     requests:
-      cpu: "50m"
-      memory: "64Mi"
-    limits:
-      cpu: "200m"
+      cpu: "100m"
       memory: "256Mi"
+      ephemeral-storage: "4Gi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+      ephemeral-storage: "4Gi"
 
 # ---------------------------------------------------------------------------
 # Infrastructure: PostgreSQL (CloudNativePG operator)
@@ -753,6 +1903,24 @@ opsDashboard:
 # Cluster CR named "<release>-db" (e.g. meridian-a1b2-db) in its own namespace,
 # with services <release>-db-rw (read-write) / <release>-db-r (read-only).
 # The database name itself stays "meridian" — it is isolated per cluster/namespace.
+#
+# EKS DEPLOYMENT NOTES:
+# - Ensure EBS CSI driver is installed: https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
+# - Recommended storage class: "gp3" (best value) or "io2" (low-latency for high-IOPS workloads)
+# - Create storage class with WaitForFirstConsumer for AZ affinity:
+#   apiVersion: storage.k8s.io/v1
+#   kind: StorageClass
+#   metadata:
+#     name: gp3
+#   provisioner: ebs.csi.aws.com
+#   reclaimPolicy: Retain
+#   volumeBindingMode: WaitForFirstConsumer
+#   parameters:
+#     type: gp3
+#     encrypted: "true"
+# - PostgreSQL pods require persistent storage; without proper storage class, pods will
+#   remain in Pending state waiting for volume provisioning
+# - For production workloads, consider io2 with provisioned IOPS for consistent low-latency
 # ---------------------------------------------------------------------------
 postgresql:
   enabled: true
@@ -765,13 +1933,29 @@ postgresql:
     username: "meridian"
     # REQUIRED: change this before deploying
     password: "meridian-secret-change-me"
+    passwordExistingSecret: ""
+    passwordExistingSecretKey: ""
     database: "meridian"
   storage:
     size: "10Gi"
+    # Storage class name.
+    # Auto-detected by storage-class-job.yaml hook (runs before install):
+    #   - AWS (EKS): "meridian-gp3" (default) or "meridian-io2"
+    #   - GCP (GKE): "meridian-standard" (default) or "meridian-premium"
+    #   - Azure (AKS): "meridian-managed-premium" (default) or "meridian-managed-ssd"
+    # Override to use a custom storage class or cluster default (leave empty).
+    storageClassName: ""
+  # CNPG's default (100) is comfortably exceeded once every entity-related service
+  # (each ~10-connection HikariCP pool) coexists with an old pod generation during
+  # a rollout restart -- observed settling at 96/100 steady-state with only 8 Java
+  # services; Stage 6/7 add more. Bumped well ahead of that growth, not just to
+  # patch the current number.
+  parameters:
+    max_connections: "300"
   resources:
     requests:
       cpu: "250m"
-      memory: "256Mi"
+      memory: "384Mi"
     limits:
       cpu: "1000m"
       memory: "1Gi"
@@ -787,6 +1971,23 @@ postgresql:
 # with watchAnyNamespace=true (not per-instance). Each Meridian instance gets its
 # own single-node KRaft Kafka CR named "<release>" (e.g. meridian-a1b2) in its own
 # namespace, with bootstrap <release>-kafka-bootstrap:9092. Topics via KafkaTopic CRDs.
+#
+# EKS DEPLOYMENT NOTES:
+# - Ensure EBS CSI driver is installed: https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
+# - Recommended storage class: "gp3" (best value) or "io2" (low-latency)
+# - Create storage class with WaitForFirstConsumer for AZ affinity:
+#   apiVersion: storage.k8s.io/v1
+#   kind: StorageClass
+#   metadata:
+#     name: gp3
+#   provisioner: ebs.csi.aws.com
+#   reclaimPolicy: Retain
+#   volumeBindingMode: WaitForFirstConsumer
+#   parameters:
+#     type: gp3
+#     encrypted: "true"
+# - Kafka pods require persistent storage; without proper storage class, pods will
+#   remain in Pending state waiting for volume provisioning
 # ---------------------------------------------------------------------------
 kafka:
   enabled: true
@@ -798,6 +1999,13 @@ kafka:
   version: "4.2.0"
   storage:
     size: "8Gi"
+    # Storage class name.
+    # Auto-detected by storage-class-job.yaml hook (runs before install):
+    #   - AWS (EKS): "meridian-gp3" (default) or "meridian-io2"
+    #   - GCP (GKE): "meridian-standard" (default) or "meridian-premium"
+    #   - Azure (AKS): "meridian-managed-premium" (default) or "meridian-managed-ssd"
+    # Override to use a custom storage class or cluster default (leave empty).
+    storageClassName: ""
   resources:
     requests:
       cpu: "250m"
@@ -805,42 +2013,60 @@ kafka:
     limits:
       cpu: "1000m"
       memory: "2Gi"
+  # Node affinity for EKS — schedule Kafka pods on dedicated node group.
+  # Uncomment and customize for EKS production deployments.
+  # nodeAffinity:
+  #   requiredDuringSchedulingIgnoredDuringExecution:
+  #     nodeSelectorTerms:
+  #       - matchExpressions:
+  #           - key: node.kubernetes.io/instance-type
+  #             operator: In
+  #             values:
+  #               - r6i.xlarge
+  #               - r6i.2xlarge
+  # Topics are platform plumbing, never industry concepts. Every service reads its
+  # topic names from KAFKA_TOPIC_<KEY> env vars (KAFKA_TOPIC_ENTITY_EVENTS, ...),
+  # derived from these keys by the meridian.kafkaTopicEnv helper -- no topic name
+  # is hardcoded in service code or templates.
+  #   requires: <valuesKey>  -- provision only while .Values.<valuesKey>.enabled
+  # Topics named in the industry config (entities.<type>.triggers.kafka[].topic)
+  # are provisioned automatically with triggerTopicDefaults below.
   topics:
-    - name: iot.telemetry.raw
-      partitions: 3
-      replicationFactor: 1
-      config:
-        retention.ms: "86400000"
-    - name: iot.anomalies
-      partitions: 1
-      replicationFactor: 1
-      config:
-        retention.ms: "86400000"
-    - name: requests.events
+    # Entity lifecycle events. entity-engine publishes one per notify state
+    # (inbox copy rendered from the industry config); workflow-service publishes
+    # its lifecycle signals here too; notification-service consumes.
+    entityEvents:
+      name: entity.events
       partitions: 2
       replicationFactor: 1
       config:
         retention.ms: "604800000"
-    - name: notifications.outbound
-      partitions: 1
-      replicationFactor: 1
-      config:
-        retention.ms: "3600000"
-    - name: commerce.events
+    # identity.registered etc. from identity-service.
+    identityEvents:
+      name: identity.events
       partitions: 2
       replicationFactor: 1
       config:
         retention.ms: "604800000"
-    - name: citizens.events
+    transactionEvents:
+      name: transaction.events
+      requires: transactionService
       partitions: 2
       replicationFactor: 1
       config:
         retention.ms: "604800000"
-    - name: billing.events
+    journeyEvents:
+      name: journey.events
+      requires: journeyService
       partitions: 1
       replicationFactor: 1
       config:
         retention.ms: "604800000"
+  triggerTopicDefaults:
+    partitions: 1
+    replicationFactor: 1
+    config:
+      retention.ms: "86400000"
 
 # Strimzi operator: SHARED cluster-singleton, NOT a sub-chart of this release.
 # scripts/deploy.sh installs it once (release "strimzi" in namespace "strimzi-system")
@@ -856,6 +2082,10 @@ opentelemetry-collector:
   enabled: true
   mode: deployment
   replicaCount: 1
+  # Subchart pods can't use meridian.podAnnotations; mirrors
+  # global.autoscaler.preventScaleDownEviction (set false here too to turn it off).
+  podAnnotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
   image:
     repository: "otel/opentelemetry-collector-contrib"
   # Override config via external ConfigMap (see helm/templates/otel-configmap.yaml)
@@ -866,25 +2096,54 @@ opentelemetry-collector:
     requests:
       cpu: "100m"
       memory: "256Mi"
+      ephemeral-storage: "4Gi"
     limits:
       cpu: "500m"
-      memory: "1Gi"
+      memory: "2Gi"
+      ephemeral-storage: "4Gi"
 
 # ---------------------------------------------------------------------------
-# Infrastructure: Meridian log collector (DaemonSet) — OPT-IN FALLBACK, default OFF
-# Tails the meridian namespace's container stdout off each node via a hostPath
-# mount and ships it to Dynatrace over OTLP/HTTP. It was the original way to get
-# business-event logs into Grail under applicationMonitoring (no host OneAgent).
+# Infrastructure: BindPlane collector routing (OPTIONAL, default OFF, untested)
+# Dynatrace agreed to acquire BindPlane (April 2026) -- an OpenTelemetry
+# pipeline control plane. Its Collector distro is drop-in compatible with the
+# vanilla OTel collector (same receiver/processor/exporter model) and ships a
+# native `dynatrace_otlp` destination, optionally centrally managed by a
+# BindPlane OP server over OpAMP.
 #
-# PREFER the Dynatrace Kubernetes Log Module instead (spec.logMonitoring in the
-# DynaKube — see helm/templates/dynakube.yaml): it captures stdout natively, needs
-# no hostPath/root, and works on GKE Autopilot — which this DaemonSet does NOT
-# (Autopilot blocks hostPath volumes and root containers). Keep this disabled when
-# the Log Module is enabled, or logs get ingested twice. Only enable on a
-# hostPath-capable cluster (e.g. plain kind) that isn't running the Log Module.
+# When bindplane.enabled is true, helm/templates/otel-configmap.yaml swaps the
+# `otlp_http/dynatrace` exporter below for `dynatrace_otlp`. That exporter type
+# only exists in the Bindplane Collector image, not otel/opentelemetry-collector-
+# contrib -- so also point `opentelemetry-collector.image.repository`/`.tag`
+# above at a Bindplane collector build, and (if you want central fleet
+# management via a real BindPlane OP server rather than running this collector
+# standalone) set `opentelemetry-collector.extraEnvVars` to OPAMP_ENDPOINT /
+# OPAMP_SECRET_KEY. All of that -- plus the real environmentId/apiToken below --
+# goes in values-custom.yaml (see values-custom.yaml.example), never here.
+#
+# NOT tested end-to-end: this sandbox has no route to an external BindPlane
+# server. Validate from a cluster with real internet access (e.g. the GKE
+# instance) once you have real BindPlane credentials.
+# ---------------------------------------------------------------------------
+bindplane:
+  enabled: false
+  dynatrace:
+    environmentId: ""
+    apiToken: ""
+
+# ---------------------------------------------------------------------------
+# Infrastructure: Meridian log collector (DaemonSet) — DEFAULT ON for GKE Autopilot
+# Tails the meridian namespace's container stdout off each node via a read-only
+# /var/log/pods hostPath mount and ships JSON business-event logs to Dynatrace via
+# OTLP/HTTP. This is the working log pipeline on GKE Autopilot:
+#   - applicationMonitoring (code module) does NOT tail stdout
+#   - Dynatrace K8s Log Module (spec.logMonitoring) is blocked by Autopilot Warden
+#     (it needs DAC_READ_SEARCH + write-mode hostPath for /var/lib/docker/containers)
+#   - This DaemonSet runs non-root with /var/log/pods read-only — allowed by Autopilot
+# Disable on non-Dynatrace clusters (no otlpEndpoint) or if a host OneAgent DaemonSet
+# is already tailing logs to avoid double-ingest.
 # ---------------------------------------------------------------------------
 logCollector:
-  enabled: false
+  enabled: true
   image: "otel/opentelemetry-collector-contrib:0.114.0"
   resources:
     requests:

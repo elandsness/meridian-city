@@ -14,6 +14,8 @@ spec:
       app: notification-service
   template:
     metadata:
+      annotations:
+        {{- include "meridian.podAnnotations" . | nindent 8 }}
       labels:
         app: notification-service
         {{- include "meridian.labels" . | nindent 8 }}
@@ -30,6 +32,9 @@ spec:
             - name: OTEL_SERVICE_NAME
               value: "notification-service"
             {{- include "meridian.commonEnv" (dict "context" $) | nindent 12 }}
+            {{- with .Values.notificationService.env }}
+            {{- include "meridian.extraEnv" . | nindent 12 }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /health

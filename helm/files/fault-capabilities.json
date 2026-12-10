@@ -1,0 +1,20 @@
+{
+  "_comment": "Fault types each service's fault agent (libs/fault-agent) supports. Single source of truth for demo-control-api (mounted at FAULT_CAPABILITIES_PATH) and scripts/validate-industry-config.mjs. Must match what each agent advertises in GET /admin/faults -> capabilities; keep services/demo-control-api/src/failures/capabilities.js DEFAULT_CAPABILITIES identical (a test enforces it).",
+  "services": {
+    "api-gateway":             ["latency", "http_error", "exception", "memory_leak"],
+    "customer-entity-service": ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak", "business_exception"],
+    "ops-entity-service":      ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak", "business_exception"],
+    "identity-service":        ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak"],
+    "workflow-service":        ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak"],
+    "transaction-service":     ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak"],
+    "journey-service":         ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak"],
+    "routing-service":         ["latency", "http_error", "exception", "memory_leak"],
+    "analytics-service":       ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak"],
+    "ai-service":              ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak", "llm_latency"],
+    "notification-service":    ["latency", "http_error", "exception", "db_error", "db_unavailable", "memory_leak"],
+    "news-ticker-service":     ["latency", "http_error", "exception", "memory_leak"],
+    "weather-service":         ["latency", "http_error", "exception", "memory_leak"],
+    "movement-service":        ["latency", "http_error", "exception", "memory_leak"],
+    "iot-simulator":           ["latency", "http_error", "exception", "memory_leak", "iot_anomaly"]
+  }
+}

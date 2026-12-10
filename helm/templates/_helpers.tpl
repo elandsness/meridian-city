@@ -44,7 +44,26 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 app.kubernetes.io/part-of: meridian-city-platform
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
-app.kubernetes.io/version: {{ .Values.global.imageTag | quote }}
+app.kubernetes.io/version: {{ .Values.global.imageTag | trunc 63 | quote }}
+{{- end }}
+
+{{/*
+Pod-template annotations shared by every app workload. On GKE Autopilot the
+cluster autoscaler continuously consolidates nodes and evicts pods to do it
+("deleting pod for node scale down"); a demo then loses its entity services --
+slow JVM starts -- every few minutes and the portal goes blank. safe-to-evict
+"false" makes the autoscaler leave these pods (and so their node) alone. It does
+not block rollouts, `kubectl drain`, or GKE node upgrades. Trade-off: fewer
+consolidations, so possibly an extra node. Turn off with
+global.autoscaler.preventScaleDownEviction=false.
+Usage (under spec.template.metadata.annotations):
+  {{- include "meridian.podAnnotations" . | nindent 8 }}
+*/}}
+{{- define "meridian.podAnnotations" -}}
+{{- $as := .Values.global.autoscaler | default dict -}}
+{{- if or (not (hasKey $as "preventScaleDownEviction")) $as.preventScaleDownEviction -}}
+cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+{{- end }}
 {{- end }}
 
 {{/*
@@ -58,7 +77,7 @@ app.kubernetes.io/instance: {{ .context.Release.Name }}
 
 {{/*
 Construct the full image reference for a service.
-Usage: include "meridian.image" (dict "repository" .Values.citizenService.image.repository "tag" .Values.citizenService.image.tag "context" $)
+Usage: include "meridian.image" (dict "repository" .Values.identityService.image.repository "tag" .Values.identityService.image.tag "context" $)
 */}}
 {{- define "meridian.image" -}}
 {{- $registry := .context.Values.appImageRegistry -}}
@@ -90,6 +109,40 @@ global.namespace stays available as an explicit override.
 {{/* Strimzi bootstrap Service DNS name (<cluster>-kafka-bootstrap). */}}
 {{- define "meridian.kafkaBootstrap" -}}
 {{- printf "%s-kafka-bootstrap" (include "meridian.fullname" .) -}}
+{{- end }}
+
+{{/* One Strimzi KafkaTopic CR. Args: dict "topic" {name,partitions,replicationFactor,config} "context" $ */}}
+{{- define "meridian.kafkaTopicCR" -}}
+{{- $t := .topic -}}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: {{ $t.name | replace "." "-" | replace "_" "-" | lower }}
+  namespace: {{ include "meridian.namespace" .context }}
+  labels:
+    strimzi.io/cluster: {{ include "meridian.kafkaCluster" .context }}
+    {{- include "meridian.labels" .context | nindent 4 }}
+spec:
+  topicName: {{ $t.name }}
+  partitions: {{ $t.partitions | default 1 }}
+  replicas: {{ $t.replicationFactor | default 1 }}
+  {{- with $t.config }}
+  config:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+
+{{/*
+KAFKA_TOPIC_<KEY> env vars for every generic topic in .Values.kafka.topics
+(entityEvents -> KAFKA_TOPIC_ENTITY_EVENTS). Services read topic names only
+from these, so renaming a topic is a values change. Arg: the root context.
+*/}}
+{{- define "meridian.kafkaTopicEnv" -}}
+{{- range $key, $t := .Values.kafka.topics }}
+- name: KAFKA_TOPIC_{{ $key | snakecase | upper }}
+  value: {{ $t.name | quote }}
+{{- end }}
 {{- end }}
 
 {{/* CloudNativePG Cluster CR name. */}}
@@ -138,10 +191,75 @@ global.namespace stays available as an explicit override.
 {{- end }}
 
 {{/* bizevent provider stamped on every extracted business event
-     (default: <release>.city, e.g. meridian-a1b2.city). */}}
+     (default: <release>.<industry.id>, e.g. meridian-a1b2.airport; just
+     <release> if the industry config has no id). Never a fixed industry. */}}
 {{- define "meridian.dynatrace.eventProvider" -}}
-{{- .Values.dynatrace.businessConfig.eventProvider | default (printf "%s.city" (include "meridian.fullname" .)) -}}
+{{- $base := include "meridian.fullname" . -}}
+{{- $id := ((.Values.industry).id | default "") | toString | lower -}}
+{{- .Values.dynatrace.businessConfig.eventProvider | default (ternary (printf "%s.%s" $base $id) $base (ne $id "")) -}}
 {{- end }}
+
+
+{{/*
+Secret reference helpers.
+These resolve to either a user-provided existing secret or the chart-managed default.
+*/}}
+
+{{/* OpenAI API Key */}}
+{{- define "meridian.llmOpenaiSecretName" -}}
+{{- .Values.llm.openai.existingSecret | default (include "meridian.appSecret" .) -}}
+{{- end -}}
+{{- define "meridian.llmOpenaiSecretKey" -}}
+{{- .Values.llm.openai.existingSecretKey | default "llm-openai-api-key" -}}
+{{- end -}}
+
+{{/* Anthropic API Key */}}
+{{- define "meridian.llmAnthropicSecretName" -}}
+{{- .Values.llm.anthropic.existingSecret | default (include "meridian.appSecret" .) -}}
+{{- end -}}
+{{- define "meridian.llmAnthropicSecretKey" -}}
+{{- .Values.llm.anthropic.existingSecretKey | default "llm-anthropic-api-key" -}}
+{{- end -}}
+
+{{/* Auth Password */}}
+{{- define "meridian.authPasswordSecretName" -}}
+{{- .Values.auth.passwordExistingSecret | default (include "meridian.appSecret" .) -}}
+{{- end -}}
+{{- define "meridian.authPasswordSecretKey" -}}
+{{- .Values.auth.passwordExistingSecretKey | default "auth-password" -}}
+{{- end -}}
+
+{{/* Auth Demo API Key */}}
+{{- define "meridian.authDemoApiKeySecretName" -}}
+{{- .Values.auth.demoApiKeyExistingSecret | default (include "meridian.appSecret" .) -}}
+{{- end -}}
+{{- define "meridian.authDemoApiKeySecretKey" -}}
+{{- .Values.auth.demoApiKeyExistingSecretKey | default "demo-api-key" -}}
+{{- end -}}
+
+{{/* DB Password */}}
+{{- define "meridian.dbPasswordSecretName" -}}
+{{- .Values.postgresql.auth.passwordExistingSecret | default (include "meridian.appSecret" .) -}}
+{{- end -}}
+{{- define "meridian.dbPasswordSecretKey" -}}
+{{- .Values.postgresql.auth.passwordExistingSecretKey | default "db-password" -}}
+{{- end -}}
+
+{{/* Dynatrace API Token */}}
+{{- define "meridian.dynatraceApiTokenSecretName" -}}
+{{- .Values.dynatrace.apiTokenExistingSecret | default (include "meridian.dynatraceTokensSecret" .) -}}
+{{- end -}}
+{{- define "meridian.dynatraceApiTokenSecretKey" -}}
+{{- .Values.dynatrace.apiTokenExistingSecretKey | default "apiToken" -}}
+{{- end -}}
+
+{{/* Dynatrace Platform Token */}}
+{{- define "meridian.dynatracePlatformTokenSecretName" -}}
+{{- .Values.dynatrace.businessConfig.platformTokenExistingSecret | default (printf "%s-dt-business-config" (include "meridian.fullname" .)) -}}
+{{- end -}}
+{{- define "meridian.dynatracePlatformTokenSecretKey" -}}
+{{- .Values.dynatrace.businessConfig.platformTokenExistingSecretKey | default "platform-token" -}}
+{{- end -}}
 
 {{/*
 Common environment variables injected into every application service.
@@ -155,6 +273,7 @@ All identity coordinates are per-instance (see helpers above).
   value: "deployment.environment={{ include "meridian.dynatrace.deploymentEnvironment" .context }},k8s.cluster.name={{ include "meridian.dynatrace.clusterName" .context }},service.namespace={{ include "meridian.namespace" .context }}"
 - name: KAFKA_BOOTSTRAP_SERVERS
   value: "{{ include "meridian.kafkaBootstrap" .context }}:9092"
+{{ include "meridian.kafkaTopicEnv" .context | trim }}
 - name: DB_HOST
   value: "{{ include "meridian.dbRwService" .context }}"
 - name: DB_PORT
@@ -166,15 +285,15 @@ All identity coordinates are per-instance (see helpers above).
 - name: DB_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ include "meridian.appSecret" .context }}
-      key: db-password
+      name: {{ include "meridian.dbPasswordSecretName" .context }}
+      key: {{ include "meridian.dbPasswordSecretKey" .context }}
 {{- end }}
 
 {{/*
 Render a service's optional extra env map (.Values.<svc>.env) as container env entries.
 Lets operators tune per-service knobs (e.g. the lifecycle delay bands) from values.yaml
 without editing templates. Usage (after the commonEnv include):
-  {{- include "meridian.extraEnv" .Values.citizenService.env | nindent 12 }}
+  {{- include "meridian.extraEnv" .Values.identityService.env | nindent 12 }}
 */}}
 {{- define "meridian.extraEnv" -}}
 {{- range $k, $v := . }}
@@ -197,6 +316,13 @@ Usage (inside a pod spec, before containers:):
 {{- $bootstrap := include "meridian.kafkaBootstrap" . -}}
 - name: wait-for-kafka
   image: busybox:1.36
+  resources:
+    requests:
+      cpu: "10m"
+      memory: "32Mi"
+    limits:
+      cpu: "100m"
+      memory: "64Mi"
   command:
     - sh
     - -c
@@ -207,3 +333,71 @@ Usage (inside a pod spec, before containers:):
       done
       echo "Kafka ready."
 {{- end }}
+
+{{/*
+Init container that blocks until the CloudNativePG read-write Service accepts
+TCP connections. The Service exists (and resolves) as soon as the Cluster CR
+is applied, but the primary takes ~2-4 minutes to come up on a fresh install;
+until then connections are refused, Flyway fails at context start, and every
+DB-backed Java service CrashLoops a few times before settling.
+
+Usage (inside a pod spec's initContainers:):
+  {{- include "meridian.dbWaitInitContainer" . | nindent 8 }}
+*/}}
+{{- define "meridian.dbWaitInitContainer" -}}
+{{- $db := include "meridian.dbRwService" . -}}
+- name: wait-for-db
+  image: busybox:1.36
+  resources:
+    requests:
+      cpu: "10m"
+      memory: "32Mi"
+    limits:
+      cpu: "100m"
+      memory: "64Mi"
+  command:
+    - sh
+    - -c
+    - |
+      until nc -z {{ $db }} 5432; do
+        echo "Waiting for Postgres ({{ $db }}:5432)...";
+        sleep 3;
+      done
+      echo "Postgres ready."
+{{- end }}
+
+{{/*
+Fault-agent targets for demo-control-api's failure orchestrator: JSON
+{"<service>": "http://<service>:<port>"} for every ENABLED service that embeds
+the uniform fault agent (libs/fault-agent). Workload/Service names are plain
+(namespace-isolated). Keep in sync with helm/files/fault-capabilities.json.
+*/}}
+{{- define "meridian.faultTargets" -}}
+{{- $v := .Values -}}
+{{- $targets := dict -}}
+{{- $map := list
+      (list "api-gateway" $v.apiGateway)
+      (list "identity-service" $v.identityService)
+      (list "workflow-service" $v.workflowService)
+      (list "transaction-service" $v.transactionService)
+      (list "journey-service" $v.journeyService)
+      (list "news-ticker-service" $v.newsTickerService)
+      (list "weather-service" $v.weatherService)
+      (list "customer-entity-service" $v.customerEntityService)
+      (list "ops-entity-service" $v.opsEntityService)
+      (list "routing-service" $v.routingService)
+      (list "movement-service" $v.movementService)
+      (list "analytics-service" $v.analyticsService)
+      (list "ai-service" $v.aiService)
+      (list "notification-service" $v.notificationService)
+      (list "iot-simulator" $v.iotSimulator)
+-}}
+{{- range $map -}}
+{{- $name := index . 0 -}}
+{{- $svc := index . 1 -}}
+{{- if and $svc $svc.enabled -}}
+{{- $_ := set $targets $name (printf "http://%s:%v" $name $svc.service.port) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $targets -}}
+{{- end -}}
