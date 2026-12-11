@@ -69,6 +69,18 @@ class RouteResolver {
         requiresAuth: false,
       },
       {
+        // FR-9.3: admin-only demo-control paths get the role gate. Listed
+        // before the generic demo-control entry — resolve() takes the first
+        // prefix match, so the longer prefix must come first. The rewrite
+        // maps /api/v1/demo-control/admin/<x> -> demo-control /api/v1/admin/<x>.
+        prefix: '/api/v1/demo-control/admin',
+        target: config.DEMO_CONTROL_API_URL,
+        serviceName: 'demo-control',
+        requiresAuth: true,
+        requiresRole: 'admin',
+        rewritePrefix: '/api/v1/admin',
+      },
+      {
         prefix: '/api/v1/demo-control',
         target: config.DEMO_CONTROL_API_URL,
         serviceName: 'demo-control',
@@ -162,6 +174,9 @@ async function proxyRoutes (fastify, opts) {
 
       if (route.allowApiKey && config.DEMO_API_KEY && request.headers['x-demo-api-key'] === config.DEMO_API_KEY) {
         return
+      }
+      if (route.requiresRole) {
+        return fastify.authenticateAdmin(request, reply)
       }
       return fastify.authenticateOps(request, reply)
     },

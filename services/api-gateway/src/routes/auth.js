@@ -37,6 +37,40 @@ async function authRoutes (fastify, opts) {
       return reply.code(200).send({ token, user: { username, role: 'operator' } })
     }
 
+    // FR-9.4: the admin account is not the basic-auth operator above — its
+    // bcrypt hash lives in demo-control-api's database (one per install).
+    // Forward the credentials to demo-control's internal login endpoint and
+    // mint the admin JWT here: the `sv` claim carries the store's session
+    // version, so a password change/reset revokes outstanding admin sessions
+    // without a restart (FR-9.7).
+    if (username === config.ADMIN_USERNAME) {
+      try {
+        const res = await undiciRequest(`${config.DEMO_CONTROL_API_URL}/internal/admin/login`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+          headersTimeout: 5000,
+          bodyTimeout: 5000,
+        })
+        const text = await res.body.text()
+        if (res.statusCode === 400 || res.statusCode === 401) {
+          return reply.code(401).send({ error: 'Invalid credentials' })
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          request.log.error({ status: res.statusCode }, 'admin login upstream returned non-2xx')
+          return reply.code(502).send({ error: 'Admin authentication unavailable' })
+        }
+        let up = {}
+        try { up = JSON.parse(text) } catch (err) { request.log.error({ err: err.message }, 'admin login upstream returned malformed JSON') }
+        const sessionVersion = typeof up.session_version === 'number' ? up.session_version : 1
+        const token = fastify.jwt.sign({ sub: username, role: 'admin', sv: sessionVersion }, { expiresIn: '8h' })
+        return reply.code(200).send({ token, user: { username, role: 'admin', session_version: sessionVersion } })
+      } catch (err) {
+        request.log.error({ err: err.message }, 'admin login upstream failed')
+        return reply.code(502).send({ error: 'Authentication service unavailable' })
+      }
+    }
+
     const identityServiceUrl = config.IDENTITY_SERVICE_URL || config.CUSTOMER_ENTITY_SERVICE_URL || config.CITIZEN_SERVICE_URL
     try {
       const res = await undiciRequest(`${identityServiceUrl}/api/v1/auth/login`, {

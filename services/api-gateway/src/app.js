@@ -35,6 +35,10 @@ const config = {
   JWT_SECRET: process.env.JWT_SECRET || JWT_SECRET_DEFAULT,
   AUTH_USERNAME: process.env.AUTH_USERNAME || 'demo',
   AUTH_PASSWORD: process.env.AUTH_PASSWORD || 'dynatrace',
+  // FR-9.4: the admin account is not the basic-auth operator above — its
+  // bcrypt hash lives in demo-control-api's database (one per install). The
+  // login dispatcher forwards this username to demo-control's internal login.
+  ADMIN_USERNAME: process.env.ADMIN_USERNAME || 'admin',
   DEMO_API_KEY: process.env.DEMO_API_KEY || '',
   CITIZEN_SERVICE_URL: process.env.CITIZEN_SERVICE_URL || 'http://localhost:8081',
   SERVICE_DISPATCH_URL: process.env.SERVICE_DISPATCH_URL || 'http://localhost:8082',
@@ -123,4 +127,5 @@ async function start () {
   }
 }
 
-start()
+module.exports = { build, config }
+if (require.main === module) start()
