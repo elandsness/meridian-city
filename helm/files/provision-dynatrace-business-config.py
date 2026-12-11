@@ -36,6 +36,15 @@ Env:
   DT_LOG_NAMESPACE    k8s namespace the services run in (default: meridian)
   DT_INSTANCE_HASH    short per-instance hash, e.g. "a1b2" (default: "" = legacy single-instance)
   DT_ACTION           provision | delete   (default: provision)
+  DT_SCOPE            instance | industry   (default: instance). 'industry' runs the
+                       per-industry path (FR-2): Business Flows + Filter Segment +
+                       RUM frontend for ONE industry, named meridian(<hash>)-<id>.
+  DT_INDUSTRY_ID      required with DT_SCOPE=industry (the config's industry.id).
+  DT_INDUSTRY_CONFIG  JSON of the uploaded `industry:` block — same entities shape
+                       as DT_ENTITY_CONFIG, so flow derivation is reused verbatim.
+  DT_RUM_FRONTEND_IDS comma-separated frontend ids to delete (DT_SCOPE=industry
+                       delete path): RUM frontends cannot be listed (collection GET
+                       is 405), so ids must come from the industry records.
   DT_ENTITY_CONFIG    JSON industry.entities block (generic-entity-engine initiative, Stage 5) --
                        the SAME payload entity-engine/movement-service read. Each entity type's
                        own Business Flow spec (steps/correlation/KPI) is DERIVED from its
@@ -63,6 +72,11 @@ TOKEN = os.environ["DT_PLATFORM_TOKEN"]
 NAMESPACE = os.environ.get("DT_LOG_NAMESPACE", "meridian")
 HASH = os.environ.get("DT_INSTANCE_HASH", "").strip()
 ACTION = os.environ.get("DT_ACTION", "provision").strip().lower()
+# FR-2.4: DT_SCOPE=industry runs the per-industry path (Business Flows + Filter
+# Segment + RUM frontend for ONE industry, config passed as JSON env); the
+# default 'instance' keeps today's install-time behaviour.
+SCOPE = os.environ.get("DT_SCOPE", "instance").strip().lower()
+INDUSTRY_ID = os.environ.get("DT_INDUSTRY_ID", "").strip()
 BASE = APPS + "/platform/classic/environment-api/v2/settings"
 
 
@@ -86,6 +100,9 @@ FLOW_LABELS = _load_json_env("DT_FLOW_LABELS")      # {flow key: Business Flow d
 #   - Array of full flow definitions: [{key, name, correlationID, kpiLabel, kpi, kpiCalculation, kpiEventName, steps}, ...]
 FLOW_KEYS_OR_SPECS = _load_json_env("DT_FLOWS")      # [flow key | flow spec, ...]
 ENTITY_CONFIG = _load_json_env("DT_ENTITY_CONFIG")  # {entity type id: {fields,states,transitions,...}}
+# Industry scope: the uploaded config's `industry:` block as JSON (FR-2.4) —
+# same entities shape as DT_ENTITY_CONFIG, so the derivation below is reused.
+INDUSTRY_CONFIG = _load_json_env("DT_INDUSTRY_CONFIG")  # {industry block: {...entities...}}
 FLOWS_CONFIG = _load_json_env("DT_FLOWS_CONFIG")      # {flow_id: {entityType, stages}}
 
 # Per-instance identity. With a hash, every name carries it so concurrent installs
@@ -126,6 +143,26 @@ _SEED_PREFIX = (HASH + "/") if HASH else ""
 def api(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + TOKEN)
+    if data:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req) as r:
+            raw = r.read().decode()
+            return r.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode()
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, raw
+
+
+def platform_api(method, path, body=None):
+    """Platform API (Grail filter-segments, RUM frontends) — a different base
+    than the classic settings objects api() targets. Same bearer token."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(APPS + "/platform" + path, data=data, method=method)
     req.add_header("Authorization", "Bearer " + TOKEN)
     if data:
         req.add_header("Content-Type", "application/json")
@@ -330,14 +367,15 @@ def _error_events_from(state_id, entity_type, states, transitions):
             if t.get("from") == state_id and states.get(t["to"], {}).get("isError")]
 
 
-def derive_flow_specs_from_entity_config():
+def derive_flow_specs_from_entity_config(entity_config=None):
     """One Business Flow spec per entity type in DT_ENTITY_CONFIG, structurally
     identical in shape to a hand-written FLOW_SPECS entry -- states/transitions/
     isKpi/isError fully describe a flow's steps/correlation/KPI, so nothing here
     is entity-type-specific. Skips any entity type with no `states`/`initial`
     (nothing to build a flow from)."""
+    source = ENTITY_CONFIG if entity_config is None else entity_config
     specs = []
-    for entity_type, definition in sorted(ENTITY_CONFIG.items()):
+    for entity_type, definition in sorted(source.items()):
         states = definition.get("states") or {}
         transitions = definition.get("transitions") or []
         initial = definition.get("initial")
@@ -457,19 +495,23 @@ _CUSTOM_ACTIVE = _custom_flow_specs_from_env()
 ACTIVE_FLOW_SPECS = _LEGACY_ACTIVE + _DERIVED_ACTIVE + _CUSTOM_ACTIVE
 
 
-def _event(event_type, is_error=False):
-    return {"id": "provider:%s-event:%s" % (PROVIDER, event_type), "name": event_type,
-            "provider": PROVIDER, "isError": is_error, "isDisabled": False}
+def _event(event_type, is_error=False, provider=None):
+    provider = PROVIDER if provider is None else provider
+    return {"id": "provider:%s-event:%s" % (provider, event_type), "name": event_type,
+            "provider": provider, "isError": is_error, "isDisabled": False}
 
 
-def flow_value(spec):
+def flow_value(spec, title_prefix=None, provider=None, seed_prefix=None):
+    title_prefix = FLOW_TITLE_PREFIX if title_prefix is None else title_prefix
+    provider = PROVIDER if provider is None else provider
+    seed_prefix = _SEED_PREFIX if seed_prefix is None else seed_prefix
     steps, ids = [], []
     for i, step_spec in enumerate(spec.get("steps", [])):
         name, event_type = step_spec[0], step_spec[1]
         error_types = step_spec[2] if len(step_spec) > 2 else []
-        sid = str(uuid.uuid5(_NS, _SEED_PREFIX + spec.get("key", "unknown") + "/" + name))
+        sid = str(uuid.uuid5(_NS, seed_prefix + spec.get("key", "unknown") + "/" + name))
         ids.append(sid)
-        events = [_event(event_type)] + [_event(et, is_error=True) for et in error_types]
+        events = [_event(event_type, provider=provider)] + [_event(et, is_error=True, provider=provider) for et in error_types]
         step = {"name": name, "id": sid, "events": events}
         if i == 0:
             step["isRoot"] = True
@@ -477,12 +519,12 @@ def flow_value(spec):
     connections = [{"id": "%s__%s" % (a, b), "source": a, "target": b}
                    for a, b in zip(ids, ids[1:])]
     return {
-        "name": FLOW_TITLE_PREFIX + FLOW_LABELS.get(spec.get("key", ""), spec.get("name", "Unknown Flow")), "version": 1, "steps": steps, "connections": connections,
+        "name": title_prefix + FLOW_LABELS.get(spec.get("key", ""), spec.get("name", "Unknown Flow")), "version": 1, "steps": steps, "connections": connections,
         "correlationID": spec.get("correlationID", "unknown"), "analysisType": "conversion",
         "analysisCustomLabel": "Conversions", "isSmartscapeTopologyEnabled": False,
         "isDefaultQueryLimitIgnored": False, "kpiLabel": spec.get("kpiLabel", "Unknown KPI"),
         "kpi": spec.get("kpi", "unknown"), "kpiCalculation": spec.get("kpiCalculation", "lastEvent"),
-        "kpiEvent": {"name": spec.get("kpiEventName", "unknown"), "provider": PROVIDER},
+        "kpiEvent": {"name": spec.get("kpiEventName", "unknown"), "provider": provider},
     }
 
 
@@ -667,10 +709,245 @@ def deprovision():
 
     deprovision_service_names()
 
+    # FR-2.7/AC-8: industry-scoped objects for this instance's hash too,
+    # matched by key (no database).
+    deprovision_industry_objects()
+
+    print("Done.")
+
+
+# --------------------------------------------------------------------------- #
+# 6. Industry scope (FR-2) — per-industry Business Flows, Filter Segment and
+#    RUM frontend, run as Jobs that demo-control-api starts (FR-2.4). Every
+#    object is named meridian(<hash>)-<industry_id>[-suffix] (FR-2.10) so an
+#    industry's objects are findable and deletable by key without a database
+#    (FR-2.7). The industry config arrives as DT_INDUSTRY_CONFIG JSON (the
+#    uploaded `industry:` block; same entities shape as DT_ENTITY_CONFIG, so
+#    the derivation is reused). Provider is meridian-<hash>.<industry_id>
+#    (FR-2.1/FR-2.2) — the per-industry key flows are matched on.
+# --------------------------------------------------------------------------- #
+def _industry_flow_prefix():
+    return "meridian(%s)-%s-" % (HASH, INDUSTRY_ID)
+
+
+def _industry_object_name():
+    return "meridian(%s)-%s" % (HASH, INDUSTRY_ID)
+
+
+def _industry_provider():
+    return "meridian-%s.%s" % (HASH, INDUSTRY_ID)
+
+
+def build_filter_ast(key, value):
+    """Stringified JSON AST for `key = 'value'` — the Filter Segments API
+    requires the FilterField syntax tree, not DQL (plain DQL yields 400
+    "malformed"). Shape mirrors the Phase 0 write probe / SDK docs."""
+    dql = "%s = '%s'" % (key, value)
+    return json.dumps({
+        "type": "Group",
+        "range": {"from": 0, "to": len(dql)},
+        "logicalOperator": "AND",
+        "explicit": False,
+        "children": [{
+            "type": "Statement",
+            "range": {"from": 0, "to": len(dql)},
+            "key": {"type": "Key", "textValue": key, "value": key,
+                    "range": {"from": 0, "to": len(key)}},
+            "operator": {"type": "ComparisonOperator", "textValue": "=",
+                         "value": "=", "range": {"from": len(key) + 1, "to": len(key) + 2}},
+            "value": {"type": "String", "textValue": json.dumps(value),
+                      "value": value, "range": {"from": len(key) + 3, "to": len(dql)},
+                      "isEscaped": True},
+        }],
+    }, separators=(",", ":"))
+
+
+def industry_segment_filter():
+    """The industry field under BOTH names it appears in: spans carry
+    request_attribute.meridian.industry (OneAgent request attribute), logs and
+    business events carry meridian.industry (pipeline fieldsAdd). OR-combined;
+    dataObject _all_data_object applies it to every data object. Phase 0 proved
+    each field filters its own objects; FR-2.3's namespace and RUM-frontend
+    conditions need empirical probing first (open question) and are deliberately
+    not guessed here."""
+    def statement(key):
+        return {
+            "type": "Statement",
+            "range": {"from": 0, "to": len(key) + 3},
+            "key": {"type": "Key", "textValue": key, "value": key,
+                    "range": {"from": 0, "to": len(key)}},
+            "operator": {"type": "ComparisonOperator", "textValue": "=",
+                         "value": "=", "range": {"from": len(key) + 1, "to": len(key) + 2}},
+            "value": {"type": "String", "textValue": json.dumps(INDUSTRY_ID),
+                      "value": INDUSTRY_ID, "range": {"from": len(key) + 3, "to": len(key) + 3},
+                      "isEscaped": True},
+        }
+    return json.dumps({
+        "type": "Group",
+        "range": {"from": 0, "to": 10},
+        "logicalOperator": "OR",
+        "explicit": False,
+        "children": [statement("request_attribute.meridian.industry"),
+                     statement("meridian.industry")],
+    }, separators=(",", ":"))
+
+
+def list_filter_segments():
+    status, body = platform_api("GET", "/storage/filter-segments/v1/filter-segments")
+    if status != 200:
+        sys.exit("FATAL: list filter-segments failed: %s %s" % (status, body))
+    return body.get("filterSegments", []) if isinstance(body, dict) else []
+
+
+def provision_industry_segment():
+    """FR-2.3: one shared Segment per industry, named meridian(<hash>)-<id>.
+    Segment names are unique per environment, so re-running removes the old one
+    first (create-or-recreate; the update endpoint is not confirmed — open
+    question)."""
+    name = _industry_object_name()
+    for existing in list_filter_segments():
+        if existing.get("name") == name:
+            uid = existing.get("uid") or existing.get("id")
+            status, body = platform_api("DELETE", "/storage/filter-segments/v1/filter-segments/%s" % uid)
+            if status not in (200, 204, 404):
+                sys.exit("FATAL: delete stale segment %s failed: %s %s" % (uid, status, body))
+            print("  deleted stale segment %s (%s)" % (name, uid))
+    payload = {
+        "name": name,
+        "isPublic": True,
+        "description": "Meridian industry segment: %s (instance %s)" % (INDUSTRY_ID, HASH),
+        "includes": [{"dataObject": "_all_data_object", "filter": industry_segment_filter()}],
+    }
+    status, body = platform_api("POST", "/storage/filter-segments/v1/filter-segments", payload)
+    if status not in (200, 201):
+        sys.exit("FATAL: create segment %s failed: %s %s" % (name, status, body))
+    uid = body.get("uid") if isinstance(body, dict) else None
+    print("  created segment %s%s" % (name, (" -> " + str(uid)) if uid else ""))
+
+
+def provision_industry_rum_frontend():
+    """FR-2.9: one agentless RUM frontend per industry, named
+    meridian(<hash>)-<id>. frontendName must be unique across the environment
+    and an immediate re-create under the same name returned 400 in Phase 0 —
+    so on 400 we warn and keep the existing frontend instead of failing the
+    upload (open question: delayed name reuse vs in-place update)."""
+    frontend_name = _industry_object_name()
+    payload = {
+        "displayName": "Meridian %s %s" % (HASH, INDUSTRY_ID),
+        "frontendName": frontend_name,
+        "type": "WEB_AGENTLESS",
+        "enableRum": True,
+    }
+    status, body = platform_api("POST", "/rum/v1/frontends", payload)
+    if status in (200, 201):
+        fid = None
+        if isinstance(body, dict):
+            fid = body.get("frontendId") or body.get("id") or body.get("entityId")
+        print("  created RUM frontend %s%s" % (frontend_name, (" -> " + str(fid)) if fid else ""))
+        return fid
+    if status == 400:
+        print("  WARN: RUM frontend %s already exists (frontendName must be unique) — keeping the existing one" % frontend_name)
+        return None
+    print("  WARN: RUM frontend create %s failed: %s %s" % (frontend_name, status, body))
+    return None
+
+
+def deprovision_industry_objects():
+    """Remove industry-scoped objects by key — no database (FR-2.7). With
+    DT_INDUSTRY_ID set: only that industry (flows matched on their exact
+    per-industry provider, so a slug that is a prefix of another slug —
+    'airport' vs 'airport-x' — can never over-delete). Unset (the instance
+    uninstall sweep): every industry object of this instance's hash."""
+    removed_flows = 0
+    for o in list_objects(FLOW_SCHEMA):
+        value = o.get("value") or {}
+        nm = value.get("name", "")
+        if INDUSTRY_ID:
+            match = (value.get("kpiEvent") or {}).get("provider") == _industry_provider()
+        else:
+            match = nm.startswith("meridian(%s)-" % HASH)
+        if match:
+            delete_object(FLOW_SCHEMA, o["objectId"])
+            removed_flows += 1
+    print("  removed %d industry Business Flow(s)" % removed_flows)
+
+    removed_segs = 0
+    for s in list_filter_segments():
+        nm = s.get("name", "")
+        if INDUSTRY_ID:
+            match = nm == _industry_object_name()
+        else:
+            match = nm.startswith("meridian(%s)-" % HASH)
+        if match:
+            uid = s.get("uid") or s.get("id")
+            status, body = platform_api("DELETE", "/storage/filter-segments/v1/filter-segments/%s" % uid)
+            if status in (200, 204, 404):
+                removed_segs += 1
+            else:
+                print("  WARN: delete segment %s failed: %s %s" % (uid, status, body))
+    print("  removed %d Filter Segment(s)" % removed_segs)
+
+    # RUM frontends cannot be listed (the collection GET is 405 — Phase 0), so
+    # their ids must be supplied (DT_RUM_FRONTEND_IDS, comma-separated); the
+    # industry records hold them. Without ids we warn rather than guess.
+    ids = [x.strip() for x in os.environ.get("DT_RUM_FRONTEND_IDS", "").split(",") if x.strip()]
+    for fid in ids:
+        status, body = platform_api("DELETE", "/rum/v1/frontends/%s" % fid)
+        if status in (200, 204, 404):
+            print("  deleted RUM frontend %s" % fid)
+        else:
+            print("  WARN: delete RUM frontend %s failed: %s %s" % (fid, status, body))
+    if not ids:
+        print("  WARN: no DT_RUM_FRONTEND_IDS supplied — RUM frontends for this scope may remain (open question: list mechanism)")
+
+
+def provision_industry():
+    if not INDUSTRY_ID:
+        sys.exit("FATAL: DT_SCOPE=industry requires DT_INDUSTRY_ID")
+    if not HASH:
+        sys.exit("FATAL: DT_SCOPE=industry requires DT_INSTANCE_HASH")
+    provider = _industry_provider()
+    print("Provisioning industry scope (industry=%s, instance=%s, provider=%s)"
+          % (INDUSTRY_ID, HASH, provider))
+    entity_config = INDUSTRY_CONFIG.get("entities") or {}
+    specs = derive_flow_specs_from_entity_config(entity_config)
+    title_prefix = _industry_flow_prefix()
+    seed_prefix = "%s/%s/" % (HASH, INDUSTRY_ID)
+    wanted = set()
+    for spec in specs:
+        value = flow_value(spec, title_prefix=title_prefix, provider=provider, seed_prefix=seed_prefix)
+        wanted.add(value["name"])
+        upsert(FLOW_SCHEMA, value, lambda v, name=value["name"]: v.get("name") == name)
+    # FR-2.6: drop this industry's stale flows (relabelled/removed entities).
+    # Matched on the per-industry provider — the exact (hash, industry_id) key.
+    for o in list_objects(FLOW_SCHEMA):
+        value = o.get("value") or {}
+        if (value.get("kpiEvent") or {}).get("provider") == provider and value.get("name") not in wanted:
+            delete_object(FLOW_SCHEMA, o["objectId"])
+    provision_industry_segment()
+    provision_industry_rum_frontend()
+    print("Done.")
+
+
+def deprovision_industry():
+    if not INDUSTRY_ID:
+        sys.exit("FATAL: DT_SCOPE=industry requires DT_INDUSTRY_ID")
+    print("Deprovisioning industry scope (industry=%s, instance=%s)" % (INDUSTRY_ID, HASH))
+    deprovision_industry_objects()
     print("Done.")
 
 
 def main():
+    if SCOPE not in ("instance", "industry"):
+        sys.exit("FATAL: unknown DT_SCOPE=%r (expected instance|industry)" % SCOPE)
+    if SCOPE == "industry":
+        if ACTION == "delete":
+            deprovision_industry()
+        elif ACTION == "provision":
+            provision_industry()
+        else:
+            sys.exit("FATAL: unknown DT_ACTION=%r (expected provision|delete)" % ACTION)
+        return
     if ACTION == "delete":
         deprovision()
     elif ACTION == "provision":
