@@ -20,6 +20,41 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)/helm"
 DYNATRACE_NAMESPACE="dynatrace"
 
+# FR-9.2: initial admin password — at least 20 characters, stored in the SAME
+# per-install Secret as the signing secret (key admin-password), never in Helm
+# values (release history). Create-if-missing / preserve-if-exist per key:
+# re-runs and upgrades never regenerate it. Sets ADMIN_PW_GENERATED/ADMIN_PW_VALUE
+# for the end-of-deploy print (FR-9.2: printed once on the generating run).
+ADMIN_PW_GENERATED=0
+ADMIN_PW_VALUE=
+ensure_admin_credentials() {
+  local secret_name="${RELEASE_NAME}-signing-secret"
+  local existing
+  existing=$(kubectl get secret "$secret_name" -n "$NAMESPACE" -o jsonpath='{.data.admin-password}' 2>/dev/null || true)
+  if [[ -n "$existing" ]]; then
+    info "Admin password present in ${secret_name} — preserving across this deploy."
+    return 0
+  fi
+  local pw tmp
+  pw=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  tmp=$(mktemp)
+  printf '%s' "$pw" > "$tmp"
+  # The password only ever exists in the 0600 temp file — never in argv (process
+  # listings) and never in shell history. The dry-run|apply merge adds the new
+  # key to the existing Secret without touching jwt-secret.
+  if kubectl create secret generic "$secret_name" -n "$NAMESPACE" \
+      --from-file=admin-password="$tmp" --dry-run=client -o yaml | kubectl apply -f -; then
+    ADMIN_PW_GENERATED=1
+    ADMIN_PW_VALUE="$pw"
+    success "Generated the initial admin password (48 hex chars) into ${secret_name}/admin-password."
+  else
+    error "Failed to add admin-password to ${secret_name}."
+    rm -f "$tmp"
+    exit 1
+  fi
+  rm -f "$tmp"
+}
+
 # ---------------------------------------------------------------------------
 # Shared cluster-singleton operators — installed ONCE, reused by every instance.
 # Override the namespaces/release names via env if your cluster already hosts them.
@@ -418,6 +453,9 @@ install_or_upgrade() {
   # pods roll — without it they fail-fast by design (AC-12). Create-if-missing /
   # preserve-if-exist; never stored in Helm values (release history).
   ensure_signing_secret
+  # FR-9.2: the initial admin password lives in the same Secret; same
+  # create-if-missing / preserve-if-exist semantics, printed once at the end.
+  ensure_admin_credentials
 
   # Ensure Dynatrace operator namespace exists (needed by DynaKube CR)
   if ! kubectl get namespace "$DYNATRACE_NAMESPACE" &>/dev/null; then
@@ -673,6 +711,21 @@ install_or_upgrade() {
   # If the local LLM provider is selected, the chart deployed Ollama above —
   # pull the configured model into it now that the pods have settled.
   ensure_local_llm_model
+
+  # FR-9.2/AC-12: print the admin credentials at the end of the deploy. The
+  # password itself is printed only on the run that generated it; a preserved
+  # password is never re-printed (the re-read command always works).
+  if [[ "${ADMIN_PW_GENERATED:-0}" == "1" ]]; then
+    echo ""
+    success "Admin account initialized (one admin per install):"
+    echo "  username:   admin"
+    echo "  password:   ${ADMIN_PW_VALUE}"
+    echo "  read again: kubectl get secret ${RELEASE_NAME}-signing-secret -n ${NAMESPACE} -o jsonpath='{.data.admin-password}' | base64 --decode"
+    echo ""
+    info "After a password change in the Admin area the Secret holds only the INITIAL"
+    info "password; scripts/reset-admin-password.sh sets a new one without the old."
+    echo ""
+  fi
 
   port_forward background
 }

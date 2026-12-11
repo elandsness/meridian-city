@@ -57,6 +57,12 @@ spec:
                 secretKeyRef:
                   name: {{ include "meridian.jwtSecretName" . }}
                   key: {{ include "meridian.jwtSecretKey" . }}
+            # FR-9.10: trust proxy headers so the admin-login rate limiter's
+            # request.ip is the real client behind the ingress, not the load
+            # balancer's address (one shared bucket would let anyone lock the
+            # admin out of every install).
+            - name: TRUST_PROXY
+              value: "true"
             - name: CITIZEN_SERVICE_URL
               value: "http://citizen-service:8081"
             - name: SERVICE_DISPATCH_URL

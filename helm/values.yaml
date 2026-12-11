@@ -1258,6 +1258,13 @@ auth:
   # The only reason to set these two is a bring-your-own signing secret.
   jwtSecretExistingSecret: ""
   jwtSecretExistingSecretKey: ""
+  # FR-9.2: the initial admin password — deploy.sh generates it into the SAME
+  # per-install Secret as the signing secret (key admin-password) and never
+  # puts it in Helm values. The only reason to set these two is a bring-your-own
+  # admin credential (e.g. an external secret store). Empty = use the
+  # deploy.sh-managed Secret.
+  adminPasswordExistingSecret: ""
+  adminPasswordExistingSecretKey: ""
 
 # ---------------------------------------------------------------------------
 # API Gateway (Node.js / Fastify)
@@ -1747,6 +1754,16 @@ notificationService:
 # REST API backing the ops dashboard demo control panel.
 # Manages fault injection, fleet sizing, and scenario triggers.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Demo Config Manager (FR-1): runtime industry configs uploaded through the
+# ops-dashboard Admin area live in demo-control-api's Postgres schema, NOT in
+# this file. These values only tune the upload policy.
+# ---------------------------------------------------------------------------
+demoConfig:
+  # FR-1.4: cap on simultaneously loaded industry configs; uploading past it
+  # answers 409 until one is removed.
+  maxIndustries: 5
+
 demoControlApi:
   enabled: true
   replicaCount: 1

@@ -45,6 +45,21 @@ spec:
               value: {{ include "meridian.namespace" . | quote }}
             - name: INDUSTRY_CONFIG_PATH
               value: "/etc/meridian/industry-config/config.json"
+            # FR-9.1/FR-9.2: verify admin JWTs and seed the admin account from
+            # the per-install Secret (deploy.sh generates it; never in values).
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.jwtSecretName" . }}
+                  key: {{ include "meridian.jwtSecretKey" . }}
+            - name: ADMIN_INITIAL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.adminPasswordSecretName" . }}
+                  key: {{ include "meridian.adminPasswordKey" . }}
+            # FR-1.4: cap on loaded industry configs (409 when reached).
+            - name: MAX_INDUSTRIES
+              value: {{ .Values.demoConfig.maxIndustries | default 5 | quote }}
             # Failure orchestrator: fault-agent targets (enabled services only) and
             # the capability matrix. The per-service *_URL vars below are fallbacks
             # and serve the non-fault routes (fleet, traffic, command center).
