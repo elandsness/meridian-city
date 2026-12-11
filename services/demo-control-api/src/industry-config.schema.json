@@ -1,0 +1,831 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Meridian Semantic Industry Config",
+  "type": "object",
+  "required": [
+    "version",
+    "company",
+    "theme",
+    "screens"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "primaryFlow": {
+      "type": "string"
+    },
+    "company": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "short": {
+          "type": "string"
+        },
+        "tagline": {
+          "type": "string"
+        },
+        "assistant": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "persona": {
+              "type": "string"
+            },
+            "supportPhone": {
+              "type": "string"
+            },
+            "systemPrompt": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "theme": {
+      "type": "object",
+      "required": [
+        "colors"
+      ],
+      "properties": {
+        "colors": {
+          "type": "object",
+          "required": [
+            "brand",
+            "accent"
+          ],
+          "properties": {
+            "brand": {
+              "$ref": "#/definitions/hexColor"
+            },
+            "brandDeep": {
+              "$ref": "#/definitions/hexColor"
+            },
+            "brandSoft": {
+              "$ref": "#/definitions/hexColor"
+            },
+            "brandTint": {
+              "$ref": "#/definitions/hexColor"
+            },
+            "accent": {
+              "$ref": "#/definitions/hexColor"
+            },
+            "accentSoft": {
+              "$ref": "#/definitions/hexColor"
+            },
+            "accentInk": {
+              "$ref": "#/definitions/hexColor"
+            }
+          }
+        },
+        "logo": {
+          "type": "string"
+        },
+        "favicon": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string",
+          "description": "Optional single emoji representing the industry (e.g. \"🚚\" for trucking). Rendered centered in a brand-colored, accent-ringed circle by the branding-provisioner Job and used as the default logo/favicon. Omit for the generic chevron mark."
+        }
+      }
+    },
+    "terminology": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "properties": {
+        "requestCategories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "iotZonePositions": {
+          "type": "object",
+          "description": "Cluster centers for a `status-map` screen with `clusterBy: zone` (Rule P3): maps each zone id (the `zones` declared on an iot deviceType) to an {x, y} point in the map's viewBox. A status-map screen may instead carry its own `zonePositions` prop, which takes precedence.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    "screens": {
+      "type": "object",
+      "description": "Public-portal screen composition. ops-dashboard is a fixed Command Center + Demo Control app and no longer reads a `screens.ops` list.",
+      "properties": {
+        "public": {
+          "$ref": "#/definitions/screenList"
+        },
+        "disabled": {
+          "$ref": "#/definitions/screenList"
+        }
+      }
+    },
+    "home": {
+      "type": "object",
+      "description": "Public-portal home-page module composition. ops-dashboard is a fixed Command Center + Demo Control app and no longer reads a `home.ops` list.",
+      "properties": {
+        "public": {
+          "$ref": "#/definitions/screenList"
+        }
+      }
+    },
+    "store": {
+      "type": "object",
+      "description": "Public-portal Store screen. The cart lives in the browser; checkout creates one instance of `entity` (items, total_cents, item_count, owner_id) and fires its \"Checkout\" user action, so the order lifecycle is that entity's states/transitions.",
+      "properties": {
+        "title": { "type": "string", "description": "Page heading and nav label." },
+        "tagline": { "type": "string" },
+        "entity": { "type": "string", "default": "cart", "description": "Entity type an order is created as. Needs a userTriggerable transition labelled \"Checkout\" out of its initial state and fields total_cents, item_count and items (type list)." },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "price_cents"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "description": { "type": "string" },
+              "price_cents": { "type": "integer", "minimum": 0 },
+              "image_key": { "type": "string", "description": "Built-in illustration: mug, tee, sticker, dog; anything else shows a gift icon." }
+            }
+          }
+        }
+      }
+    },
+    "entities": {
+      "type": "object",
+      "description": "A value of null deletes that key from the merged map -- the standard Helm idiom for an industry overlay to remove a base entity type it doesn't use (e.g. a non-city industry nulling out citizen/bill/cart/incident/work_order).",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/entityType"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "iot": {
+      "type": "object",
+      "description": "Fake IoT device fleet simulation, consumed by services/iot-simulator. Independent of `entities` -- devices emit OTLP metrics/logs directly, they are not entity-engine records.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "tickIntervalMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "description": "Default cadence at which every device mutates/emits its metrics, unless overridden per deviceType."
+        },
+        "deviceTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/deviceType"
+          }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requestTemplates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "category",
+              "title",
+              "description"
+            ]
+          }
+        },
+        "chatQuestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "routing": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "dynatrace": {
+      "type": "object",
+      "properties": {
+        "serviceNames": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "flowLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "flows": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "correlationID": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "failures": {
+      "type": "object",
+      "description": "Config-driven failure catalog for Demo Control (see docs/failures.md). Keyed by failure id so Helm deep-merges overlays over the OOTB defaults in helm/values.yaml; set an id to null to drop one.",
+      "properties": {
+        "catalog": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/definitions/failure"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
+    },
+    "screenList": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id"
+            ]
+          }
+        ]
+      }
+    },
+    "entityType": {
+      "type": "object",
+      "required": [
+        "displayName",
+        "fields",
+        "initial",
+        "states"
+      ],
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "object"
+        },
+        "initial": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ideal linear sequence of states for the journey progress bar."
+        },
+        "states": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "notify": {
+                "type": "boolean",
+                "description": "Publish an owner-facing notification to the entity-events topic when an entity enters (or is created in) this state."
+              },
+              "notification": {
+                "type": "object",
+                "description": "Inbox copy for this state (implies notify). {field} placeholders resolve from the entity's fields plus {id}, {entity_type}, {state}, {state_label}, {display_name}.",
+                "properties": {
+                  "title": { "type": "string" },
+                  "body": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "signal"
+            ],
+            "properties": {
+              "exception": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$",
+                "description": "The name of the business exception that triggers this transition."
+              },
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "signal": {
+                "$ref": "#/definitions/signalDef"
+              },
+              "when": {
+                "type": "object",
+                "properties": {
+                  "probability": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Probability of this transition firing (0-1)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "signalDef": {
+      "type": "object",
+      "required": [
+        "eventType",
+        "correlationId"
+      ],
+      "properties": {
+        "eventType": {
+          "type": "string"
+        },
+        "correlationId": {
+          "type": "string"
+        }
+      }
+    },
+    "deviceType": {
+      "type": "object",
+      "required": [
+        "type",
+        "displayName",
+        "count",
+        "metrics"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tickIntervalMs": {
+          "type": "integer",
+          "minimum": 1000
+        },
+        "metrics": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/deviceMetric"
+          }
+        },
+        "logs": {
+          "$ref": "#/definitions/deviceLogConfig"
+        },
+        "children": {
+          "type": "array",
+          "description": "One level of child device types (e.g. a train's doors). Children cannot have their own children.",
+          "items": {
+            "$ref": "#/definitions/childDeviceType"
+          }
+        },
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional zone ids assigned to instances round-robin (children inherit the parent's zone). Exposed as `zone` on GET /api/v1/iot/devices so a status-map can cluster with `clusterBy: zone`."
+        }
+      }
+    },
+    "childDeviceType": {
+      "type": "object",
+      "required": [
+        "type",
+        "displayName",
+        "countPerParent",
+        "metrics"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "countPerParent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tickIntervalMs": {
+          "type": "integer",
+          "minimum": 1000
+        },
+        "metrics": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/deviceMetric"
+          }
+        },
+        "logs": {
+          "$ref": "#/definitions/deviceLogConfig"
+        }
+      }
+    },
+    "deviceMetric": {
+      "type": "object",
+      "required": [
+        "name",
+        "min",
+        "max",
+        "pattern"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "pattern": {
+          "type": "string",
+          "enum": [
+            "steady",
+            "driftRandom",
+            "cyclic"
+          ],
+          "description": "steady = small noise around a baseline; driftRandom = random walk clamped to [min,max]; cyclic = sine wave oscillating between min and max."
+        },
+        "periodSeconds": {
+          "type": "number",
+          "minimum": 1,
+          "description": "Oscillation period for pattern=cyclic. Ignored otherwise."
+        }
+      }
+    },
+    "deviceLogConfig": {
+      "type": "object",
+      "properties": {
+        "emitProbabilityPerTick": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "level",
+              "template"
+            ],
+            "properties": {
+              "level": {
+                "type": "string",
+                "enum": [
+                  "debug",
+                  "info",
+                  "warn",
+                  "error"
+                ]
+              },
+              "template": {
+                "type": "string",
+                "description": "May reference {device_id}, {device_type}, and {parent_id}."
+              }
+            }
+          }
+        }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "required": [
+        "name",
+        "steps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "User-facing name in the industry's own wording."
+        },
+        "description": {
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "application",
+            "database",
+            "business",
+            "infrastructure",
+            "iot"
+          ]
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/failureParam"
+          }
+        },
+        "clear": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": [
+                "auto",
+                "manual"
+              ]
+            },
+            "minutes": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "min": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "max": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/failureStep"
+          }
+        },
+        "dtEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/failureDtEvent"
+          }
+        }
+      }
+    },
+    "failureParam": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "select"
+          ]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number"
+        },
+        "default": {
+          "type": [
+            "number",
+            "string"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "description": "Display unit. Exactly \"%\" also means: substitute as a fraction (30 -> 0.3)."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "optionsFrom": {
+          "enum": [
+            "services",
+            "iotDeviceTypes",
+            "exceptions"
+          ]
+        }
+      }
+    },
+    "failureStep": {
+      "type": "object",
+      "required": [
+        "actions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Seconds after the failure starts."
+        },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/failureAction"
+          }
+        }
+      }
+    },
+    "failureAction": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "latency",
+            "http_error",
+            "exception",
+            "db_error",
+            "db_unavailable",
+            "memory_leak",
+            "llm_latency",
+            "iot_anomaly",
+            "business_exception"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "description": "Service name, or \"$param\". Not needed for business_exception / iot_anomaly."
+        },
+        "rate": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "description": "0..1, or \"$param\"."
+        },
+        "match": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "route": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "entity_type": {
+              "type": "string"
+            }
+          }
+        },
+        "params": {
+          "type": "object"
+        }
+      }
+    },
+    "failureDtEvent": {
+      "type": "object",
+      "required": [
+        "phase",
+        "event_type",
+        "title"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "phase": {
+          "enum": [
+            "start",
+            "stop"
+          ],
+          "description": "When to send the event. (Not `on:` -- YAML 1.1 reads a bare `on` key as boolean true.)"
+        },
+        "event_type": {
+          "enum": [
+            "CUSTOM_DEPLOYMENT",
+            "CUSTOM_CONFIGURATION",
+            "CUSTOM_INFO",
+            "CUSTOM_ANNOTATION"
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entitySelector": {
+          "type": "string"
+        },
+        "properties": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

@@ -6,8 +6,8 @@
  * (maps merge key-by-key, an explicit null deletes). Every catalog entry must
  * load; the OOTB business-exceptions failure must be available everywhere.
  *
- * Needs js-yaml, which lives in scripts/node_modules (the validator's deps) --
- * skipped where that isn't installed.
+ * Needs js-yaml, a direct dependency of this service (the validator module
+ * src/industry-config-validator.js owns it) -- skipped where it isn't installed.
  */
 
 const test = require('node:test')
@@ -20,7 +20,7 @@ const { DEFAULT_CAPABILITIES } = require('../src/failures/capabilities')
 
 const repo = path.resolve(__dirname, '..', '..', '..')
 let yaml = null
-try { yaml = require(path.join(repo, 'scripts', 'node_modules', 'js-yaml')) } catch { /* skipped below */ }
+try { yaml = require('js-yaml') } catch { /* skipped below */ }
 
 function helmMerge (base, overlay) {
   if (overlay === null) return null
@@ -43,7 +43,7 @@ const overlays = fs.existsSync(path.join(repo, 'helm'))
   : []
 
 for (const file of ['values.yaml', ...overlays]) {
-  test(`${file}: every catalog failure resolves against the real industry config`, { skip: !yaml && 'js-yaml not installed (run npm ci in scripts/)' }, () => {
+  test(`${file}: every catalog failure resolves against the real industry config`, { skip: !yaml && 'js-yaml not installed (run npm ci in services/demo-control-api)' }, () => {
     const base = yaml.load(fs.readFileSync(path.join(repo, 'helm', 'values.yaml'), 'utf8')).industry
     const industry = file === 'values.yaml'
       ? base

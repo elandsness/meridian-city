@@ -12,8 +12,10 @@
     "@fastify/cors": "^11.0.0",
     "@fastify/jwt": "^10.2.9",
     "@fastify/sensible": "^6.0.0",
+    "ajv": "^8.17.1",
     "bcryptjs": "^3.0.3",
     "fastify": "^5.0.0",
+    "js-yaml": "^4.1.0",
     "pg": "^8.23.1",
     "undici": "^7.0.0",
     "uuid": "^9.0.1"
