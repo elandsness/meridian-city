@@ -69,6 +69,16 @@ class RouteResolver {
         requiresAuth: false,
       },
       {
+        // FR-1/FR-9.5: the Demo Config Manager — admin only. Browser path
+        // /api/v1/demo-control/industries* -> demo-control /api/v1/industries*.
+        prefix: '/api/v1/demo-control/industries',
+        target: config.DEMO_CONTROL_API_URL,
+        serviceName: 'demo-control',
+        requiresAuth: true,
+        requiresRole: 'admin',
+        rewritePrefix: '/api/v1/industries',
+      },
+      {
         // FR-9.3: admin-only demo-control paths get the role gate. Listed
         // before the generic demo-control entry — resolve() takes the first
         // prefix match, so the longer prefix must come first. The rewrite
@@ -85,7 +95,14 @@ class RouteResolver {
         target: config.DEMO_CONTROL_API_URL,
         serviceName: 'demo-control',
         requiresAuth: true,
+        // AC-9: a customer JWT gets 403 on every /api/v1/demo-control/
+        // endpoint; the shared operator login keeps Command Center / Demo
+        // Control / faults. The x-demo-api-key credential authenticates
+        // external automation on the scenario routes only (FR-9.5) — never
+        // the admin paths above, and never the rest of demo-control.
+        requiresRole: 'operator',
         allowApiKey: true,
+        apiKeyPaths: ['/api/v1/demo-control/scenarios', '/api/v1/demo-control/failures'],
         rewritePrefix: '/api/v1',
       },
       {
@@ -172,11 +189,12 @@ async function proxyRoutes (fastify, opts) {
       const route = resolver.resolve(path)
       if (!route || !route.requiresAuth) return
 
-      if (route.allowApiKey && config.DEMO_API_KEY && request.headers['x-demo-api-key'] === config.DEMO_API_KEY) {
+      if (route.allowApiKey && config.DEMO_API_KEY && request.headers['x-demo-api-key'] === config.DEMO_API_KEY &&
+          (!route.apiKeyPaths || route.apiKeyPaths.some((p) => path.startsWith(p)))) {
         return
       }
       if (route.requiresRole) {
-        return fastify.authenticateAdmin(request, reply)
+        return fastify.requireRole(request, reply, route.requiresRole)
       }
       return fastify.authenticateOps(request, reply)
     },
