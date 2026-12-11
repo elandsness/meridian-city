@@ -509,14 +509,23 @@ install_or_upgrade() {
   # which would deadlock the post-install hooks. The shared operators are already
   # ready (ensure_shared_operators ran with --wait), so the namespaced CR hooks
   # (CNPG Cluster / Strimzi Kafka, weight 5) reconcile as soon as they're applied.
-  helm "$cmd" "$RELEASE_NAME" "$CHART_DIR" \
-    --namespace "$NAMESPACE" \
-    --create-namespace \
-    --timeout 20m \
-    --set global.instanceHash="$INSTANCE_HASH" \
-    --set dynatrace.clusterMonitoring.enabled="$cluster_mon" \
-    "${branch_args[@]}" \
-    "$@"
+  #
+  # macOS bundles bash 3.2, which treats an EMPTY array as unbound under `set -u`
+  # (fixed in bash 4.4). branch_args is only non-empty on non-main branches, so
+  # a deploy from main on stock macOS died here with "branch_args[@]: unbound
+  # variable". Build the helm argv as an always-non-empty array and append
+  # branch_args only when it has elements — do not "simplify" this back to a
+  # bare "${branch_args[@]}" expansion.
+  local helm_args=("$cmd" "$RELEASE_NAME" "$CHART_DIR"
+    --namespace "$NAMESPACE"
+    --create-namespace
+    --timeout 20m
+    --set global.instanceHash="$INSTANCE_HASH"
+    --set dynatrace.clusterMonitoring.enabled="$cluster_mon")
+  if [[ ${#branch_args[@]} -gt 0 ]]; then
+    helm_args+=("${branch_args[@]}")
+  fi
+  helm "${helm_args[@]}" "$@"
 
   # Helm has submitted resources and hooks are running. Wait for everything to converge.
   info "Resources submitted. Waiting for full platform readiness (up to 15 min on first install)..."
