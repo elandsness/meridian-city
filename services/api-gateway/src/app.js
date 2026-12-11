@@ -9,6 +9,7 @@ const healthRoutes = require('./routes/health')
 const authRoutes = require('./routes/auth')
 const proxyRoutes = require('./routes/proxy')
 const { createFaultAgent } = require('./faultAgent')
+const { createLoginLimiter } = require('./admin-login-limiter')
 
 // Load Industry Config for Semantic Routing
 let industryConfig = {}
@@ -40,6 +41,13 @@ const config = {
   // login dispatcher forwards this username to demo-control's internal login.
   ADMIN_USERNAME: process.env.ADMIN_USERNAME || 'admin',
   DEMO_API_KEY: process.env.DEMO_API_KEY || '',
+  // FR-9.10: trust proxy headers so the admin-login limiter buckets by the
+  // real client address (helm sets TRUST_PROXY behind the ingress); without
+  // it every request appears to come from the load balancer — one shared
+  // bucket anyone could use to lock the admin out.
+  TRUST_PROXY: process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1',
+  ADMIN_LOGIN_MAX_ATTEMPTS: parseInt(process.env.ADMIN_LOGIN_MAX_ATTEMPTS || '5', 10),
+  ADMIN_LOGIN_WINDOW_MS: parseInt(process.env.ADMIN_LOGIN_WINDOW_MS || '60000', 10),
   CITIZEN_SERVICE_URL: process.env.CITIZEN_SERVICE_URL || 'http://localhost:8081',
   SERVICE_DISPATCH_URL: process.env.SERVICE_DISPATCH_URL || 'http://localhost:8082',
   CITY_OPERATIONS_URL: process.env.CITY_OPERATIONS_URL || 'http://localhost:8083',
@@ -69,7 +77,15 @@ async function build () {
     logger: {
       level: 'info',
     },
+    trustProxy: config.TRUST_PROXY,
   })
+
+  // FR-9.10: failed admin logins are rate limited per client address.
+  const adminLoginLimiter = createLoginLimiter({
+    maxAttempts: config.ADMIN_LOGIN_MAX_ATTEMPTS,
+    windowMs: config.ADMIN_LOGIN_WINDOW_MS,
+  })
+  app.decorate('adminLoginLimiter', adminLoginLimiter)
 
   app.addContentTypeParser('*', { parseAs: 'buffer' }, (req, body, done) => {
     done(null, body)

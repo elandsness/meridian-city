@@ -44,6 +44,18 @@ async function authRoutes (fastify, opts) {
     // version, so a password change/reset revokes outstanding admin sessions
     // without a restart (FR-9.7).
     if (username === config.ADMIN_USERNAME) {
+      // FR-9.10: failed admin logins are rate limited per client address.
+      // The gateway sets trustProxy (helm TRUST_PROXY) so request.ip is the
+      // real client behind the ingress, not the load balancer's address.
+      const limiter = fastify.adminLoginLimiter
+      const gate = limiter ? limiter.check(request.ip) : { allowed: true, retryAfterSec: 0 }
+      if (!gate.allowed) {
+        request.log.warn({ event: 'admin_login', result: 'rate_limited', ip: request.ip }, 'admin login rate limited')
+        return reply.code(429)
+          .header('retry-after', String(gate.retryAfterSec))
+          .send({ error: 'Too many failed admin login attempts', message: 'Too many failed admin login attempts — retry later' })
+      }
+      request.log.info({ event: 'admin_login', result: 'attempt', ip: request.ip }, 'admin login attempt')
       try {
         const res = await undiciRequest(`${config.DEMO_CONTROL_API_URL}/internal/admin/login`, {
           method: 'POST',
@@ -54,6 +66,8 @@ async function authRoutes (fastify, opts) {
         })
         const text = await res.body.text()
         if (res.statusCode === 400 || res.statusCode === 401) {
+          if (limiter) limiter.recordFailure(request.ip)
+          request.log.warn({ event: 'admin_login', result: 'fail', ip: request.ip }, 'admin login failed')
           return reply.code(401).send({ error: 'Invalid credentials' })
         }
         if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -63,6 +77,8 @@ async function authRoutes (fastify, opts) {
         let up = {}
         try { up = JSON.parse(text) } catch (err) { request.log.error({ err: err.message }, 'admin login upstream returned malformed JSON') }
         const sessionVersion = typeof up.session_version === 'number' ? up.session_version : 1
+        if (limiter) limiter.recordSuccess(request.ip)
+        request.log.info({ event: 'admin_login', result: 'success', ip: request.ip }, 'admin login succeeded')
         const token = fastify.jwt.sign({ sub: username, role: 'admin', sv: sessionVersion }, { expiresIn: '8h' })
         return reply.code(200).send({ token, user: { username, role: 'admin', session_version: sessionVersion } })
       } catch (err) {
