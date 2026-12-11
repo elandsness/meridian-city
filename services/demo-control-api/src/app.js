@@ -30,11 +30,13 @@ const trafficRoutes       = require('./routes/traffic')
 const failureRoutes       = require('./routes/failures')
 const scenarioRoutes      = require('./routes/scenarios')
 const adminRoutes         = require('./routes/admin')
+const industriesRoutes    = require('./routes/industries')
 const jwtPlugin           = require('@fastify/jwt')
 const { createFailureSystem } = require('./failures')
 const { createPgAdminStore } = require('./admin/store')
+const { createPgIndustriesStore } = require('./industries/store')
 
-async function build ({ failures, adminStore } = {}) {
+async function build ({ failures, adminStore, industriesStore } = {}) {
   const app = fastify({
     logger: {
       level: process.env.LOG_LEVEL || 'info',
@@ -57,6 +59,11 @@ async function build ({ failures, adminStore } = {}) {
     await app.register(jwtPlugin, { secret: config.JWT_SECRET })
   }
 
+  // Upload bodies arrive as raw YAML (text/yaml & friends) or a JSON
+  // envelope; fastify's default parsers reject text/* bodies, so register
+  // string parsing for the YAML content types.
+  app.addContentTypeParser(['text/yaml', 'text/plain', 'application/x-yaml', 'application/yaml'], { parseAs: 'string' }, (req, body, done) => done(null, body))
+
   // Root hooks must be added before the route plugins are registered, or
   // Fastify's encapsulation leaves those routes without them.
   app.addHook('onRequest', async (request) => {
@@ -70,6 +77,10 @@ async function build ({ failures, adminStore } = {}) {
   if (adminStore) {
     app.decorate('adminStore', adminStore)
   }
+
+  if (industriesStore) {
+    app.decorate('industriesStore', industriesStore)
+  }
   app.log.info({ failures: system.catalog.list().map((f) => ({ id: f.id, available: f.available })) }, 'failure catalog loaded')
 
   await app.register(healthRoutes)
@@ -82,6 +93,9 @@ async function build ({ failures, adminStore } = {}) {
   if (adminStore) {
     await app.register(adminRoutes)
   }
+  if (industriesStore) {
+    await app.register(industriesRoutes)
+  }
 
   app.addHook('onClose', async () => system.orchestrator.shutdown())
 
@@ -92,7 +106,8 @@ async function start () {
   let app
   try {
     const adminStore = createPgAdminStore({ logger: console, initialPassword: config.ADMIN_INITIAL_PASSWORD })
-    app = await build({ adminStore })
+    const industriesStore = createPgIndustriesStore({ logger: console, maxIndustries: config.MAX_INDUSTRIES })
+    app = await build({ adminStore, industriesStore })
     app.failures.orchestrator.startReconcileLoop()
     await app.listen({ port: config.PORT, host: '0.0.0.0' })
     app.log.info(`Demo Control API running on port ${config.PORT}`)

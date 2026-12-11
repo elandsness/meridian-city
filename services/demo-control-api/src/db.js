@@ -43,6 +43,40 @@ async function init () {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `)
+  // FR-4.1: one row per industry_id — the runtime config store. The Demo
+  // Config Manager (FR-1) writes it; services poll it via the internal
+  // endpoint (FR-4.3, later phase).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS demo_config.industries (
+      industry_id       VARCHAR(64) PRIMARY KEY,
+      source_yaml       TEXT NOT NULL,
+      config            JSONB NOT NULL,
+      is_default        BOOLEAN NOT NULL DEFAULT FALSE,
+      status            VARCHAR(32) NOT NULL DEFAULT 'validating',
+      provisioning_log  TEXT,
+      rum_frontend_id   VARCHAR(128),
+      uploaded_by       VARCHAR(64),
+      uploaded_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `)
+  // FR-1.9: exactly one default, enforced in the database.
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS demo_config_industries_one_default
+      ON demo_config.industries (is_default) WHERE is_default
+  `)
+  // FR-4.1: single-row version counter, incremented in the same transaction
+  // as every upload, replace, remove or default change.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS demo_config.state (
+      id             VARCHAR(64) PRIMARY KEY DEFAULT 'single',
+      config_version BIGINT NOT NULL DEFAULT 0,
+      updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `)
+  await pool.query(`
+    INSERT INTO demo_config.state (id, config_version) VALUES ('single', 0) ON CONFLICT (id) DO NOTHING
+  `)
   _ready = true
 }
 

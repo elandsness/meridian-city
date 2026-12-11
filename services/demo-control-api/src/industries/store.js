@@ -1,0 +1,346 @@
+'use strict'
+
+/**
+ * Industry config store (FR-4.1): one row per industry_id — the runtime
+ * config store behind the Demo Config Manager (FR-1).
+ *
+ * Upload policy lives here so the API route stays thin:
+ *  - FR-1.2: top-level keys other than `industry` / `trafficBot` are rejected.
+ *  - FR-1.3: the shared validator module runs the same rules as the CLI.
+ *  - FR-1.4: industry.id must be a URL-safe slug, never the reserved `global`,
+ *    and the number of loaded configs stays under the Helm-set cap.
+ *  - FR-1.9: exactly one default, enforced here and in the database (a unique
+ *    partial index); the first uploaded config becomes the default so an
+ *    install never has zero configs.
+ *
+ * Every mutation bumps demo_config.state.config_version in the same
+ * transaction (FR-4.1) — consumers poll it (FR-4.3, later phase).
+ */
+
+const { getPool, init: initDb } = require('../db')
+const { validateIndustryConfig } = require('../industry-config-validator')
+
+const RESERVED_ID = 'global' // FR-2.10: the shared customer pool, never an upload id
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const TOP_LEVEL_ALLOWED = new Set(['industry', 'trafficBot']) // FR-1.2
+
+class IndustryStoreError extends Error {
+  constructor (message, status) {
+    super(message)
+    this.name = 'IndustryStoreError'
+    this.status = status
+  }
+}
+class IndustryValidationError extends IndustryStoreError {
+  constructor (message, errors) {
+    super(message, 400)
+    this.name = 'IndustryValidationError'
+    this.errors = errors
+  }
+}
+class IndustryConflictError extends IndustryStoreError {
+  constructor (message) { super(message, 409); this.name = 'IndustryConflictError' }
+}
+class IndustryNotFoundError extends IndustryStoreError {
+  constructor (id) { super(`No industry config "${id}" is loaded`, 404); this.name = 'IndustryNotFoundError'; this.industryId = id }
+}
+class IndustryUnavailableError extends IndustryStoreError {
+  constructor (message) { super(message, 503); this.name = 'IndustryUnavailableError' }
+}
+
+const errors = { IndustryStoreError, IndustryValidationError, IndustryConflictError, IndustryNotFoundError, IndustryUnavailableError }
+
+function mapPgError (err) {
+  if (err && err.code === '23505') return new IndustryConflictError('another row already holds the default flag — retry the operation')
+  if (err && (err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT' || /database .* is not reachable/i.test(err.message || ''))) {
+    return new IndustryUnavailableError('database not ready')
+  }
+  return err instanceof IndustryStoreError ? err : new IndustryUnavailableError(err?.message || 'database error')
+}
+
+/** Counts derived for the list table (FR-1.7). */
+function summarize (record) {
+  const cfg = record.config || {}
+  const entities = Object.entries(cfg.entities || {}).filter(([, def]) => def !== null && def !== undefined)
+  const flows = entities.filter(([, def]) => def.states && def.initial)
+  return {
+    industry_id: record.industry_id,
+    display_name: cfg.company?.name ?? null,
+    status: record.status,
+    is_default: !!record.is_default,
+    entity_count: entities.length,
+    flow_count: flows.length,
+    rum_frontend_id: record.rum_frontend_id ?? null,
+    uploaded_by: record.uploaded_by ?? null,
+    uploaded_at: record.uploaded_at ?? null,
+  }
+}
+
+class IndustryStore {
+  constructor ({ backend, logger, maxIndustries = 5 } = {}) {
+    this.backend = backend
+    this.logger = logger || console
+    this.maxIndustries = maxIndustries
+    this._ready = false
+  }
+
+  async ensureReady () {
+    if (this._ready) return
+    await this.backend.ensureReady()
+    this._ready = true
+  }
+
+  /** FR-1.1/1.2/1.3/1.4/1.5: validate an uploaded overlay and store (or replace) it. */
+  async upload ({ sourceYaml, uploadedBy }) {
+    await this.ensureReady()
+    if (typeof sourceYaml !== 'string' || !sourceYaml.trim()) {
+      throw new IndustryValidationError('An uploaded YAML config body is required', ['(body): empty upload'])
+    }
+
+    // FR-1.3: the shared rules — schema + semantic checks, field paths included.
+    const result = validateIndustryConfig(sourceYaml)
+    if (result.errors.length) {
+      throw new IndustryValidationError('Industry config validation failed', result.errors)
+    }
+    if (!result.cfg || !result.isValuesOverlay) {
+      throw new IndustryValidationError('Upload must be a values-<industry>.yaml overlay with a top-level `industry:` block', ['(root): missing `industry:` block'])
+    }
+
+    // FR-1.2: infrastructure settings belong in Helm, never in an overlay.
+    for (const key of Object.keys(result.parsed || {})) {
+      if (!TOP_LEVEL_ALLOWED.has(key)) {
+        throw new IndustryValidationError(
+          `Top-level key "${key}" is not allowed: infrastructure settings belong in Helm values, not an industry overlay`,
+          [`(root): "${key}"`]
+        )
+      }
+    }
+
+    const cfg = result.cfg
+    const id = cfg.id
+    // FR-1.4: URL-safe slug, never the reserved id.
+    if (typeof id !== 'string' || !SLUG_RE.test(id)) {
+      throw new IndustryValidationError('industry.id must be a URL-safe slug (lowercase letters, digits, single hyphens)', ['industry.id'])
+    }
+    if (id === RESERVED_ID) {
+      throw new IndustryValidationError(`"${RESERVED_ID}" is a reserved industry id (the shared customer pool)`, ['industry.id'])
+    }
+
+    const existing = await this.backend.getRow(id)
+    let count = 0
+    if (!existing) {
+      count = await this.backend.count()
+      if (count >= this.maxIndustries) {
+        throw new IndustryConflictError(`industry cap reached (${this.maxIndustries} loaded configs) — remove one before uploading another`)
+      }
+    }
+
+    // FR-1.9: the first config ever becomes the default; a replace never moves
+    // the flag (and the unique partial index is the database-level backstop).
+    const isDefault = !existing && count === 0
+    const record = {
+      industry_id: id,
+      source_yaml: sourceYaml,
+      config: cfg,
+      is_default: isDefault,
+      status: 'validating',
+      provisioning_log: null,
+      rum_frontend_id: null,
+      uploaded_by: uploadedBy || null,
+      uploaded_at: new Date().toISOString(),
+    }
+    await this.backend.upsertIndustry(record)
+    this.logger.info(
+      { event: 'industry_upload', industry_id: id, replaced: !!existing, is_default: isDefault, uploaded_by: record.uploaded_by },
+      'industry config stored'
+    )
+    return { ...summarize(record), replaced: !!existing }
+  }
+
+  async list () {
+    await this.ensureReady()
+    const rows = await this.backend.list()
+    return { items: rows.map(summarize), config_version: await this.backend.version() }
+  }
+
+  async get (id) {
+    await this.ensureReady()
+    const record = await this.backend.getRow(id)
+    if (!record) throw new IndustryNotFoundError(id)
+    return { ...summarize(record), provisioning_log: record.provisioning_log ?? null }
+  }
+
+  async getSource (id) {
+    await this.ensureReady()
+    const record = await this.backend.getRow(id)
+    if (!record) throw new IndustryNotFoundError(id)
+    return record.source_yaml
+  }
+
+  /** FR-1.11/FR-1.12: removal; the default config cannot be removed. */
+  async remove (id) {
+    await this.ensureReady()
+    const record = await this.backend.getRow(id)
+    if (!record) throw new IndustryNotFoundError(id)
+    if (record.is_default) {
+      throw new IndustryConflictError('the default config cannot be removed — make another config the default first')
+    }
+    await this.backend.removeIndustry(id)
+    this.logger.info({ event: 'industry_remove', industry_id: id }, 'industry config removed')
+    return { removed: true, industry_id: id, config_version: await this.backend.version() }
+  }
+
+  /** FR-1.9: make a loaded config the default (takes the flag off the old one). */
+  async setDefault (id) {
+    await this.ensureReady()
+    const record = await this.backend.getRow(id)
+    if (!record) throw new IndustryNotFoundError(id)
+    await this.backend.setDefault(id)
+    this.logger.info({ event: 'industry_default', industry_id: id }, 'default industry changed')
+    return { industry_id: id, is_default: true, config_version: await this.backend.version() }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Backends: Postgres (production) and in-memory (tests). Same interface.
+// ---------------------------------------------------------------------------
+
+function createPgIndustriesBackend () {
+  const pool = () => getPool()
+  return {
+    async ensureReady () { await initDb() },
+    async count () {
+      const r = await pool().query('SELECT COUNT(*)::int AS n FROM demo_config.industries')
+      return r.rows[0].n
+    },
+    async version () {
+      const r = await pool().query(`SELECT config_version::text AS v FROM demo_config.state WHERE id = 'single'`)
+      return r.rows[0] ? Number(r.rows[0].v) : 0
+    },
+    async getRow (id) {
+      const r = await pool().query('SELECT * FROM demo_config.industries WHERE industry_id = $1', [id])
+      return r.rows[0] ?? null
+    },
+    async list () {
+      const r = await pool().query('SELECT * FROM demo_config.industries ORDER BY industry_id')
+      return r.rows
+    },
+    async upsertIndustry (record) {
+      const client = await pool().connect()
+      try {
+        await client.query('BEGIN')
+        if (record.is_default) {
+          // FR-1.9: one default at a time — the unique partial index is the
+          // backstop; clearing here keeps the common path race-free.
+          await client.query('UPDATE demo_config.industries SET is_default = FALSE WHERE is_default')
+        }
+        await client.query(
+          `INSERT INTO demo_config.industries
+             (industry_id, source_yaml, config, is_default, status, provisioning_log, rum_frontend_id, uploaded_by, uploaded_at)
+           VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9)
+           ON CONFLICT (industry_id) DO UPDATE SET
+             source_yaml = EXCLUDED.source_yaml,
+             config = EXCLUDED.config,
+             status = EXCLUDED.status,
+             provisioning_log = NULL,
+             uploaded_by = EXCLUDED.uploaded_by,
+             uploaded_at = EXCLUDED.uploaded_at,
+             updated_at = NOW()`,
+          [record.industry_id, record.source_yaml, JSON.stringify(record.config), record.is_default, record.status, record.provisioning_log, record.rum_frontend_id, record.uploaded_by, record.uploaded_at]
+        )
+        await client.query(`UPDATE demo_config.state SET config_version = config_version + 1, updated_at = NOW() WHERE id = 'single'`)
+        await client.query('COMMIT')
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw mapPgError(err)
+      } finally {
+        client.release()
+      }
+    },
+    async removeIndustry (id) {
+      const client = await pool().connect()
+      try {
+        await client.query('BEGIN')
+        await client.query('DELETE FROM demo_config.industries WHERE industry_id = $1', [id])
+        await client.query(`UPDATE demo_config.state SET config_version = config_version + 1, updated_at = NOW() WHERE id = 'single'`)
+        await client.query('COMMIT')
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw mapPgError(err)
+      } finally {
+        client.release()
+      }
+    },
+    async setDefault (id) {
+      const client = await pool().connect()
+      try {
+        await client.query('BEGIN')
+        await client.query('UPDATE demo_config.industries SET is_default = FALSE WHERE is_default')
+        await client.query('UPDATE demo_config.industries SET is_default = TRUE, updated_at = NOW() WHERE industry_id = $1', [id])
+        await client.query(`UPDATE demo_config.state SET config_version = config_version + 1, updated_at = NOW() WHERE id = 'single'`)
+        await client.query('COMMIT')
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw mapPgError(err)
+      } finally {
+        client.release()
+      }
+    },
+  }
+}
+
+function createMemoryIndustriesBackend () {
+  const rows = new Map()
+  let version = 0
+  const snapshot = (id) => {
+    const r = rows.get(id)
+    return r ? { ...r, config: JSON.parse(JSON.stringify(r.config || {})) } : null
+  }
+  return {
+    async ensureReady () {},
+    async count () { return rows.size },
+    async version () { return version },
+    async getRow (id) { return snapshot(id) },
+    async list () { return [...rows.keys()].sort().map(snapshot) },
+    async upsertIndustry (record) {
+      version += 1
+      if (record.is_default) {
+        for (const [id, r] of rows) if (r.is_default) rows.set(id, { ...r, is_default: false })
+      }
+      const existing = rows.get(record.industry_id)
+      rows.set(record.industry_id, {
+        ...record,
+        // A replace never moves the default flag (FR-1.5).
+        is_default: record.is_default || !!(existing && existing.is_default),
+      })
+    },
+    async removeIndustry (id) {
+      rows.delete(id)
+      version += 1
+    },
+    async setDefault (id) {
+      for (const [rowId, r] of rows) if (r.is_default) rows.set(rowId, { ...r, is_default: false })
+      const r = rows.get(id)
+      rows.set(id, { ...r, is_default: true })
+      version += 1
+    },
+  }
+}
+
+function createPgIndustriesStore (opts = {}) {
+  return new IndustryStore({ backend: createPgIndustriesBackend(), ...opts })
+}
+
+function createMemoryIndustriesStore (opts = {}) {
+  return new IndustryStore({ backend: createMemoryIndustriesBackend(), ...opts })
+}
+
+module.exports = {
+  IndustryStore,
+  createPgIndustriesStore,
+  createMemoryIndustriesStore,
+  createMemoryIndustriesBackend,
+  errors,
+  RESERVED_ID,
+  SLUG_RE,
+}

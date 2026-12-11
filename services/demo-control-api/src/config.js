@@ -16,6 +16,8 @@ module.exports = {
   // demo_config.admin row on first start only; afterwards the database is
   // the source of truth (a changed password is never overwritten by this).
   ADMIN_INITIAL_PASSWORD: process.env.ADMIN_INITIAL_PASSWORD || '',
+  // FR-1.4: cap on loaded industry configs (Helm demoConfig.maxIndustries).
+  MAX_INDUSTRIES: parseInt(process.env.MAX_INDUSTRIES || '5', 10),
 
   // Downstream service URLs. Fault-agent targets come from FAULT_TARGETS when
   // set (see src/failures/targets.js); these are the fallback + non-fault uses.
