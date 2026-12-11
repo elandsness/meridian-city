@@ -7,8 +7,10 @@ Branch: phase0/segment-spike · Tenant: kyw96254 · Instance: meridian-58u0
 
 The plan's riskiest assumption — that Segments can split OneAgent traces by a
 request header — **holds**. All three P0 mechanisms were verified live against
-the shared tenant; the only things left unproven are two API calls gated on
-token scopes the user is adding (segment create, RUM frontend create).
+the shared tenant, and both scope-gated write probes (Filter Segment create,
+RUM frontend create) passed on the rotated platform token on 2026-12-11.
+Phase 0 is mechanism-complete: see "Write probes — rotated token" below. The
+remaining work is Phase 1 implementation, not verification.
 
 | Spike | Result | Evidence |
 |---|---|---|
@@ -16,8 +18,9 @@ token scopes the user is adding (segment create, RUM frontend create).
 | P0-A Segment filters spans at query time, variables bind | **PROVEN** | query:execute + segment GYk90oQwT65: `$namespace=meridian-58u0` → 90 records; `$namespace=no-such-ns` → 0 |
 | P0-A Segment filters bizevents at query time | **PROVEN** | same segment on `fetch bizevents`: `$namespace=meridian-58u0` → 184; `$namespace=no-such-ns` → 0 — the plan's G0 gate ("Segment filters traces + bizevents") is met |
 | P0-B bizevent provider from a field splits per industry | **PROVEN** | `bizevents` dataset: event.provider = meridian-58u0.phase0a (44) / meridian-58u0.phase0b (43) vs production constant meridian-58u0.gtaa (1904) |
-| P0-C RUM frontend endpoint + scopes | **IDENTIFIED** | POST /platform/rum/v1/frontends exists; create needs `rum:frontends:write`, delete needs `rum:frontends:delete` (403 messages name them exactly) |
-| Segment coverage of RUM (user.events) | **PENDING SCOPES** | Docs state filter segments can include any Grail data object; empirical check needs storage:filter-segments:write |
+| P0-C RUM frontend endpoint + scopes | **PROVEN** | create 201 + delete 204 on the rotated token (`rum:frontends:write`/`:delete` present); frontend id returned |
+| Segment coverage of RUM (user.events) | **PROVEN** | probe segment applied via query:execute `filterSegments`: user.events 5 records → 0 — Filter Segments apply server-side to RUM data |
+| Filter Segment API write scopes | **PROVEN** | create 201 with isPublic=true (needs write+share — both present), delete 204 |
 
 ## P0-A — request attribute capture (mechanism proven)
 
@@ -54,7 +57,9 @@ token scopes the user is adding (segment create, RUM frontend create).
 - Filter Segments management API (read works with the platform token):
   `GET/POST /platform/storage/filter-segments/v1/filter-segments` (+ `/filter-segments-entity-model`).
   Create payload: `{name, isPublic, description, includes: [{dataObject, filter}]}` —
-  POST currently 403 "Required permissions not met" (needs storage:filter-segments:write).
+  POST was 403 "Required permissions not met" on the pre-rotation token; on the
+  rotated token it returns **201** (the include `filter` must be a stringified
+  JSON AST — see "Write probes — rotated token" below).
 
 ## P0-B — field-derived event provider (mechanism proven)
 
@@ -88,9 +93,10 @@ Routing entry cloned from the live 58u0 entry, phrase swapped to `"logger_name":
 - `POST https://kyw96254.apps.dynatrace.com/platform/rum/v1/frontends` exists (GET → 405
   "expected one of [POST, OPTIONS]"). Create needs platform scope `rum:frontends:write`;
   delete needs `rum:frontends:delete` (403 messages name them exactly).
-- Not yet exercised (scope-gated). Plan FR-2.9's expected endpoint is confirmed.
-- Segment coverage of RUM data (user.events/user.sessions): docs state filter segments can
-  include any Grail data object; verify empirically once write scope exists.
+- **Exercised 2026-12-11 on the rotated token: create 201, delete 204** (see "Write
+  probes — rotated token" below). Plan FR-2.9's expected endpoint is confirmed.
+- Segment coverage of RUM data: **PROVEN** — a probe segment applied via query:execute
+  filtered `user.events` (5 records → 0). RUM isolation remains per-frontend (FR-2.9).
 
 ## Token scope requirements (user owns tokens)
 
@@ -116,6 +122,67 @@ routing PUT 200, requestAttributes create 201). So the scope edit did not land o
 token string — user to confirm which token was scoped; if a new token was created, it must
 replace this one in the secret/config.
 
+**Resolved 2026-12-11:** the user rotated the platform token; the new token
+(80 chars, sha256[:16] `054f7a9228356184`) carries the full set —
+filter-segments read/write/share/delete and RUM frontend write/delete, all
+verified empirically. The cluster secret and MCP config were synced to it the
+same day. See "Write probes — rotated token" below.
+
+## Write probes — rotated token (2026-12-11)
+
+The user rotated the provisioner platform token: the active `platformToken` in
+values-custom.yaml is 80 chars, sha256[:16] `054f7a9228356184`; the old token
+(`c205463479370e63`) is commented out in the same file. Both pending write
+probes ran via `write-probe.py` (this directory) and passed:
+
+- **Filter Segment create: 201.** `storage:filter-segments:write` is present.
+  The probe segment `76DmiyRfj4g` (`meridian-58u0-phase0-write-probe`) was
+  created with `isPublic: true` — per the API reference that additionally
+  requires `storage:filter-segments:share`, so **the share scope is present
+  too** (this settles the scope-list reconciliation above: the platform API
+  docs added the conditional share scope on 2026-12-08; the plan's
+  read/write/share list is right, the SDK docs page is incomplete).
+  The probe segment was deleted in the same run: **DELETE 204** →
+  `storage:filter-segments:delete` is present as well.
+- **RUM frontend create: 201.** `rum:frontends:write` works; the response
+  returns the Smartscape FRONTEND id (probe: `FRONTEND-BAF1A396E95A924E`,
+  type `WEB_AGENTLESS`, body `{displayName, frontendName, type, enableRum}`).
+  **DELETE 204** → `rum:frontends:delete` works. Note: `frontendName` must be
+  unique across the environment; an immediate re-create under the same name
+  returned 400 "must be unique" — name reuse after delete is either delayed or
+  disallowed. **Open for Phase 1:** if the FR-1.5 replace path must
+  delete+recreate frontends, test delayed name reuse first; otherwise prefer
+  updating an existing frontend in place.
+- **The include `filter` field must be a stringified JSON AST** (the
+  FilterField syntax tree), not a plain DQL string — plain DQL yields 400
+  "The filter provided in the filter-segment as include is malformed" (the same
+  trap Dynatrace's own dtctl hit, issue #132). Working node shape (mirrors the
+  SDK docs example): top-level `Group` node (`logicalOperator: AND`) with
+  `children: [Statement]`; each Statement has `key` (Key), `operator`
+  (ComparisonOperator) and `value` (String); nodes carry `textValue`, `value`
+  and character `range`s. `write-probe.py:filter_ast()` builds it — the Phase 1
+  provisioner needs the same constructor for FR-2.3 segments.
+- **Segment coverage of RUM data: PROVEN.** Applying the probe segment via
+  `filterSegments` on query:execute took `fetch user.events` from 5 records to
+  0 — Filter Segments apply server-side to RUM data objects. Caveat: the probe
+  filter referenced the spans-only field `request_attribute.meridian.industry`,
+  which RUM events do not carry, so everything was excluded. The plan's RUM
+  isolation mechanism remains the per-industry RUM frontend (FR-2.9/FR-7.6);
+  segments covering RUM is an additional layer, not a replacement.
+- **API shapes confirmed for Phase 1:** segment create body `{name, isPublic,
+  description?, includes: [{dataObject, filter}]}`; `dataObject:
+  _all_data_object` applies the filter to all data objects; the list endpoint
+  returns `{"filterSegments": [...]}` without includes unless requested.
+- **Token scope status after rotation:** filter-segments read/write/share/delete
+  and RUM frontend write/delete all verified. The rotated token also covers the
+  classic settings objects (cleanup.py's routing PUT 200 / pipeline DELETE 204
+  ran with it) and Grail query read (MCP DQL queries succeeded post-rotation).
+- **Cluster secret + MCP synced:** the cluster secret
+  `meridian-58u0-dt-business-config` was patched to the new token and the
+  readback fingerprint matches values-custom.yaml (verified independently,
+  fingerprint-only, never displaying the value). The Dynatrace MCP DQL tools
+  query successfully post-rotation.
+
 ## Environment notes
 
 - Shared tenant hosts 6 other Meridian instances (val1, g2re, 0xsa, 4ak5, hfb1, ghi5) plus
@@ -130,3 +197,8 @@ replace this one in the secret/config.
 `cleanup.py` removes the spike artifacts: test pod, spike pipeline, routing entry.
 The RA rule `meridian.industry` is intentionally kept — it is the Phase 1 production
 mechanism (the provisioner will upsert it by name). Run: `python3 cleanup.py`
+
+**Ran 2026-12-11** with the rotated token (read from the cluster secret): pod
+deleted, routing entry removed (PUT 200), spike pipeline DELETE 204. The probe
+filter segment and probe RUM frontend were created and deleted within the probe
+runs; no spike artifacts remain on the tenant.
