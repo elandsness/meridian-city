@@ -29,9 +29,12 @@ const fleetRoutes         = require('./routes/fleet')
 const trafficRoutes       = require('./routes/traffic')
 const failureRoutes       = require('./routes/failures')
 const scenarioRoutes      = require('./routes/scenarios')
+const adminRoutes         = require('./routes/admin')
+const jwtPlugin           = require('@fastify/jwt')
 const { createFailureSystem } = require('./failures')
+const { createPgAdminStore } = require('./admin/store')
 
-async function build ({ failures } = {}) {
+async function build ({ failures, adminStore } = {}) {
   const app = fastify({
     logger: {
       level: process.env.LOG_LEVEL || 'info',
@@ -46,6 +49,14 @@ async function build ({ failures } = {}) {
 
   await app.register(sensible)
 
+  // FR-9.7: demo-control-api verifies admin JWTs itself — same per-install
+  // signing secret the gateway signs with (mounted from the deploy.sh Secret).
+  // Without it the admin password route answers 503; internal endpoints stay
+  // reachable in-cluster.
+  if (config.JWT_SECRET) {
+    await app.register(jwtPlugin, { secret: config.JWT_SECRET })
+  }
+
   // Root hooks must be added before the route plugins are registered, or
   // Fastify's encapsulation leaves those routes without them.
   app.addHook('onRequest', async (request) => {
@@ -55,6 +66,10 @@ async function build ({ failures } = {}) {
   // One process-wide failure system, shared by every route plugin.
   const system = failures ?? createFailureSystem({ logger: app.log })
   app.decorate('failures', system)
+
+  if (adminStore) {
+    app.decorate('adminStore', adminStore)
+  }
   app.log.info({ failures: system.catalog.list().map((f) => ({ id: f.id, available: f.available })) }, 'failure catalog loaded')
 
   await app.register(healthRoutes)
@@ -64,6 +79,9 @@ async function build ({ failures } = {}) {
   await app.register(trafficRoutes)
   await app.register(failureRoutes)
   await app.register(scenarioRoutes)
+  if (adminStore) {
+    await app.register(adminRoutes)
+  }
 
   app.addHook('onClose', async () => system.orchestrator.shutdown())
 
@@ -73,7 +91,8 @@ async function build ({ failures } = {}) {
 async function start () {
   let app
   try {
-    app = await build()
+    const adminStore = createPgAdminStore({ logger: console, initialPassword: config.ADMIN_INITIAL_PASSWORD })
+    app = await build({ adminStore })
     app.failures.orchestrator.startReconcileLoop()
     await app.listen({ port: config.PORT, host: '0.0.0.0' })
     app.log.info(`Demo Control API running on port ${config.PORT}`)
