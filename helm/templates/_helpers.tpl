@@ -261,6 +261,19 @@ These resolve to either a user-provided existing secret or the chart-managed def
 {{- .Values.dynatrace.businessConfig.platformTokenExistingSecretKey | default "platform-token" -}}
 {{- end -}}
 
+{{/* JWT signing secret (FR-9.1). The per-install Secret is created by
+     scripts/deploy.sh (create-if-missing / preserve-if-exist) — deliberately
+     NOT rendered by the chart and never passed through Helm values, because
+     Helm keeps values in its release history. The gateway refuses to start
+     when the key is missing or still equals the built-in default. BYOS hatch:
+     auth.jwtSecretExistingSecret. */}}
+{{- define "meridian.jwtSecretName" -}}
+{{- .Values.auth.jwtSecretExistingSecret | default (printf "%s-signing-secret" (include "meridian.fullname" .)) -}}
+{{- end -}}
+{{- define "meridian.jwtSecretKey" -}}
+{{- .Values.auth.jwtSecretExistingSecretKey | default "jwt-secret" -}}
+{{- end -}}
+
 {{/*
 Common environment variables injected into every application service.
 Provides OTel service name, OTLP exporter endpoint, and DB/Kafka coordinates.

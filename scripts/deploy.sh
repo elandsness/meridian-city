@@ -95,6 +95,40 @@ resolve_instance() {
   info "Instance:  release=${RELEASE_NAME}  namespace=${NAMESPACE}  hash=${INSTANCE_HASH:-<none>}"
 }
 
+# FR-9.1: the per-install JWT signing secret. Created create-if-missing /
+# preserve-if-exist on every install and upgrade, BEFORE the new gateway pods
+# roll. Deliberately not rendered by the chart and never passed through Helm
+# values: Helm keeps values in its release history, and the secret must not
+# travel that way. The chart consumes it via the meridian.jwtSecret* helpers,
+# and api-gateway refuses to start when the key is missing or still equals the
+# built-in default (services/api-gateway/src/app.js, AC-12).
+# Note: with auth.jwtSecretExistingSecret (BYOS) set, the chart points the
+# gateway at the user's Secret and this one stays as unused extra — harmless,
+# and it keeps the fail-fast path identical for everyone.
+ensure_signing_secret() {
+  local secret_name="${RELEASE_NAME}-signing-secret"
+  if kubectl get secret "$secret_name" -n "$NAMESPACE" &>/dev/null; then
+    info "Signing secret ${secret_name} present — preserving across this deploy."
+    return 0
+  fi
+  # 256 bits of entropy, hex-encoded. Bounded read of /dev/urandom (see gen_hash).
+  local secret_value tmp
+  secret_value=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  tmp=$(mktemp)
+  # The literal secret only ever exists in the 0600 temp file — never in argv
+  # (process listings) and never in shell history.
+  printf '%s' "$secret_value" > "$tmp"
+  if kubectl create secret generic "$secret_name" -n "$NAMESPACE" \
+      --from-file=jwt-secret="$tmp"; then
+    success "Created per-install signing secret ${secret_name} (256-bit)."
+  else
+    error "Failed to create signing secret ${secret_name}."
+    rm -f "$tmp"
+    exit 1
+  fi
+  rm -f "$tmp"
+}
+
 # Install the cluster-singleton operators ONCE (idempotent: skipped if their Helm
 # release already exists, so concurrent instance deploys never disturb them).
 # These own cluster-scoped CRDs/webhooks, so they MUST be shared, not per-instance.
@@ -379,6 +413,11 @@ install_or_upgrade() {
     "app.kubernetes.io/managed-by=Helm" \
     --overwrite
   info "Namespace ready: $NAMESPACE"
+
+  # FR-9.1: the per-install JWT signing secret must exist before the new gateway
+  # pods roll — without it they fail-fast by design (AC-12). Create-if-missing /
+  # preserve-if-exist; never stored in Helm values (release history).
+  ensure_signing_secret
 
   # Ensure Dynatrace operator namespace exists (needed by DynaKube CR)
   if ! kubectl get namespace "$DYNATRACE_NAMESPACE" &>/dev/null; then

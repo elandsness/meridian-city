@@ -21,9 +21,18 @@ if (configPath && fs.existsSync(configPath)) {
   }
 }
 
+// FR-9.1: the built-in default below is public in this repo — a gateway that
+// signs logins with it accepts tokens minted by any other install (and by
+// anyone who reads the repo), so the gateway refuses to start when the secret
+// is missing or still at the default. scripts/deploy.sh generates a per-install
+// 256-bit secret into Secret <release>-signing-secret, and the chart mounts it
+// as JWT_SECRET (helm/templates/api-gateway.yaml). Local dev: set JWT_SECRET
+// to any non-default value.
+const JWT_SECRET_DEFAULT='meridian-demo-secret-change-me'
+
 const config = {
   PORT: process.env.PORT || 3000,
-  JWT_SECRET: process.env.JWT_SECRET || 'meridian-demo-secret-change-me',
+  JWT_SECRET: process.env.JWT_SECRET || JWT_SECRET_DEFAULT,
   AUTH_USERNAME: process.env.AUTH_USERNAME || 'demo',
   AUTH_PASSWORD: process.env.AUTH_PASSWORD || 'dynatrace',
   DEMO_API_KEY: process.env.DEMO_API_KEY || '',
@@ -88,6 +97,17 @@ async function build () {
 }
 
 async function start () {
+  // FR-9.1 fail-fast: refuse to run without a per-install signing secret, and
+  // name the fix in the startup error (AC-12).
+  if (!config.JWT_SECRET || config.JWT_SECRET=== JWT_SECRET_DEFAULT) {
+    console.error(
+      'FATAL: api-gateway JWT_SECRET is missing or equals the built-in default. ' +
+      'Tokens signed with the repo default would be accepted by every Meridian ' +
+      'install. Run ./scripts/deploy.sh upgrade to generate the per-install ' +
+      'signing secret (local dev: set JWT_SECRET to a random 256-bit value).'
+    )
+    process.exit(1)
+  }
   let app
   try {
     app = await build()

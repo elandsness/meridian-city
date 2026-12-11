@@ -1250,6 +1250,14 @@ auth:
   demoApiKey: ""
   demoApiKeyExistingSecret: ""
   demoApiKeyExistingSecretKey: ""
+  # FR-9.1 per-install JWT signing secret. Do NOT set it here — Helm keeps values
+  # in its release history, and this secret must never travel that way.
+  # scripts/deploy.sh generates a random 256-bit secret into a per-install Secret
+  # <release>-signing-secret (create-if-missing / preserve-if-exist) on every
+  # install and upgrade, and api-gateway refuses to start without it (AC-12).
+  # The only reason to set these two is a bring-your-own signing secret.
+  jwtSecretExistingSecret: ""
+  jwtSecretExistingSecretKey: ""
 
 # ---------------------------------------------------------------------------
 # API Gateway (Node.js / Fastify)
