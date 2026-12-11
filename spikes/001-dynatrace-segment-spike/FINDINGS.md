@@ -106,6 +106,16 @@ Needed for the remaining Phase 0/1 verifications and the production feature set:
   read/write/delete. No "share" scope appears in the SDK — reconcile against the tenant's
   scope list when adding.
 
+**Empirical retest (2026-12-11, after user confirmed scopes were added):** the token in
+the cluster secret (`dt0s16…`, 80 chars, sha256 fingerprint `c20546347937…`) is identical
+in the cluster secret, the Hermes MCP config, and values-custom.yaml — and both write probes
+still 403 after ~6 minutes of retries (segment POST: "Required permissions not met";
+RUM POST: "OAuth token is missing required scope. Use one of: [rum:frontends:write]").
+Read-side scopes on the same token work (filter-segments list 200, query:execute 200,
+routing PUT 200, requestAttributes create 201). So the scope edit did not land on this
+token string — user to confirm which token was scoped; if a new token was created, it must
+replace this one in the secret/config.
+
 ## Environment notes
 
 - Shared tenant hosts 6 other Meridian instances (val1, g2re, 0xsa, 4ak5, hfb1, ghi5) plus
