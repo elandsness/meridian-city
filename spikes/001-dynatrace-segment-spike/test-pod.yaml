@@ -1,0 +1,52 @@
+# Phase 0 spike: emits BusinessEvents-format JSON lines to stdout with a
+# meridian.industry field, alternating two hardcoded industry ids.
+# Picked up by the DT log collector -> routing entry "Meridian — Phase0 Spike (58u0)"
+# -> pipeline meridian-58u0-phase0-spike, which derives event.provider from the
+# field (P0-B). Uses the ai-service image (has python3) so no new image is needed.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: phase0-spike-58u0
+  namespace: meridian-58u0
+  labels:
+    app: phase0-spike
+    app.kubernetes.io/part-of: meridian
+spec:
+  restartPolicy: Never
+  containers:
+    - name: emitter
+      image: ghcr.io/elandsness/meridian-city/ai-service:latest
+      command: ["python3", "-c"]
+      args:
+        - |
+          import json, time, datetime
+          n = 0
+          while True:
+              n += 1
+              industry = "phase0a" if n % 2 else "phase0b"
+              state = "created" if n % 2 else "verified"
+              now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+              line = {
+                  "@timestamp": now, "@version": "1",
+                  "message": "spikewidget." + state,
+                  "logger_name": "Phase0Spike",
+                  "thread_name": "main", "level": "INFO", "level_value": 20000,
+                  "event.type": "spikewidget." + state,
+                  "spikewidget.id": "w-%06d" % n,
+                  "spikewidget.state": state,
+                  "spikewidget.from_state": "created" if state == "verified" else "",
+                  "meridian.industry": industry,
+                  "event.timestamp": now,
+                  "service": "phase0-spike",
+              }
+              # separators: compact JSON (no spaces) so the routing phrase
+              # "logger_name":"Phase0Spike" matches, like LogstashEncoder output
+              print(json.dumps(line, separators=(",", ":")), flush=True)
+              time.sleep(1)
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
