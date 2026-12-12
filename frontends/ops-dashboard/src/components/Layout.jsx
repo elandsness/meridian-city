@@ -7,11 +7,13 @@ import { useConfig } from '../config/ConfigContext';
 const NAV = [
   { path: '/command-center', label: 'Command Center', icon: '🛰️' },
   { path: '/demo-control', label: 'Demo Control', icon: '⚙️' },
+  { path: '/admin', label: 'Admin', icon: '🛡️', adminOnly: true },
 ];
 
 export default function Layout() {
   const { user, logout } = useAuth();
   const cfg = useConfig();
+  const nav = NAV.filter((s) => !s.adminOnly || user?.role === 'admin');
 
   return (
     <div className="flex h-full min-h-screen">
@@ -28,7 +30,7 @@ export default function Layout() {
 
         {/* Nav */}
         <nav className="flex-1 py-4 overflow-y-auto">
-          {NAV.map((s) => (
+          {nav.map((s) => (
             <NavLink
               key={s.path}
               to={s.path}

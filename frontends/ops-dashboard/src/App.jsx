@@ -5,11 +5,22 @@ import Layout from './components/Layout.jsx';
 import Login from './pages/Login.jsx';
 import CommandCenter from './pages/CommandCenter.jsx';
 import DemoControl from './pages/DemoControl.jsx';
+import Admin from './pages/Admin.jsx';
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated } = useAuth();
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
+  }
+  return children;
+}
+
+// FR-9.5/AC-9: the Admin area is client-side gated here; the gateway enforces
+// the same role server-side on every /demo-control/admin route (403 otherwise).
+function AdminRoute({ children }) {
+  const { user } = useAuth();
+  if (user?.role !== 'admin') {
+    return <Navigate to="/command-center" replace />;
   }
   return children;
 }
@@ -31,6 +42,7 @@ function AppRoutes() {
         <Route index element={<Navigate to="/command-center" replace />} />
         <Route path="/command-center" element={<CommandCenter />} />
         <Route path="/demo-control" element={<DemoControl />} />
+        <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />
       </Route>
 
       <Route path="*" element={<Navigate to="/command-center" replace />} />
