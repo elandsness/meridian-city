@@ -303,5 +303,72 @@ class TestResultReport(unittest.TestCase):
         self.assertEqual(received['body']['rum_frontend_id'], 'rum-42')
 
 
+class TestFrontendRetry(unittest.TestCase):
+    """Probe 002 (2026-12-12, live tenant): the RUM frontend lifecycle has a
+    ~20s Smartscape/indexing lag — DELETE right after CREATE 404s until the
+    frontend is indexed, and a deleted frontendName stays occupied ("must be
+    unique") for ~20s. The provisioner spans both windows with retries."""
+
+    def _mod(self, **over):
+        env = dict(BASE_ENV)
+        env.update({'DT_INDUSTRY_ID': 'airport',
+                    'DT_FRONTEND_DELETE_RETRY_DELAY_S': '0',
+                    'DT_FRONTEND_REUSE_WAIT_S': '0'})
+        env.update(over)
+        return load_module(env)
+
+    def test_delete_retries_until_indexed(self):
+        mod = self._mod()
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append((method, path))
+            if method == 'DELETE':
+                return (404, {'error': 'not found'}) if len(calls) < 3 else (204, '')
+            raise AssertionError(path)
+
+        mod.platform_api = fake
+        self.assertTrue(mod._delete_frontend_with_retry('FRONTEND-1'))
+        self.assertEqual(len(calls), 3)
+
+    def test_delete_gives_up_after_configured_attempts(self):
+        mod = self._mod(DT_FRONTEND_DELETE_ATTEMPTS='2')
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append(method)
+            return 404, {}
+
+        mod.platform_api = fake
+        self.assertFalse(mod._delete_frontend_with_retry('FRONTEND-1'))
+        self.assertEqual(len(calls), 2)
+
+    def test_create_retries_unique_violation_once(self):
+        mod = self._mod()
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append(body)
+            if len(calls) == 1:
+                return 400, {'error': 'The frontend name must be unique across the environment.'}
+            return 201, {'frontendId': 'FRONTEND-9'}
+
+        mod.platform_api = fake
+        self.assertEqual(mod.provision_industry_rum_frontend(), 'FRONTEND-9')
+        self.assertEqual(len(calls), 2)
+
+    def test_create_gives_up_when_unique_violation_is_real(self):
+        mod = self._mod()
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append(body)
+            return 400, {'error': 'must be unique'}
+
+        mod.platform_api = fake
+        self.assertIsNone(mod.provision_industry_rum_frontend())
+        self.assertEqual(len(calls), 2)  # one wait-and-retry, then keep existing
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

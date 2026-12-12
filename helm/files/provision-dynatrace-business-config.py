@@ -63,6 +63,7 @@ Env:
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -81,6 +82,13 @@ INDUSTRY_ID = os.environ.get("DT_INDUSTRY_ID", "").strip()
 # demo-control-api. Captured at import time like every other setting, so the
 # value survives env restoration in tests and never depends on call ordering.
 RESULT_URL = os.environ.get("DT_RESULT_URL", "").strip()
+# Probe 002 (2026-12-12, live tenant): the RUM frontend lifecycle has a ~20s
+# Smartscape/indexing lag — DELETE right after CREATE 404s until the frontend
+# is indexed, and a deleted frontendName stays occupied ("must be unique")
+# for ~20s. These delays span that window; the unit tests set them to 0.
+FRONTEND_DELETE_ATTEMPTS = int(os.environ.get("DT_FRONTEND_DELETE_ATTEMPTS", "4"))
+FRONTEND_DELETE_RETRY_DELAY_S = int(os.environ.get("DT_FRONTEND_DELETE_RETRY_DELAY_S", "15"))
+FRONTEND_REUSE_WAIT_S = int(os.environ.get("DT_FRONTEND_REUSE_WAIT_S", "25"))
 BASE = APPS + "/platform/classic/environment-api/v2/settings"
 
 
@@ -831,10 +839,11 @@ def provision_industry_segment():
 
 def provision_industry_rum_frontend():
     """FR-2.9: one agentless RUM frontend per industry, named
-    meridian(<hash>)-<id>. frontendName must be unique across the environment
-    and an immediate re-create under the same name returned 400 in Phase 0 —
-    so on 400 we warn and keep the existing frontend instead of failing the
-    upload (open question: delayed name reuse vs in-place update)."""
+    meridian(<hash>)-<id>. frontendName must be unique across the environment;
+    probe 002 established the unique-violation 400 is the transient post-delete
+    reuse window (~20s), so a single wait-and-retry spans it. A POST under an
+    established frontendName is an upsert (same id back), so replace-uploads
+    never hit the 400 path."""
     frontend_name = _industry_object_name()
     payload = {
         "displayName": "Meridian %s %s" % (HASH, INDUSTRY_ID),
@@ -842,18 +851,49 @@ def provision_industry_rum_frontend():
         "type": "WEB_AGENTLESS",
         "enableRum": True,
     }
-    status, body = platform_api("POST", "/rum/v1/frontends", payload)
-    if status in (200, 201):
-        fid = None
-        if isinstance(body, dict):
-            fid = body.get("frontendId") or body.get("id") or body.get("entityId")
-        print("  created RUM frontend %s%s" % (frontend_name, (" -> " + str(fid)) if fid else ""))
-        return fid
+    status, body = None, None
+    for attempt in (1, 2):
+        status, body = platform_api("POST", "/rum/v1/frontends", payload)
+        if status in (200, 201):
+            fid = None
+            if isinstance(body, dict):
+                fid = body.get("frontendId") or body.get("id") or body.get("entityId")
+            print("  created RUM frontend %s%s" % (frontend_name, (" -> " + str(fid)) if fid else ""))
+            return fid
+        if status == 400 and attempt == 1:
+            # Probe 002: the unique-violation 400 is the post-delete reuse
+            # window (~20s) — wait it out and retry once. (A POST under an
+            # ESTABLISHED frontendName is an upsert returning the same id, so
+            # replace-uploads never hit this path.)
+            print("  RUM frontend %s name still occupied (400 unique) — waiting %ds for the reuse window"
+                  % (frontend_name, FRONTEND_REUSE_WAIT_S))
+            time.sleep(FRONTEND_REUSE_WAIT_S)
+            continue
+        break
     if status == 400:
         print("  WARN: RUM frontend %s already exists (frontendName must be unique) — keeping the existing one" % frontend_name)
-        return None
-    print("  WARN: RUM frontend create %s failed: %s %s" % (frontend_name, status, body))
+    else:
+        print("  WARN: RUM frontend create %s failed: %s %s" % (frontend_name, status, body))
     return None
+
+
+def _delete_frontend_with_retry(fid):
+    """DELETE /rum/v1/frontends/<id> with retries. Probe 002: a frontend
+    deleted within the Smartscape indexing window 404s until it is indexed
+    (~20s); an already-gone id answers 204 (the delete is idempotent).
+    Without the retry, an uninstall right after creation would orphan it."""
+    for attempt in range(1, FRONTEND_DELETE_ATTEMPTS + 1):
+        status, body = platform_api("DELETE", "/rum/v1/frontends/%s" % fid)
+        if status in (200, 204):
+            print("  deleted RUM frontend %s" % fid)
+            return True
+        if status == 404 and attempt < FRONTEND_DELETE_ATTEMPTS:
+            print("  RUM frontend %s not yet indexed (404) — retry %d/%d in %ds"
+                  % (fid, attempt, FRONTEND_DELETE_ATTEMPTS, FRONTEND_DELETE_RETRY_DELAY_S))
+            time.sleep(FRONTEND_DELETE_RETRY_DELAY_S)
+            continue
+        print("  WARN: delete RUM frontend %s failed: %s %s" % (fid, status, body))
+        return False
 
 
 def deprovision_industry_objects():
@@ -896,11 +936,7 @@ def deprovision_industry_objects():
     # industry records hold them. Without ids we warn rather than guess.
     ids = [x.strip() for x in os.environ.get("DT_RUM_FRONTEND_IDS", "").split(",") if x.strip()]
     for fid in ids:
-        status, body = platform_api("DELETE", "/rum/v1/frontends/%s" % fid)
-        if status in (200, 204, 404):
-            print("  deleted RUM frontend %s" % fid)
-        else:
-            print("  WARN: delete RUM frontend %s failed: %s %s" % (fid, status, body))
+        _delete_frontend_with_retry(fid)
     if not ids:
         print("  WARN: no DT_RUM_FRONTEND_IDS supplied — RUM frontends for this scope may remain (open question: list mechanism)")
 
