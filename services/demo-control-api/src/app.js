@@ -35,8 +35,9 @@ const jwtPlugin           = require('@fastify/jwt')
 const { createFailureSystem } = require('./failures')
 const { createPgAdminStore } = require('./admin/store')
 const { createPgIndustriesStore } = require('./industries/store')
+const { createProvisioningLauncher } = require('./provisioning/jobs')
 
-async function build ({ failures, adminStore, industriesStore } = {}) {
+async function build ({ failures, adminStore, industriesStore, provisioningLauncher } = {}) {
   const app = fastify({
     logger: {
       level: process.env.LOG_LEVEL || 'info',
@@ -81,6 +82,11 @@ async function build ({ failures, adminStore, industriesStore } = {}) {
   if (industriesStore) {
     app.decorate('industriesStore', industriesStore)
   }
+
+  // FR-2.4: provisioning Job launcher (in-cluster only; disabled locally).
+  if (provisioningLauncher) {
+    app.decorate('provisioningLauncher', provisioningLauncher)
+  }
   app.log.info({ failures: system.catalog.list().map((f) => ({ id: f.id, available: f.available })) }, 'failure catalog loaded')
 
   await app.register(healthRoutes)
@@ -97,7 +103,10 @@ async function build ({ failures, adminStore, industriesStore } = {}) {
     await app.register(industriesRoutes)
   }
 
-  app.addHook('onClose', async () => system.orchestrator.shutdown())
+  app.addHook('onClose', async () => {
+    system.orchestrator.shutdown()
+    if (provisioningLauncher) provisioningLauncher.stop()
+  })
 
   return app
 }
@@ -107,7 +116,8 @@ async function start () {
   try {
     const adminStore = createPgAdminStore({ logger: console, initialPassword: config.ADMIN_INITIAL_PASSWORD })
     const industriesStore = createPgIndustriesStore({ logger: console, maxIndustries: config.MAX_INDUSTRIES })
-    app = await build({ adminStore, industriesStore })
+    const provisioningLauncher = createProvisioningLauncher({ config, store: industriesStore, logger: console })
+    app = await build({ adminStore, industriesStore, provisioningLauncher })
     app.failures.orchestrator.startReconcileLoop()
     await app.listen({ port: config.PORT, host: '0.0.0.0' })
     app.log.info(`Demo Control API running on port ${config.PORT}`)

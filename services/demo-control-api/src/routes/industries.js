@@ -64,12 +64,17 @@ async function industriesRoutes (fastify) {
   }
 
   // FR-1.1/FR-1.5: upload or replace. Validation failure => 400 with field
-  // paths; nothing is stored (AC-2).
+  // paths; nothing is stored (AC-2). On success, FR-2.4 provisioning runs as
+  // a Kubernetes Job (fire-and-forget: the upload itself never fails because
+  // of the cluster — FR-2.5 keeps the outcome on the record for retry).
   fastify.post('/api/v1/industries', async (request, reply) => {
     const payload = await requireAdmin(request, reply)
     if (!payload) return
     try {
       const summary = await store.upload({ sourceYaml: extractYaml(request), uploadedBy: payload.sub || null })
+      if (fastify.provisioningLauncher) {
+        fastify.provisioningLauncher.triggerProvision(summary.industry_id)
+      }
       return reply.code(summary.replaced ? 200 : 201).send(summary)
     } catch (err) {
       return mapStoreError(reply, err)
@@ -124,11 +129,63 @@ async function industriesRoutes (fastify) {
   })
 
   // FR-1.11/FR-1.12: removal; the default config cannot be removed (409).
+  // FR-1.11 also removes the industry's Dynatrace objects: the delete Job is
+  // fired only after the row is gone, and carries the RUM frontend id read
+  // BEFORE removal (frontends cannot be listed — the collection GET is 405 —
+  // so the record is the only place their ids live).
   fastify.delete('/api/v1/industries/:id', async (request, reply) => {
     const payload = await requireAdmin(request, reply)
     if (!payload) return
     try {
-      return reply.code(200).send(await store.remove(request.params.id))
+      let rumFrontendId = null
+      try {
+        const rec = await store.get(request.params.id)
+        rumFrontendId = rec.rum_frontend_id || null
+      } catch (err) {
+        // Not found / unavailable — the authoritative check happens in remove().
+      }
+      const result = await store.remove(request.params.id)
+      if (fastify.provisioningLauncher) {
+        fastify.provisioningLauncher.triggerDelete(request.params.id, rumFrontendId)
+      }
+      return reply.code(200).send(result)
+    } catch (err) {
+      return mapStoreError(reply, err)
+    }
+  })
+
+  // FR-2.5: retry a failed provision (admin). The provisioner is idempotent,
+  // so re-running for the same config_version replaces the failed Job.
+  fastify.post('/api/v1/industries/:id/provision', async (request, reply) => {
+    const payload = await requireAdmin(request, reply)
+    if (!payload) return
+    try {
+      await store.get(request.params.id) // 404 for unknown/removed ids
+    } catch (err) {
+      return mapStoreError(reply, err)
+    }
+    const started = fastify.provisioningLauncher
+      ? await fastify.provisioningLauncher.triggerProvision(request.params.id)
+      : false
+    return reply.code(202).send({ industry_id: request.params.id, provisioning: !!started })
+  })
+
+  // FR-2.5: the provisioning Job reports its own outcome here (in-cluster
+  // caller; never gateway-proxied — /internal/* is not in the gateway route
+  // table). Best-effort from the Job's side: demo-control-api also polls the
+  // Job and records the terminal state itself if no report ever arrives.
+  fastify.post('/internal/industries/:id/provisioning-result', async (request, reply) => {
+    const body = request.body && typeof request.body === 'object' && !Buffer.isBuffer(request.body) ? request.body : {}
+    const status = typeof body.status === 'string' ? body.status.trim() : ''
+    if (!status) return sendError(reply, 400, 'status is required')
+    const fields = { status }
+    if (typeof body.log_tail === 'string') fields.provisioning_log = body.log_tail.slice(-8000)
+    if (typeof body.rum_frontend_id === 'string' && body.rum_frontend_id.trim()) {
+      fields.rum_frontend_id = body.rum_frontend_id.trim()
+    }
+    try {
+      await store.setProvisioningStatus(request.params.id, fields)
+      return reply.code(200).send({ ok: true })
     } catch (err) {
       return mapStoreError(reply, err)
     }

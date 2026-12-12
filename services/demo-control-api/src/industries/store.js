@@ -170,6 +170,18 @@ class IndustryStore {
     return { ...summarize(record), provisioning_log: record.provisioning_log ?? null }
   }
 
+  /**
+   * The full row — not the summarized public shape. Used by the provisioning
+   * launcher (FR-2.4), which needs the parsed industry block to build the
+   * Job env. Never exposed over HTTP (the public routes use get()/list()).
+   */
+  async getRecord (id) {
+    await this.ensureReady()
+    const record = await this.backend.getRow(id)
+    if (!record) throw new IndustryNotFoundError(id)
+    return record
+  }
+
   async getSource (id) {
     await this.ensureReady()
     const record = await this.backend.getRow(id)
@@ -198,6 +210,22 @@ class IndustryStore {
     await this.backend.setDefault(id)
     this.logger.info({ event: 'industry_default', industry_id: id }, 'default industry changed')
     return { industry_id: id, is_default: true, config_version: await this.backend.version() }
+  }
+
+  /**
+   * FR-2.5: record a provisioning Job's outcome (status / log tail / RUM
+   * frontend id). Deliberately NOT a config mutation: the config_version
+   * counter is untouched, so generators polling /internal/industries are not
+   * woken by provisioning bookkeeping.
+   */
+  async setProvisioningStatus (id, fields) {
+    await this.ensureReady()
+    const updated = await this.backend.updateProvisioning(id, fields || {})
+    if (!updated) throw new IndustryNotFoundError(id)
+    this.logger.info(
+      { event: 'provisioning_status', industry_id: id, status: (fields || {}).status ?? null },
+      'provisioning status recorded'
+    )
   }
 }
 
@@ -286,6 +314,21 @@ function createPgIndustriesBackend () {
         client.release()
       }
     },
+    async updateProvisioning (id, fields) {
+      const sets = []
+      const vals = []
+      let i = 1
+      if ('status' in fields) { sets.push(`status = $${i++}`); vals.push(fields.status) }
+      if ('provisioning_log' in fields) { sets.push(`provisioning_log = $${i++}`); vals.push(fields.provisioning_log) }
+      if ('rum_frontend_id' in fields) { sets.push(`rum_frontend_id = $${i++}`); vals.push(fields.rum_frontend_id) }
+      if (!sets.length) return 0
+      vals.push(id)
+      const r = await pool().query(
+        `UPDATE demo_config.industries SET ${sets.join(', ')}, updated_at = NOW() WHERE industry_id = $${i}`,
+        vals
+      )
+      return r.rowCount
+    },
   }
 }
 
@@ -323,6 +366,12 @@ function createMemoryIndustriesBackend () {
       const r = rows.get(id)
       rows.set(id, { ...r, is_default: true })
       version += 1
+    },
+    async updateProvisioning (id, fields) {
+      const r = rows.get(id)
+      if (!r) return 0
+      rows.set(id, { ...r, ...fields })
+      return 1
     },
   }
 }

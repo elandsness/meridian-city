@@ -60,6 +60,31 @@ spec:
             # FR-1.4: cap on loaded industry configs (409 when reached).
             - name: MAX_INDUSTRIES
               value: {{ .Values.demoConfig.maxIndustries | default 5 | quote }}
+            # FR-2.4: the provisioning Job launcher. It hands the platform-token
+            # secretKeyRef to the Jobs it creates — demo-control-api itself never
+            # reads the token. Same script ConfigMap and image as the install-time
+            # hook Jobs (dynatrace-business-config.yaml), so upload-time and
+            # install-time provisioning run the identical provisioner.
+            - name: PROVISIONING_ENABLED
+{{- if and .Values.dynatrace.businessConfig.enabled (or .Values.dynatrace.businessConfig.platformToken .Values.dynatrace.businessConfig.platformTokenExistingSecret) }}
+              value: "true"
+{{- else }}
+              value: "false"
+{{- end }}
+            - name: DT_PROVISIONER_IMAGE
+              value: {{ .Values.dynatrace.businessConfig.image | default "python:3.12-slim" | quote }}
+            - name: DT_SCRIPT_CONFIG_MAP
+              value: {{ printf "%s-dt-business-config" (include "meridian.fullname" .) | quote }}
+            - name: DT_TOKEN_SECRET_NAME
+              value: {{ include "meridian.dynatracePlatformTokenSecretName" . | quote }}
+            - name: DT_TOKEN_SECRET_KEY
+              value: {{ include "meridian.dynatracePlatformTokenSecretKey" . | quote }}
+            - name: DT_APPS_URL
+              value: {{ .Values.dynatrace.businessConfig.appsBaseUrl | default (printf "https://%s.apps.dynatrace.com" .Values.dynatrace.environmentId) | quote }}
+            - name: DT_INSTANCE_HASH
+              value: {{ include "meridian.instanceHash" . | quote }}
+            - name: DEMO_CONTROL_INTERNAL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             # Failure orchestrator: fault-agent targets (enabled services only) and
             # the capability matrix. The per-service *_URL vars below are fallbacks
             # and serve the non-fault routes (fleet, traffic, command center).
@@ -131,6 +156,15 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # FR-2.4: the provisioning Job launcher creates/reads/deletes Jobs in this
+  # namespace and reads their pod logs (FR-2.5 status + log tail). Namespaced
+  # only — concurrent instances never touch each other's Jobs.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

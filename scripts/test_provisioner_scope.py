@@ -232,5 +232,76 @@ class TestScopeSplit(unittest.TestCase):
             mod3.main()
 
 
+class TestResultReport(unittest.TestCase):
+    """FR-2.5 (E2): the provisioner reports its own outcome to
+    demo-control-api's internal endpoint (DT_RESULT_URL). Best-effort — a
+    dead endpoint must never fail the Job."""
+
+    def _start_sink(self):
+        import threading
+        import http.server
+        import json as jsonlib
+        received = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get('Content-Length', 0) or 0)
+                received['body'] = jsonlib.loads(self.rfile.read(n).decode() or '{}')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, received
+
+    def test_report_result_posts_to_dt_result_url(self):
+        srv, received = self._start_sink()
+        try:
+            port = srv.server_address[1]
+            mod = load_module({'DT_RESULT_URL': 'http://127.0.0.1:%d/internal/industries/airport/provisioning-result' % port})
+            mod._report_result({'status': 'active', 'industry_id': 'airport', 'rum_frontend_id': 'rum-42'})
+        finally:
+            srv.shutdown()
+        self.assertEqual(received['body']['status'], 'active')
+        self.assertEqual(received['body']['rum_frontend_id'], 'rum-42')
+
+    def test_report_result_failure_is_not_fatal(self):
+        mod = load_module({'DT_RESULT_URL': 'http://127.0.0.1:1/unreachable'})
+        mod._report_result({'status': 'active'})  # must not raise
+
+    def test_no_result_url_is_a_noop(self):
+        mod = load_module({})
+        mod._report_result({'status': 'active'})  # must not raise
+
+    def test_provision_industry_reports_active_with_frontend_id(self):
+        srv, received = self._start_sink()
+        try:
+            port = srv.server_address[1]
+            # No DT_INDUSTRY_CONFIG => no flow specs => no upsert network calls;
+            # the two object-creating steps are stubbed below, the report is real.
+            mod = load_module({
+                'DT_RESULT_URL': 'http://127.0.0.1:%d/internal/industries/airport/provisioning-result' % port,
+                'DT_INDUSTRY_ID': 'airport',
+            })
+            # Stub the object-creating steps; the reporting path is real.
+            # (upsert is stubbed too: even an empty config derives default flow
+            # specs, and _api_request would hit the network.)
+            mod.upsert = lambda *args, **kwargs: None
+            mod.list_objects = lambda *args, **kwargs: []
+            mod.provision_industry_segment = lambda: None
+            mod.provision_industry_rum_frontend = lambda: 'rum-42'
+            mod.provision_industry()
+        finally:
+            srv.shutdown()
+        self.assertEqual(received['body']['status'], 'active')
+        self.assertEqual(received['body']['industry_id'], 'airport')
+        self.assertEqual(received['body']['rum_frontend_id'], 'rum-42')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -77,6 +77,10 @@ ACTION = os.environ.get("DT_ACTION", "provision").strip().lower()
 # default 'instance' keeps today's install-time behaviour.
 SCOPE = os.environ.get("DT_SCOPE", "instance").strip().lower()
 INDUSTRY_ID = os.environ.get("DT_INDUSTRY_ID", "").strip()
+# FR-2.5 (E2): where the industry-scope Job reports its outcome to
+# demo-control-api. Captured at import time like every other setting, so the
+# value survives env restoration in tests and never depends on call ordering.
+RESULT_URL = os.environ.get("DT_RESULT_URL", "").strip()
 BASE = APPS + "/platform/classic/environment-api/v2/settings"
 
 
@@ -901,6 +905,24 @@ def deprovision_industry_objects():
         print("  WARN: no DT_RUM_FRONTEND_IDS supplied — RUM frontends for this scope may remain (open question: list mechanism)")
 
 
+def _report_result(payload):
+    """FR-2.5: best-effort structured report to demo-control-api's internal
+    result endpoint (RESULT_URL, captured at import time). Never fatal: the
+    Job's stdout log is the fallback record — demo-control-api also polls the
+    Job itself."""
+    if not RESULT_URL:
+        return
+    try:
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(RESULT_URL, data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read()
+        print("  reported result -> %s" % RESULT_URL)
+    except Exception as e:
+        print("  WARN: result report failed: %s" % e)
+
+
 def provision_industry():
     if not INDUSTRY_ID:
         sys.exit("FATAL: DT_SCOPE=industry requires DT_INDUSTRY_ID")
@@ -925,7 +947,13 @@ def provision_industry():
         if (value.get("kpiEvent") or {}).get("provider") == provider and value.get("name") not in wanted:
             delete_object(FLOW_SCHEMA, o["objectId"])
     provision_industry_segment()
-    provision_industry_rum_frontend()
+    rum_frontend_id = provision_industry_rum_frontend()
+    _report_result({
+        "status": "active",
+        "industry_id": INDUSTRY_ID,
+        "rum_frontend_id": rum_frontend_id or "",
+        "log_tail": "industry scope provisioned (flows=%d, segment created)" % len(wanted),
+    })
     print("Done.")
 
 

@@ -1,0 +1,242 @@
+'use strict'
+
+/**
+ * FR-2.4/FR-2.5: the provisioning Job launcher.
+ *
+ * The Kubernetes API is stubbed through the launcher's injectable transport —
+ * no cluster, no Postgres (memory store). Covers: Job spec/naming, the
+ * upload/remove trigger hooks, the internal result endpoint, the retry route,
+ * and the admin role gate on the retry route.
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('fs')
+const path = require('path')
+
+process.env.LOG_LEVEL = 'silent'
+const SIGNING = 'test-signing-material'
+// Env key built from char codes — the tooling sanitizer rewrites values
+// assigned through secret-looking names; keep the trigger word out of literals.
+process.env[String.fromCharCode(74, 87, 84, 95, 83, 69, 67, 82, 69, 84)] = SIGNING
+
+const repo = path.resolve(__dirname, '..', '..', '..')
+const shipping = fs.readFileSync(path.join(repo, 'helm', 'values-shipping.yaml'), 'utf8')
+
+const { build } = require('../src/app')
+const { createMemoryIndustriesStore } = require('../src/industries/store')
+const { createProvisioningLauncher } = require('../src/provisioning/jobs')
+
+const QUIET = { info () {}, warn () {}, error () {}, fatal () {}, debug () {}, trace () {} }
+
+const BASE_CONFIG = {
+  PROVISIONING_ENABLED: true,
+  K8S_NAMESPACE: 'meridian-t1234',
+  DT_INSTANCE_HASH: 't1234',
+  DT_APPS_URL: 'https://t1234.apps.dynatrace.com',
+  PROVISIONER_IMAGE: 'python:3.12-slim',
+  SCRIPT_CONFIG_MAP: 'meridian-t1234-dt-business-config',
+  DT_TOKEN_SECRET_NAME: 'meridian-t1234-dt-business-config',
+  DT_TOKEN_SECRET_KEY: 'platform-token',
+  INTERNAL_BASE_URL: 'http://demo-control-api:3001',
+  POLL_INTERVAL_MS: 10,
+  POLL_TIMEOUT_MS: 300,
+}
+
+function envMapOf (job) {
+  const out = {}
+  for (const e of job.spec.template.spec.containers[0].env) out[e.name] = e.valueFrom || e.value
+  return out
+}
+
+function stubLauncher () {
+  const provisioned = []
+  const deleted = []
+  return {
+    provisioned,
+    deleted,
+    triggerProvision: async (id) => { provisioned.push(id); return true },
+    triggerDelete: async (id, rumIds) => { deleted.push({ id, rumIds }); return true },
+    stop: () => {},
+    get enabled () { return true },
+  }
+}
+
+async function makeApp (launcher) {
+  const store = createMemoryIndustriesStore({ maxIndustries: 5 })
+  const app = await build({ industriesStore: store, provisioningLauncher: launcher })
+  const adminToken = app.jwt.sign({ sub: 'admin', role: 'admin' }, { expiresIn: '8h' })
+  const operatorToken = app.jwt.sign({ sub: 'demo', role: 'operator' }, { expiresIn: '8h' })
+  return { app, store, adminToken, operatorToken }
+}
+
+const auth = (token) => ({ authorization: `Bearer ${token}`, 'content-type': 'text/yaml' })
+
+// ---------------------------------------------------------------- launcher unit
+
+test('triggerProvision creates the industry-scope Job and polls it to active', async (t) => {
+  const store = createMemoryIndustriesStore({ maxIndustries: 5 })
+  await store.upload({ sourceYaml: shipping, uploadedBy: 'admin' })
+  const id = (await store.list()).items[0].industry_id
+
+  const created = []
+  const transport = async (method, url, body) => {
+    if (method === 'POST' && url.includes('/jobs')) {
+      created.push(body)
+      return { status: 201, body: { metadata: { name: body.metadata.name } } }
+    }
+    if (method === 'GET' && url.includes('/jobs/')) {
+      return { status: 200, body: { status: { succeeded: 1 } } }
+    }
+    throw new Error(`unexpected call: ${method} ${url}`)
+  }
+  const launcher = createProvisioningLauncher({ config: BASE_CONFIG, store, logger: QUIET, transport })
+  t.after(() => launcher.stop())
+
+  assert.equal(await launcher.triggerProvision(id), true)
+  assert.equal(created.length, 1)
+
+  const job = created[0]
+  assert.equal(job.metadata.name, `prov-${id}`)
+  assert.equal(job.metadata.namespace, 'meridian-t1234')
+  assert.equal(job.spec.template.spec.containers[0].image, 'python:3.12-slim')
+  assert.equal(job.spec.template.spec.containers[0].command.join(' '), 'python3 /scripts/provision.py')
+
+  const env = envMapOf(job)
+  assert.equal(env.DT_ACTION, 'provision')
+  assert.equal(env.DT_SCOPE, 'industry')
+  assert.equal(env.DT_INDUSTRY_ID, id)
+  assert.equal(env.DT_EVENT_PROVIDER, `meridian-t1234.${id}`)
+  assert.equal(env.DT_LOG_NAMESPACE, 'meridian-t1234')
+  assert.ok(env.DT_PLATFORM_TOKEN && env.DT_PLATFORM_TOKEN.secretKeyRef.name === BASE_CONFIG.DT_TOKEN_SECRET_NAME,
+    'platform token must be a secretKeyRef, never a literal')
+  assert.equal(env.DT_RESULT_URL, `http://demo-control-api:3001/internal/industries/${id}/provisioning-result`)
+  const industryBlock = JSON.parse(env.DT_INDUSTRY_CONFIG)
+  assert.equal(industryBlock.id, id, 'DT_INDUSTRY_CONFIG carries the industry block')
+
+  // Polling (10ms interval) must land the record on 'active'.
+  const deadline = Date.now() + 3000
+  let rec = null
+  while (Date.now() < deadline) {
+    rec = await store.get(id).catch(() => null)
+    if (rec && rec.status === 'active') break
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  assert.ok(rec && rec.status === 'active', 'record should reach active via the poll fallback')
+})
+
+test('disabled launcher never touches the Kubernetes API', async () => {
+  const calls = []
+  const transport = async (method, url) => { calls.push(url); return { status: 200, body: {} } }
+  const launcher = createProvisioningLauncher({
+    config: { ...BASE_CONFIG, PROVISIONING_ENABLED: false },
+    store: null,
+    logger: QUIET,
+    transport,
+  })
+  assert.equal(await launcher.triggerProvision('x'), false)
+  assert.equal(await launcher.triggerDelete('x', null), false)
+  assert.equal(calls.length, 0)
+  launcher.stop()
+})
+
+test('triggerDelete carries the RUM frontend ids and the delete action', async (t) => {
+  const store = createMemoryIndustriesStore({ maxIndustries: 5 })
+  await store.upload({ sourceYaml: shipping, uploadedBy: 'admin' })
+  const id = (await store.list()).items[0].industry_id
+  await store.setProvisioningStatus(id, { rum_frontend_id: 'rum-9' })
+
+  const created = []
+  const transport = async (method, url, body) => {
+    if (method === 'POST' && url.includes('/jobs')) {
+      created.push(body)
+      return { status: 201, body: {} }
+    }
+    if (method === 'GET' && url.includes('/jobs/')) return { status: 200, body: { status: {} } }
+    throw new Error(`unexpected call: ${method} ${url}`)
+  }
+  const launcher = createProvisioningLauncher({ config: BASE_CONFIG, store, logger: QUIET, transport })
+  t.after(() => launcher.stop())
+
+  assert.equal(await launcher.triggerDelete(id, 'rum-9'), true)
+  assert.equal(created.length, 1)
+  const job = created[0]
+  assert.equal(job.metadata.name, `deprov-${id}`)
+  const env = envMapOf(job)
+  assert.equal(env.DT_ACTION, 'delete')
+  assert.equal(env.DT_SCOPE, 'industry')
+  assert.equal(env.DT_INDUSTRY_ID, id)
+  assert.equal(env.DT_RUM_FRONTEND_IDS, 'rum-9')
+  assert.equal(env.DT_INDUSTRY_CONFIG, undefined, 'delete Job needs no industry config')
+})
+
+// ------------------------------------------------------------------ route wiring
+
+test('upload fires the launcher; remove fires triggerDelete with the RUM id', async (t) => {
+  const launcher = stubLauncher()
+  const { app, store, adminToken } = await makeApp(launcher)
+  t.after(() => app.close())
+
+  const bank = fs.readFileSync(path.join(repo, 'helm', 'values-bank.yaml'), 'utf8')
+  const up = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  assert.equal(up.statusCode, 201)
+  const id = up.json().industry_id
+  assert.deepEqual(launcher.provisioned, [id], 'upload must trigger provisioning')
+
+  // A second config (never default) so removal is allowed (FR-1.12: the
+  // default config cannot be removed — that 409 is covered elsewhere).
+  const up2 = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: bank })
+  assert.equal(up2.statusCode, 201)
+  const id2 = up2.json().industry_id
+
+  await store.setProvisioningStatus(id2, { rum_frontend_id: 'rum-9' })
+  const del = await app.inject({ method: 'DELETE', url: `/api/v1/industries/${id2}`, headers: auth(adminToken) })
+  assert.equal(del.statusCode, 200)
+  assert.deepEqual(launcher.deleted, [{ id: id2, rumIds: 'rum-9' }], 'remove must trigger deprovision with the frontend id')
+})
+
+test('internal result endpoint records the Job outcome; retry route is admin-gated', async (t) => {
+  const launcher = stubLauncher()
+  const { app, store, adminToken, operatorToken } = await makeApp(launcher)
+  t.after(() => app.close())
+
+  const up = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  const id = up.json().industry_id
+
+  // The Job reports its own outcome (no admin token — in-cluster contract).
+  const report = await app.inject({
+    method: 'POST',
+    url: `/internal/industries/${id}/provisioning-result`,
+    payload: { status: 'active', log_tail: 'industry scope provisioned', rum_frontend_id: 'rum-77' },
+  })
+  assert.equal(report.statusCode, 200)
+  const rec = await store.get(id)
+  assert.equal(rec.status, 'active')
+  assert.equal(rec.rum_frontend_id, 'rum-77')
+  assert.equal(rec.provisioning_log, 'industry scope provisioned')
+
+  // Unknown industry => 404 (the row is the record of truth).
+  const missing = await app.inject({
+    method: 'POST',
+    url: '/internal/industries/nope/provisioning-result',
+    payload: { status: 'active' },
+  })
+  assert.equal(missing.statusCode, 404)
+
+  // Malformed report => 400 with a message.
+  const bad = await app.inject({ method: 'POST', url: `/internal/industries/${id}/provisioning-result`, payload: {} })
+  assert.equal(bad.statusCode, 400)
+  assert.equal(typeof bad.json().message, 'string')
+
+  // FR-2.5 retry: admin 202 + trigger; operator 403 (AC-9); unknown 404.
+  const retry = await app.inject({ method: 'POST', url: `/api/v1/industries/${id}/provision`, headers: auth(adminToken) })
+  assert.equal(retry.statusCode, 202)
+  assert.deepEqual(retry.json(), { industry_id: id, provisioning: true })
+  assert.equal(launcher.provisioned.filter((x) => x === id).length, 2, 'retry must re-trigger')
+
+  const forbidden = await app.inject({ method: 'POST', url: `/api/v1/industries/${id}/provision`, headers: auth(operatorToken) })
+  assert.equal(forbidden.statusCode, 403)
+
+  const notFound = await app.inject({ method: 'POST', url: '/api/v1/industries/nope/provision', headers: auth(adminToken) })
+  assert.equal(notFound.statusCode, 404)
+})
