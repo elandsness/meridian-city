@@ -9,6 +9,7 @@ const healthRoutes = require('./routes/health')
 const authRoutes = require('./routes/auth')
 const proxyRoutes = require('./routes/proxy')
 const { createFaultAgent } = require('./faultAgent')
+const { createLoginLimiter } = require('./admin-login-limiter')
 
 // Load Industry Config for Semantic Routing
 let industryConfig = {}
@@ -21,12 +22,32 @@ if (configPath && fs.existsSync(configPath)) {
   }
 }
 
+// FR-9.1: the built-in default below is public in this repo — a gateway that
+// signs logins with it accepts tokens minted by any other install (and by
+// anyone who reads the repo), so the gateway refuses to start when the secret
+// is missing or still at the default. scripts/deploy.sh generates a per-install
+// 256-bit secret into Secret <release>-signing-secret, and the chart mounts it
+// as JWT_SECRET (helm/templates/api-gateway.yaml). Local dev: set JWT_SECRET
+// to any non-default value.
+const JWT_SECRET_DEFAULT='meridian-demo-secret-change-me'
+
 const config = {
   PORT: process.env.PORT || 3000,
-  JWT_SECRET: process.env.JWT_SECRET || 'meridian-demo-secret-change-me',
+  JWT_SECRET: process.env.JWT_SECRET || JWT_SECRET_DEFAULT,
   AUTH_USERNAME: process.env.AUTH_USERNAME || 'demo',
   AUTH_PASSWORD: process.env.AUTH_PASSWORD || 'dynatrace',
+  // FR-9.4: the admin account is not the basic-auth operator above — its
+  // bcrypt hash lives in demo-control-api's database (one per install). The
+  // login dispatcher forwards this username to demo-control's internal login.
+  ADMIN_USERNAME: process.env.ADMIN_USERNAME || 'admin',
   DEMO_API_KEY: process.env.DEMO_API_KEY || '',
+  // FR-9.10: trust proxy headers so the admin-login limiter buckets by the
+  // real client address (helm sets TRUST_PROXY behind the ingress); without
+  // it every request appears to come from the load balancer — one shared
+  // bucket anyone could use to lock the admin out.
+  TRUST_PROXY: process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1',
+  ADMIN_LOGIN_MAX_ATTEMPTS: parseInt(process.env.ADMIN_LOGIN_MAX_ATTEMPTS || '5', 10),
+  ADMIN_LOGIN_WINDOW_MS: parseInt(process.env.ADMIN_LOGIN_WINDOW_MS || '60000', 10),
   CITIZEN_SERVICE_URL: process.env.CITIZEN_SERVICE_URL || 'http://localhost:8081',
   SERVICE_DISPATCH_URL: process.env.SERVICE_DISPATCH_URL || 'http://localhost:8082',
   CITY_OPERATIONS_URL: process.env.CITY_OPERATIONS_URL || 'http://localhost:8083',
@@ -56,7 +77,15 @@ async function build () {
     logger: {
       level: 'info',
     },
+    trustProxy: config.TRUST_PROXY,
   })
+
+  // FR-9.10: failed admin logins are rate limited per client address.
+  const adminLoginLimiter = createLoginLimiter({
+    maxAttempts: config.ADMIN_LOGIN_MAX_ATTEMPTS,
+    windowMs: config.ADMIN_LOGIN_WINDOW_MS,
+  })
+  app.decorate('adminLoginLimiter', adminLoginLimiter)
 
   app.addContentTypeParser('*', { parseAs: 'buffer' }, (req, body, done) => {
     done(null, body)
@@ -88,6 +117,17 @@ async function build () {
 }
 
 async function start () {
+  // FR-9.1 fail-fast: refuse to run without a per-install signing secret, and
+  // name the fix in the startup error (AC-12).
+  if (!config.JWT_SECRET || config.JWT_SECRET=== JWT_SECRET_DEFAULT) {
+    console.error(
+      'FATAL: api-gateway JWT_SECRET is missing or equals the built-in default. ' +
+      'Tokens signed with the repo default would be accepted by every Meridian ' +
+      'install. Run ./scripts/deploy.sh upgrade to generate the per-install ' +
+      'signing secret (local dev: set JWT_SECRET to a random 256-bit value).'
+    )
+    process.exit(1)
+  }
   let app
   try {
     app = await build()
@@ -103,4 +143,5 @@ async function start () {
   }
 }
 
-start()
+module.exports = { build, config }
+if (require.main === module) start()

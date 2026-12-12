@@ -20,6 +20,41 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)/helm"
 DYNATRACE_NAMESPACE="dynatrace"
 
+# FR-9.2: initial admin password — at least 20 characters, stored in the SAME
+# per-install Secret as the signing secret (key admin-password), never in Helm
+# values (release history). Create-if-missing / preserve-if-exist per key:
+# re-runs and upgrades never regenerate it. Sets ADMIN_PW_GENERATED/ADMIN_PW_VALUE
+# for the end-of-deploy print (FR-9.2: printed once on the generating run).
+ADMIN_PW_GENERATED=0
+ADMIN_PW_VALUE=
+ensure_admin_credentials() {
+  local secret_name="${RELEASE_NAME}-signing-secret"
+  local existing
+  existing=$(kubectl get secret "$secret_name" -n "$NAMESPACE" -o jsonpath='{.data.admin-password}' 2>/dev/null || true)
+  if [[ -n "$existing" ]]; then
+    info "Admin password present in ${secret_name} — preserving across this deploy."
+    return 0
+  fi
+  local pw tmp
+  pw=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  tmp=$(mktemp)
+  printf '%s' "$pw" > "$tmp"
+  # The password only ever exists in the 0600 temp file — never in argv (process
+  # listings) and never in shell history. The dry-run|apply merge adds the new
+  # key to the existing Secret without touching jwt-secret.
+  if kubectl create secret generic "$secret_name" -n "$NAMESPACE" \
+      --from-file=admin-password="$tmp" --dry-run=client -o yaml | kubectl apply -f -; then
+    ADMIN_PW_GENERATED=1
+    ADMIN_PW_VALUE="$pw"
+    success "Generated the initial admin password (48 hex chars) into ${secret_name}/admin-password."
+  else
+    error "Failed to add admin-password to ${secret_name}."
+    rm -f "$tmp"
+    exit 1
+  fi
+  rm -f "$tmp"
+}
+
 # ---------------------------------------------------------------------------
 # Shared cluster-singleton operators — installed ONCE, reused by every instance.
 # Override the namespaces/release names via env if your cluster already hosts them.
@@ -93,6 +128,40 @@ resolve_instance() {
   fi
   NAMESPACE="${NAMESPACE:-$RELEASE_NAME}"
   info "Instance:  release=${RELEASE_NAME}  namespace=${NAMESPACE}  hash=${INSTANCE_HASH:-<none>}"
+}
+
+# FR-9.1: the per-install JWT signing secret. Created create-if-missing /
+# preserve-if-exist on every install and upgrade, BEFORE the new gateway pods
+# roll. Deliberately not rendered by the chart and never passed through Helm
+# values: Helm keeps values in its release history, and the secret must not
+# travel that way. The chart consumes it via the meridian.jwtSecret* helpers,
+# and api-gateway refuses to start when the key is missing or still equals the
+# built-in default (services/api-gateway/src/app.js, AC-12).
+# Note: with auth.jwtSecretExistingSecret (BYOS) set, the chart points the
+# gateway at the user's Secret and this one stays as unused extra — harmless,
+# and it keeps the fail-fast path identical for everyone.
+ensure_signing_secret() {
+  local secret_name="${RELEASE_NAME}-signing-secret"
+  if kubectl get secret "$secret_name" -n "$NAMESPACE" &>/dev/null; then
+    info "Signing secret ${secret_name} present — preserving across this deploy."
+    return 0
+  fi
+  # 256 bits of entropy, hex-encoded. Bounded read of /dev/urandom (see gen_hash).
+  local secret_value tmp
+  secret_value=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  tmp=$(mktemp)
+  # The literal secret only ever exists in the 0600 temp file — never in argv
+  # (process listings) and never in shell history.
+  printf '%s' "$secret_value" > "$tmp"
+  if kubectl create secret generic "$secret_name" -n "$NAMESPACE" \
+      --from-file=jwt-secret="$tmp"; then
+    success "Created per-install signing secret ${secret_name} (256-bit)."
+  else
+    error "Failed to create signing secret ${secret_name}."
+    rm -f "$tmp"
+    exit 1
+  fi
+  rm -f "$tmp"
 }
 
 # Install the cluster-singleton operators ONCE (idempotent: skipped if their Helm
@@ -380,6 +449,14 @@ install_or_upgrade() {
     --overwrite
   info "Namespace ready: $NAMESPACE"
 
+  # FR-9.1: the per-install JWT signing secret must exist before the new gateway
+  # pods roll — without it they fail-fast by design (AC-12). Create-if-missing /
+  # preserve-if-exist; never stored in Helm values (release history).
+  ensure_signing_secret
+  # FR-9.2: the initial admin password lives in the same Secret; same
+  # create-if-missing / preserve-if-exist semantics, printed once at the end.
+  ensure_admin_credentials
+
   # Ensure Dynatrace operator namespace exists (needed by DynaKube CR)
   if ! kubectl get namespace "$DYNATRACE_NAMESPACE" &>/dev/null; then
     kubectl create namespace "$DYNATRACE_NAMESPACE"
@@ -509,14 +586,23 @@ install_or_upgrade() {
   # which would deadlock the post-install hooks. The shared operators are already
   # ready (ensure_shared_operators ran with --wait), so the namespaced CR hooks
   # (CNPG Cluster / Strimzi Kafka, weight 5) reconcile as soon as they're applied.
-  helm "$cmd" "$RELEASE_NAME" "$CHART_DIR" \
-    --namespace "$NAMESPACE" \
-    --create-namespace \
-    --timeout 20m \
-    --set global.instanceHash="$INSTANCE_HASH" \
-    --set dynatrace.clusterMonitoring.enabled="$cluster_mon" \
-    "${branch_args[@]}" \
-    "$@"
+  #
+  # macOS bundles bash 3.2, which treats an EMPTY array as unbound under `set -u`
+  # (fixed in bash 4.4). branch_args is only non-empty on non-main branches, so
+  # a deploy from main on stock macOS died here with "branch_args[@]: unbound
+  # variable". Build the helm argv as an always-non-empty array and append
+  # branch_args only when it has elements — do not "simplify" this back to a
+  # bare "${branch_args[@]}" expansion.
+  local helm_args=("$cmd" "$RELEASE_NAME" "$CHART_DIR"
+    --namespace "$NAMESPACE"
+    --create-namespace
+    --timeout 20m
+    --set global.instanceHash="$INSTANCE_HASH"
+    --set dynatrace.clusterMonitoring.enabled="$cluster_mon")
+  if [[ ${#branch_args[@]} -gt 0 ]]; then
+    helm_args+=("${branch_args[@]}")
+  fi
+  helm "${helm_args[@]}" "$@"
 
   # Helm has submitted resources and hooks are running. Wait for everything to converge.
   info "Resources submitted. Waiting for full platform readiness (up to 15 min on first install)..."
@@ -625,6 +711,21 @@ install_or_upgrade() {
   # If the local LLM provider is selected, the chart deployed Ollama above —
   # pull the configured model into it now that the pods have settled.
   ensure_local_llm_model
+
+  # FR-9.2/AC-12: print the admin credentials at the end of the deploy. The
+  # password itself is printed only on the run that generated it; a preserved
+  # password is never re-printed (the re-read command always works).
+  if [[ "${ADMIN_PW_GENERATED:-0}" == "1" ]]; then
+    echo ""
+    success "Admin account initialized (one admin per install):"
+    echo "  username:   admin"
+    echo "  password:   ${ADMIN_PW_VALUE}"
+    echo "  read again: kubectl get secret ${RELEASE_NAME}-signing-secret -n ${NAMESPACE} -o jsonpath='{.data.admin-password}' | base64 --decode"
+    echo ""
+    info "After a password change in the Admin area the Secret holds only the INITIAL"
+    info "password; scripts/reset-admin-password.sh sets a new one without the old."
+    echo ""
+  fi
 
   port_forward background
 }
