@@ -1,0 +1,95 @@
+{{- /*
+FR-2.8: install/upgrade bootstrap of the default industry config.
+
+post-install,post-upgrade hook Job: loads the deployed industry overlay
+(.Values.industry — the chart's built-in block, or an SE's values-<industry>.yaml)
+into demo-control-api as the instance's industry config. The upload endpoint's
+server-side semantics do the rest: first config ever loaded becomes the default
+(FR-1.9); an upgrade replaces it in place without moving the default flag
+(FR-1.5). A successful upload fires the industry-scope provisioning Job
+(E2/FR-2.4) — bootstrap and upload-time provisioning are the same path.
+
+The hook is gated on demoConfig.bootstrapIndustry (default true) and on an
+industry block actually being present. The Job needs no ServiceAccount/Role:
+it only makes one outbound HTTP call, authenticated with a self-signed admin
+JWT built from the per-install signing Secret (secretKeyRef — the same Secret
+the gateway and demo-control-api verify against).
+*/}}
+{{- /* NOTE: no `| default true` here — sprig isEmpty treats boolean false as empty, so
+     `false | default true` flips back to true. toString-compare handles both the
+     YAML boolean and the --set string. */}}
+{{- if and (ne (toString .Values.demoConfig.bootstrapIndustry) "false") .Values.industry }}
+{{- $ns := include "meridian.namespace" . }}
+{{- $fullName := include "meridian.fullname" . }}
+{{- $hookName := printf "%s-industry-bootstrap" $fullName }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "meridian.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+  bootstrap-industry-config.py: |
+{{ .Files.Get "files/bootstrap-industry-config.py" | indent 4 }}
+  industry.yaml: |
+{{ toYaml .Values.industry | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "meridian.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "1"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  # The script retries the upload internally (demo-control-api may still be
+  # starting after install); one Job attempt is enough, a second is harmless
+  # (the upload is an idempotent replace).
+  backoffLimit: 1
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "meridian.labels" . | nindent 8 }}
+        app.kubernetes.io/component: industry-bootstrap
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: bootstrap
+          image: {{ .Values.dynatrace.businessConfig.image | default "python:3.12-slim" }}
+          command: ["python3", "/scripts/bootstrap-industry-config.py"]
+          env:
+            - name: BOOTSTRAP_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
+            - name: BOOTSTRAP_INDUSTRY_FILE
+              value: /config/industry.yaml
+            - name: BOOTSTRAP_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.jwtSecretName" . }}
+                  key: {{ include "meridian.jwtSecretKey" . }}
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: industry
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ $hookName }}
+        - name: industry
+          configMap:
+            name: {{ $hookName }}
+{{- end }}

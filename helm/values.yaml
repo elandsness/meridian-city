@@ -1763,6 +1763,12 @@ demoConfig:
   # FR-1.4: cap on simultaneously loaded industry configs; uploading past it
   # answers 409 until one is removed.
   maxIndustries: 5
+  # FR-2.8: install/upgrade bootstrap — a post-install,post-upgrade hook Job
+  # loads .Values.industry (the built-in block, or an SE's values-<industry>.yaml
+  # overlay) into demo-control-api as the instance's industry config: first
+  # config ever becomes the default; upgrades replace it in place without moving
+  # the flag. Set false to manage configs exclusively through the Admin area.
+  bootstrapIndustry: true
 
 demoControlApi:
   enabled: true
