@@ -1,0 +1,80 @@
+"""Meridian industry request context (Phase 2, FR-3).
+
+The industry travels as the ``X-Meridian-Industry`` header. Every service
+reads it into a contextvar on inbound requests, forwards it on outbound HTTP,
+and runs generator loops inside ``industry_context(id)`` so the calls, logs
+and spans they produce are tagged (FR-3.1/3.3).
+
+then run scripts/sync-industry-context.sh
+"""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+HEADER = "X-Meridian-Industry"
+SPAN_ATTRIBUTE = "meridian.industry"
+
+_industry: ContextVar = ContextVar("meridian_industry", default=None)
+
+
+def current_industry():
+    """The industry for the running async context, or None."""
+    return _industry.get()
+
+
+@contextmanager
+def industry_context(industry_id):
+    """Run a block with an industry in context (generator loops, FR-6.2)."""
+    token = _industry.set(industry_id if industry_id else None)
+    try:
+        yield
+    finally:
+        _industry.reset(token)
+
+
+def set_industry(industry_id):
+    """Set the context; returns the token for reset(). None clears it."""
+    return _industry.set(industry_id if industry_id else None)
+
+
+def reset_industry(token):
+    _industry.reset(token)
+
+
+def outbound_headers(extra=None):
+    """Headers for an outbound call: the industry when in context, plus extras."""
+    headers = dict(extra or {})
+    current = current_industry()
+    has_header = any(k.lower() == HEADER.lower() for k in headers)
+    if current and not has_header:
+        headers[HEADER] = current
+    return headers
+
+
+async def industry_middleware(request, call_next):
+    """FastAPI/Starlette HTTP middleware: header → context for the request.
+
+    Wire with ``app.middleware("http")(industry_middleware)`` before the
+    routes. The gateway is the authority that validates the header (FR-3.2),
+    so this only reads.
+    """
+    token = set_industry(_header_value(request))
+    try:
+        response = await call_next(request)
+        return response
+    finally:
+        reset_industry(token)
+
+
+def _header_value(request):
+    try:
+        headers = request.headers
+    except AttributeError:
+        return None
+    value = headers.get(HEADER)
+    if value is None:
+        value = headers.get(HEADER.lower())
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None

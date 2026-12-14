@@ -485,6 +485,9 @@ jobs:
       - name: Check vendored fault-agent copies
         run: scripts/sync-fault-agent.sh --check
 
+      - name: Industry-context copy drift check
+        run: scripts/sync-industry-context.sh --check
+
   # -------------------------------------------------------------------------
   # Helm chart lint
   # -------------------------------------------------------------------------
