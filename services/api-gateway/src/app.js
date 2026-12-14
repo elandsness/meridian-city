@@ -8,6 +8,7 @@ const authPlugin = require('./plugins/auth')
 const healthRoutes = require('./routes/health')
 const authRoutes = require('./routes/auth')
 const proxyRoutes = require('./routes/proxy')
+const { IndustryRegistry, isIndustryExemptPath } = require('./industry-registry')
 const { createFaultAgent } = require('./faultAgent')
 const { createLoginLimiter } = require('./admin-login-limiter')
 
@@ -48,6 +49,8 @@ const config = {
   TRUST_PROXY: process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1',
   ADMIN_LOGIN_MAX_ATTEMPTS: parseInt(process.env.ADMIN_LOGIN_MAX_ATTEMPTS || '5', 10),
   ADMIN_LOGIN_WINDOW_MS: parseInt(process.env.ADMIN_LOGIN_WINDOW_MS || '60000', 10),
+  // FR-4.3: how often the gateway polls demo-control's runtime config feed.
+  INDUSTRY_FEED_POLL_MS: parseInt(process.env.INDUSTRY_FEED_POLL_MS || '10000', 10),
   CITIZEN_SERVICE_URL: process.env.CITIZEN_SERVICE_URL || 'http://localhost:8081',
   SERVICE_DISPATCH_URL: process.env.SERVICE_DISPATCH_URL || 'http://localhost:8082',
   CITY_OPERATIONS_URL: process.env.CITY_OPERATIONS_URL || 'http://localhost:8083',
@@ -91,6 +94,43 @@ async function build () {
   })
   app.decorate('adminLoginLimiter', adminLoginLimiter)
 
+  // Phase 2 (FR-3.2/FR-4.3): the gateway's view of the loaded industries.
+  // Polls demo-control's runtime config feed; the deploy-time ConfigMap
+  // config seeds it so entity routing works before the first poll answers.
+  const industryRegistry = new IndustryRegistry({
+    feedUrl: config.DEMO_CONTROL_API_URL,
+    pollMs: config.INDUSTRY_FEED_POLL_MS,
+    logger: app.log,
+    seedRows: industryConfig && industryConfig.id
+      ? [{ industry_id: industryConfig.id, config: industryConfig, is_default: true }]
+      : [],
+  })
+  app.decorate('industryRegistry', industryRegistry)
+  industryRegistry.start()
+  app.addHook('onClose', async () => industryRegistry.stop())
+
+  // FR-3.2: every /api/v1 request carries its industry. A missing header
+  // resolves to the default industry; an unknown one gets a 400 with a clear
+  // message (that 400 is also how a tab whose industry was removed learns to
+  // fall back — FR-7.2). The public industry routes and /industry-assets/
+  // skip the check: they are what a tab uses to FIND a valid industry.
+  app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0]
+    if (!path.startsWith('/api/v1/') || isIndustryExemptPath(path)) return
+    const resolution = industryRegistry.resolveIndustry(request.headers['x-meridian-industry'])
+    if (resolution.error === 'unknown_industry') {
+      request.log.warn({ event: 'industry_request', result: 'unknown_industry', industry_id: resolution.id }, 'unknown industry header')
+      return reply.code(400).send({
+        error: 'Unknown industry',
+        message: `Industry "${resolution.id}" is not loaded on this instance — remove the ?industry= parameter or pick a loaded industry`,
+      })
+    }
+    // resolution.error === 'no_default_industry' is the degenerate state
+    // (nothing loaded, no header): route without an industry rather than
+    // failing every request; the registry logs and the feed fixes it.
+    request.meridianIndustry = resolution.id || null
+  })
+
   app.addContentTypeParser('*', { parseAs: 'buffer' }, (req, body, done) => {
     done(null, body)
   })
@@ -115,7 +155,7 @@ async function build () {
 
   await app.register(healthRoutes, { config })
   await app.register(authRoutes, { config })
-  await app.register(proxyRoutes, { config })
+  await app.register(proxyRoutes, { config, industryRegistry })
 
   return app
 }

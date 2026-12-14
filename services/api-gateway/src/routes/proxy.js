@@ -4,8 +4,9 @@ const { request: undiciRequest } = require('undici')
 const { v4: uuidv4 } = require('uuid')
 
 class RouteResolver {
-  constructor(config) {
+  constructor(config, industryRegistry) {
     this.config = config;
+    this.industryRegistry = industryRegistry || null;
     
     this.systemRoutes = [
       {
@@ -121,7 +122,7 @@ class RouteResolver {
     }
   }
 
-  resolve(path) {
+  resolve(path, industryId) {
     const systemMatch = this.systemRoutes.find(r => path.startsWith(r.prefix));
     if (systemMatch) return systemMatch;
 
@@ -138,8 +139,17 @@ class RouteResolver {
       }
     }
 
-    if (entityType && this.config.industryConfig?.entities?.[entityType]) {
-      const entityDef = this.config.industryConfig.entities[entityType];
+    // FR-5.4: the owning service is resolved by (industry_id, entity_type) →
+    // domain — two industries can use the same entity type name with
+    // different owners. The request's industry config comes from the runtime
+    // registry; the deploy-time ConfigMap config is the fallback for the
+    // degenerate state where nothing is loaded yet.
+    const entities = (industryId && this.industryRegistry)
+      ? this.industryRegistry.entitiesFor(industryId)
+      : (this.config.industryConfig?.entities || {});
+
+    if (entityType && entities[entityType]) {
+      const entityDef = entities[entityType];
       const domain = entityDef.domain;
       const targetKey = this.domainMap[domain];
       const target = this.config[targetKey];
@@ -165,7 +175,7 @@ class RouteResolver {
   }
 }
 
-function buildUpstreamHeaders (originalHeaders, requestId) {
+function buildUpstreamHeaders (originalHeaders, requestId, industryId) {
   const headers = Object.assign({}, originalHeaders)
   delete headers['host']
   delete headers['connection']
@@ -174,19 +184,23 @@ function buildUpstreamHeaders (originalHeaders, requestId) {
   headers['connection'] = 'close'
   headers['x-request-id'] = requestId
   headers['x-meridian-gateway'] = 'true'
+  // FR-3.2: the gateway normalizes the industry — a request that arrived
+  // without the header carries the default industry upstream, so every
+  // downstream service sees one consistent X-Meridian-Industry value.
+  if (industryId) headers['x-meridian-industry'] = industryId
   return headers
 }
 
 async function proxyRoutes (fastify, opts) {
   const config = opts.config
-  const resolver = new RouteResolver(config)
+  const resolver = new RouteResolver(config, opts.industryRegistry || null)
 
   fastify.route({
     method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
     url: '/api/v1/*',
     preHandler: async (request, reply) => {
       const path = request.url.split('?')[0]
-      const route = resolver.resolve(path)
+      const route = resolver.resolve(path, request.meridianIndustry)
       if (!route || !route.requiresAuth) return
 
       if (route.allowApiKey && config.DEMO_API_KEY && request.headers['x-demo-api-key'] === config.DEMO_API_KEY &&
@@ -203,7 +217,7 @@ async function proxyRoutes (fastify, opts) {
       const path = rawUrl.split('?')[0]
       const queryString = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : ''
 
-      const route = resolver.resolve(path)
+      const route = resolver.resolve(path, request.meridianIndustry)
 
       if (!route) {
         return reply.code(404).send({ error: 'No upstream route configured for this path' })
