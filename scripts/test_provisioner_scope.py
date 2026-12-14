@@ -410,5 +410,75 @@ class TestFrontendRetry(unittest.TestCase):
         self.assertEqual(len(calls), 2)  # one wait-and-retry, then keep existing
 
 
+class TestCleanupDeleteRetry(unittest.TestCase):
+    """Review issue 4: cleanup DELETEs during industry deletion retry transient
+    failures (408/429/5xx, transport errors) — the same bounded attempts x
+    delay pattern as the RUM frontend path."""
+
+    def _mod(self, **over):
+        env = dict(BASE_ENV)
+        env.update({'DT_INDUSTRY_ID': 'airport',
+                    'DT_CLEANUP_DELETE_RETRY_DELAY_S': '0'})
+        env.update(over)
+        return load_module(env)
+
+    def test_delete_object_retries_transient_then_succeeds(self):
+        mod = self._mod(DT_CLEANUP_DELETE_ATTEMPTS='3')
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append(path)
+            return (429, {'error': 'rate limited'}) if len(calls) < 3 else (204, '')
+
+        mod.api = fake
+        mod.delete_object(mod.FLOW_SCHEMA, 'oid-1')  # must not raise
+        self.assertEqual(len(calls), 3)
+
+    def test_delete_object_permanent_failure_is_fatal_without_retry(self):
+        mod = self._mod(DT_CLEANUP_DELETE_ATTEMPTS='3')
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append(path)
+            return 403, {'error': 'forbidden'}
+
+        mod.api = fake
+        with self.assertRaises(SystemExit):
+            mod.delete_object(mod.FLOW_SCHEMA, 'oid-1')
+        self.assertEqual(len(calls), 1)  # 403 is permanent — no retry
+
+    def test_delete_object_retries_transport_errors(self):
+        mod = self._mod(DT_CLEANUP_DELETE_ATTEMPTS='2')
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append(path)
+            if len(calls) < 2:
+                raise OSError('connection reset')
+            return 200, {}
+
+        mod.api = fake
+        mod.delete_object(mod.FLOW_SCHEMA, 'oid-1')
+        self.assertEqual(len(calls), 2)
+
+    def test_deprovision_segment_delete_retries_transient(self):
+        mod = self._mod(DT_CLEANUP_DELETE_ATTEMPTS='3')
+        mod.list_objects = lambda schema: []
+        seg_calls = []
+
+        def fake_platform(method, path, body=None):
+            if method == 'GET':
+                return 200, {'filterSegments': [
+                    {'uid': 'SEG-mine', 'name': 'meridian(t1234)-airport'},
+                    {'uid': 'SEG-theirs', 'name': 'meridian(t1234)-bank'},
+                ]}
+            seg_calls.append(path)
+            return (500, {}) if len(seg_calls) < 2 else (204, '')
+
+        mod.platform_api = fake_platform
+        mod.deprovision_industry_objects()
+        self.assertEqual(len(seg_calls), 2)  # 500 retried once, then 204
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

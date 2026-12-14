@@ -89,6 +89,10 @@ RESULT_URL = os.environ.get("DT_RESULT_URL", "").strip()
 FRONTEND_DELETE_ATTEMPTS = int(os.environ.get("DT_FRONTEND_DELETE_ATTEMPTS", "4"))
 FRONTEND_DELETE_RETRY_DELAY_S = int(os.environ.get("DT_FRONTEND_DELETE_RETRY_DELAY_S", "15"))
 FRONTEND_REUSE_WAIT_S = int(os.environ.get("DT_FRONTEND_REUSE_WAIT_S", "25"))
+# Review issue 4: cleanup DELETEs during industry deletion can hit transient
+# 429/5xx — same bounded attempts x delay treatment as the frontend path above.
+CLEANUP_DELETE_ATTEMPTS = int(os.environ.get("DT_CLEANUP_DELETE_ATTEMPTS", "4"))
+CLEANUP_DELETE_RETRY_DELAY_S = int(os.environ.get("DT_CLEANUP_DELETE_RETRY_DELAY_S", "15"))
 BASE = APPS + "/platform/classic/environment-api/v2/settings"
 
 
@@ -197,11 +201,35 @@ def list_objects(schema):
     return body.get("items", [])
 
 
+def _delete_with_retry(desc, do_delete):
+    """do_delete() -> (status, body); DELETE is idempotent (404 = already gone).
+    Review issue 4: mirrors _delete_frontend_with_retry — bounded attempts with a
+    fixed delay, retrying only transient failures (408/429/5xx and transport
+    errors). Returns True on success, False when attempts run out or the failure
+    is permanent (4xx other than 408/429)."""
+    attempts = max(1, CLEANUP_DELETE_ATTEMPTS)
+    for attempt in range(1, attempts + 1):
+        try:
+            status, body = do_delete()
+        except Exception as e:
+            status, body = 0, str(e)
+        if status in (200, 204, 404):
+            return True
+        if (status == 0 or status in (408, 429) or status >= 500) and attempt < attempts:
+            print("  cleanup %s failed (%s) — retry %d/%d in %ds"
+                  % (desc, status, attempt, attempts, CLEANUP_DELETE_RETRY_DELAY_S))
+            time.sleep(CLEANUP_DELETE_RETRY_DELAY_S)
+            continue
+        print("  WARN: cleanup %s failed: %s %s" % (desc, status, body))
+        return False
+
+
 def delete_object(schema, oid):
-    status, body = api("DELETE", "/objects/" + oid)
-    # 200/204 = deleted; 404 = already gone (idempotent). Anything else is fatal.
-    if status not in (200, 204, 404):
-        sys.exit("FATAL: delete %s %s failed: %s %s" % (schema.split(":")[-1], oid, status, body))
+    # 200/204 = deleted; 404 = already gone (idempotent). Transient failures are
+    # retried (review issue 4); a permanent failure is still fatal.
+    if not _delete_with_retry("settings object %s/%s" % (schema.split(":")[-1], oid),
+                              lambda: api("DELETE", "/objects/" + oid)):
+        sys.exit("FATAL: delete %s %s failed" % (schema.split(":")[-1], oid))
     print("  deleted: %s -> %s" % (schema.split(":")[-1], oid))
 
 
@@ -829,9 +857,9 @@ def provision_industry_segment():
     for existing in list_filter_segments():
         if existing.get("name") == name:
             uid = existing.get("uid") or existing.get("id")
-            status, body = platform_api("DELETE", "/storage/filter-segments/v1/filter-segments/%s" % uid)
-            if status not in (200, 204, 404):
-                sys.exit("FATAL: delete stale segment %s failed: %s %s" % (uid, status, body))
+            if not _delete_with_retry("stale filter segment %s" % uid,
+                                      lambda u=uid: platform_api("DELETE", "/storage/filter-segments/v1/filter-segments/%s" % u)):
+                sys.exit("FATAL: delete stale segment %s failed" % uid)
             print("  deleted stale segment %s (%s)" % (name, uid))
     payload = {
         "name": name,
@@ -936,11 +964,9 @@ def deprovision_industry_objects():
             match = nm.startswith("meridian(%s)-" % HASH)
         if match:
             uid = s.get("uid") or s.get("id")
-            status, body = platform_api("DELETE", "/storage/filter-segments/v1/filter-segments/%s" % uid)
-            if status in (200, 204, 404):
+            if _delete_with_retry("filter segment %s" % uid,
+                                  lambda u=uid: platform_api("DELETE", "/storage/filter-segments/v1/filter-segments/%s" % u)):
                 removed_segs += 1
-            else:
-                print("  WARN: delete segment %s failed: %s %s" % (uid, status, body))
     print("  removed %d Filter Segment(s)" % removed_segs)
 
     # RUM frontends cannot be listed (the collection GET is 405 — Phase 0), so
