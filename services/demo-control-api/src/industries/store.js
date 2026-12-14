@@ -22,10 +22,12 @@ const { validateIndustryConfig } = require('../industry-config-validator')
 
 const RESERVED_ID = 'global' // FR-2.10: the shared customer pool, never an upload id
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-// FR-8.2: bound the id so it always fits demo_config.industries.industry_id
-// VARCHAR(64). Without this an over-long slug passes the slug check here and
-// then overflows the column on insert, surfacing as a 503 instead of a 400.
-const MAX_ID_LENGTH = 64
+// FR-8.2: bound the id. The binding limit is Kubernetes, not the
+// VARCHAR(64) column: the provisioning Jobs are named prov-<id> / deprov-<id>,
+// and a Job name — like the pod's `meridian.industry` label value — may be at
+// most 63 characters. 63 - len('deprov-') = 56. Over it, the upload would be
+// stored but its Job could never be created.
+const MAX_ID_LENGTH = 56
 const TOP_LEVEL_ALLOWED = new Set(['industry', 'trafficBot']) // FR-1.2
 
 class IndustryStoreError extends Error {
@@ -52,6 +54,12 @@ class IndustryUnavailableError extends IndustryStoreError {
   constructor (message) { super(message, 503); this.name = 'IndustryUnavailableError' }
 }
 
+// Removal lifecycle (FR-1.11): a removed config keeps its row until its
+// Dynatrace objects are gone, so a failed cleanup is visible and retryable.
+const STATUS = Object.freeze({ REMOVING: 'removing', REMOVAL_FAILED: 'removal_failed' })
+const REMOVAL_STATES = new Set([STATUS.REMOVING, STATUS.REMOVAL_FAILED])
+function isRemovalState (status) { return REMOVAL_STATES.has(status) }
+
 const errors = { IndustryStoreError, IndustryValidationError, IndustryConflictError, IndustryNotFoundError, IndustryUnavailableError }
 
 function mapPgError (err) {
@@ -75,6 +83,8 @@ function summarize (record) {
     entity_count: entities.length,
     flow_count: flows.length,
     rum_frontend_id: record.rum_frontend_id ?? null,
+    // The list shows the log next to a failed provision or removal.
+    provisioning_log: record.provisioning_log ?? null,
     uploaded_by: record.uploaded_by ?? null,
     uploaded_at: record.uploaded_at ?? null,
   }
@@ -136,6 +146,12 @@ class IndustryStore {
     }
 
     const existing = await this.backend.getRow(id)
+    // A removal in flight is deleting this id's Dynatrace objects; a provision
+    // now would race it. After a FAILED removal a re-upload is allowed: it
+    // takes the row back (status resets below) and re-provisions in place.
+    if (existing && existing.status === STATUS.REMOVING) {
+      throw new IndustryConflictError(`"${id}" is being removed — wait for the removal to finish, then upload again`)
+    }
     let count = 0
     if (!existing) {
       count = await this.backend.count()
@@ -198,7 +214,59 @@ class IndustryStore {
     return record.source_yaml
   }
 
-  /** FR-1.11/FR-1.12: removal; the default config cannot be removed. */
+  /**
+   * FR-1.11 with Dynatrace cleanup: mark the row `removing` instead of deleting
+   * it, so a failed cleanup Job stays visible and retryable. The row (and its
+   * RUM frontend id) is deleted only when the deprovision Job succeeds
+   * (finishRemoval). config_version is bumped now: this is the moment
+   * generators must stop, not when Dynatrace cleanup finishes.
+   * Allowed from any state except `removing` (409) — including
+   * `removal_failed`, which is how a removal is retried.
+   */
+  async beginRemoval (id) {
+    await this.ensureReady()
+    const record = await this.backend.getRow(id)
+    if (!record) throw new IndustryNotFoundError(id)
+    if (record.is_default) {
+      throw new IndustryConflictError('the default config cannot be removed — make another config the default first')
+    }
+    if (record.status === STATUS.REMOVING) {
+      throw new IndustryConflictError(`"${id}" is already being removed`)
+    }
+    await this.backend.setRemovalState(id, STATUS.REMOVING, 'removal started: deleting Dynatrace objects', { bumpVersion: true })
+    this.logger.info({ event: 'industry_remove', industry_id: id, result: 'started' }, 'industry config removal started')
+    return {
+      removed: false,
+      status: STATUS.REMOVING,
+      industry_id: id,
+      rum_frontend_id: record.rum_frontend_id ?? null,
+      config_version: await this.backend.version(),
+    }
+  }
+
+  /** The deprovision Job succeeded: delete the row — only if it is still
+   *  `removing` (a re-upload after a failed removal must never be deleted). */
+  async finishRemoval (id) {
+    await this.ensureReady()
+    const deleted = await this.backend.deleteIfStatus(id, STATUS.REMOVING)
+    if (deleted) this.logger.info({ event: 'industry_remove', industry_id: id, result: 'ok' }, 'industry config removed')
+    return deleted
+  }
+
+  /** The deprovision Job failed (or could not start): keep the row, marked
+   *  `removal_failed` with the log, so the admin can retry. */
+  async failRemoval (id, log) {
+    await this.ensureReady()
+    const row = await this.backend.getRow(id)
+    if (!row || row.status !== STATUS.REMOVING) return false
+    await this.backend.setRemovalState(id, STATUS.REMOVAL_FAILED, (log || 'removal failed').slice(-8000), { bumpVersion: false })
+    this.logger.warn({ event: 'industry_remove', industry_id: id, result: 'failed' }, 'industry config removal failed')
+    return true
+  }
+
+  /** Immediate removal, used only when no provisioning launcher runs (local
+   *  dev, Dynatrace provisioning disabled): there are no Dynatrace objects to
+   *  clean up. FR-1.12: the default config cannot be removed. */
   async remove (id) {
     await this.ensureReady()
     const record = await this.backend.getRow(id)
@@ -216,6 +284,9 @@ class IndustryStore {
     await this.ensureReady()
     const record = await this.backend.getRow(id)
     if (!record) throw new IndustryNotFoundError(id)
+    if (isRemovalState(record.status)) {
+      throw new IndustryConflictError(`"${id}" is being removed and cannot become the default`)
+    }
     await this.backend.setDefault(id)
     this.logger.info({ event: 'industry_default', industry_id: id }, 'default industry changed')
     return { industry_id: id, is_default: true, config_version: await this.backend.version() }
@@ -224,17 +295,28 @@ class IndustryStore {
   /**
    * FR-2.5: record a provisioning Job's outcome (status / log tail / RUM
    * frontend id). Deliberately NOT a config mutation: the config_version
-   * counter is untouched, so generators polling /internal/industries are not
+   * counter is untouched, so generators polling the config feed are not
    * woken by provisioning bookkeeping.
    */
   async setProvisioningStatus (id, fields) {
     await this.ensureReady()
+    // The backend never overwrites a removal state: a provision Job (or its
+    // poller) finishing after a removal started must not mark the row active.
     const updated = await this.backend.updateProvisioning(id, fields || {})
-    if (!updated) throw new IndustryNotFoundError(id)
+    if (!updated) {
+      const row = await this.backend.getRow(id)
+      if (!row) throw new IndustryNotFoundError(id)
+      this.logger.info(
+        { event: 'provisioning_status', industry_id: id, status: (fields || {}).status ?? null, result: 'ignored_removal_in_progress' },
+        'provisioning status ignored: industry is being removed'
+      )
+      return false
+    }
     this.logger.info(
       { event: 'provisioning_status', industry_id: id, status: (fields || {}).status ?? null },
       'provisioning status recorded'
     )
+    return true
   }
 }
 
@@ -333,10 +415,47 @@ function createPgIndustriesBackend () {
       if (!sets.length) return 0
       vals.push(id)
       const r = await pool().query(
-        `UPDATE demo_config.industries SET ${sets.join(', ')}, updated_at = NOW() WHERE industry_id = $${i}`,
+        `UPDATE demo_config.industries SET ${sets.join(', ')}, updated_at = NOW()
+         WHERE industry_id = $${i} AND status NOT IN ('${STATUS.REMOVING}', '${STATUS.REMOVAL_FAILED}')`,
         vals
       )
       return r.rowCount
+    },
+    async setRemovalState (id, status, log, { bumpVersion }) {
+      const client = await pool().connect()
+      try {
+        await client.query('BEGIN')
+        await client.query(
+          'UPDATE demo_config.industries SET status = $1, provisioning_log = $2, updated_at = NOW() WHERE industry_id = $3',
+          [status, log, id]
+        )
+        if (bumpVersion) {
+          await client.query(`UPDATE demo_config.state SET config_version = config_version + 1, updated_at = NOW() WHERE id = 'single'`)
+        }
+        await client.query('COMMIT')
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw mapPgError(err)
+      } finally {
+        client.release()
+      }
+    },
+    async deleteIfStatus (id, status) {
+      const client = await pool().connect()
+      try {
+        await client.query('BEGIN')
+        const r = await client.query('DELETE FROM demo_config.industries WHERE industry_id = $1 AND status = $2', [id, status])
+        if (r.rowCount > 0) {
+          await client.query(`UPDATE demo_config.state SET config_version = config_version + 1, updated_at = NOW() WHERE id = 'single'`)
+        }
+        await client.query('COMMIT')
+        return r.rowCount > 0
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw mapPgError(err)
+      } finally {
+        client.release()
+      }
     },
   }
 }
@@ -379,8 +498,22 @@ function createMemoryIndustriesBackend () {
     async updateProvisioning (id, fields) {
       const r = rows.get(id)
       if (!r) return 0
+      if (isRemovalState(r.status)) return 0
       rows.set(id, { ...r, ...fields })
       return 1
+    },
+    async setRemovalState (id, status, log, { bumpVersion }) {
+      const r = rows.get(id)
+      if (!r) return
+      rows.set(id, { ...r, status, provisioning_log: log })
+      if (bumpVersion) version += 1
+    },
+    async deleteIfStatus (id, status) {
+      const r = rows.get(id)
+      if (!r || r.status !== status) return false
+      rows.delete(id)
+      version += 1
+      return true
     },
   }
 }
@@ -395,6 +528,8 @@ function createMemoryIndustriesStore (opts = {}) {
 
 module.exports = {
   IndustryStore,
+  STATUS,
+  isRemovalState,
   createPgIndustriesStore,
   createMemoryIndustriesStore,
   createMemoryIndustriesBackend,

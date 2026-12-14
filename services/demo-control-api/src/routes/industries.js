@@ -14,7 +14,7 @@
  * frontend sends whichever is natural for the file picker / drag-and-drop.
  */
 
-const { errors: storeErrors } = require('../industries/store')
+const { errors: storeErrors, STATUS, isRemovalState } = require('../industries/store')
 
 // FR-2.8: the Helm bootstrap hook's self-signed upload token (see requireAdmin).
 const BOOTSTRAP_PURPOSE = 'helm-bootstrap'
@@ -172,26 +172,25 @@ async function industriesRoutes (fastify) {
   })
 
   // FR-1.11/FR-1.12: removal; the default config cannot be removed (409).
-  // FR-1.11 also removes the industry's Dynatrace objects: the delete Job is
-  // fired only after the row is gone, and carries the RUM frontend id read
-  // BEFORE removal (frontends cannot be listed — the collection GET is 405 —
-  // so the record is the only place their ids live).
+  // With Dynatrace provisioning running, removal is two-phase: the row is
+  // marked `removing` (generators stop on that config_version bump) and the
+  // deprovision Job deletes the Dynatrace objects; the row goes only when the
+  // Job succeeds, and a failure leaves it `removal_failed` with the log and a
+  // Retry. The row also keeps the RUM frontend id, the only place it lives
+  // (frontends cannot be listed). Without a launcher there is nothing in
+  // Dynatrace to clean up, so the row is deleted at once.
   fastify.delete('/api/v1/industries/:id', async (request, reply) => {
     const payload = await requireAdmin(request, reply)
     if (!payload) return
+    const id = request.params.id
+    const launcher = fastify.provisioningLauncher
     try {
-      let rumFrontendId = null
-      try {
-        const rec = await store.get(request.params.id)
-        rumFrontendId = rec.rum_frontend_id || null
-      } catch (err) {
-        // Not found / unavailable — the authoritative check happens in remove().
+      if (!launcher || !launcher.enabled) {
+        return reply.code(200).send(await store.remove(id))
       }
-      const result = await store.remove(request.params.id)
-      if (fastify.provisioningLauncher) {
-        fastify.provisioningLauncher.triggerDelete(request.params.id, rumFrontendId)
-      }
-      return reply.code(200).send(result)
+      const result = await store.beginRemoval(id)
+      await launcher.triggerDelete(id, result.rum_frontend_id)
+      return reply.code(202).send(result)
     } catch (err) {
       return mapStoreError(reply, err)
     }
@@ -199,18 +198,31 @@ async function industriesRoutes (fastify) {
 
   // FR-2.5: retry a failed provision (admin). The provisioner is idempotent,
   // so re-running for the same config_version replaces the failed Job.
+  // A row in `removal_failed` is retried as a removal, not a provision.
   fastify.post('/api/v1/industries/:id/provision', async (request, reply) => {
     const payload = await requireAdmin(request, reply)
     if (!payload) return
+    const id = request.params.id
+    const launcher = fastify.provisioningLauncher
+    let record
     try {
-      await store.get(request.params.id) // 404 for unknown/removed ids
+      record = await store.get(id) // 404 for unknown/removed ids
+      if (record.status === STATUS.REMOVING) {
+        return sendError(reply, 409, `"${id}" is being removed`)
+      }
+      if (record.status === STATUS.REMOVAL_FAILED) {
+        if (!launcher || !launcher.enabled) {
+          return reply.code(200).send(await store.remove(id))
+        }
+        const result = await store.beginRemoval(id)
+        const started = await launcher.triggerDelete(id, result.rum_frontend_id)
+        return reply.code(202).send({ industry_id: id, removing: !!started })
+      }
     } catch (err) {
       return mapStoreError(reply, err)
     }
-    const started = fastify.provisioningLauncher
-      ? await fastify.provisioningLauncher.triggerProvision(request.params.id)
-      : false
-    return reply.code(202).send({ industry_id: request.params.id, provisioning: !!started })
+    const started = launcher ? await launcher.triggerProvision(id) : false
+    return reply.code(202).send({ industry_id: id, provisioning: !!started })
   })
 
   // Review issue 1: RUM frontends cannot be listed on the tenant side (the
@@ -220,13 +232,32 @@ async function industriesRoutes (fastify) {
   // the database away. In-cluster callers only (the NetworkPolicy admits
   // own-namespace pods); never gateway-proxied — /internal/* is not in the
   // gateway route table.
-  fastify.get('/internal/industries', async (request, reply) => {
+  // Named under /internal/provisioning/ so it never collides with the Phase 2
+  // config feed for services (FR-4.3: GET /internal/industries?since_version=).
+  // Rows being removed are included: their frontends still exist.
+  fastify.get('/internal/provisioning/rum-frontends', async (request, reply) => {
     try {
       const listed = await store.list()
       const items = (listed.items || [])
         .filter((r) => r.rum_frontend_id)
         .map((r) => ({ industry_id: r.industry_id, rum_frontend_id: r.rum_frontend_id }))
       return reply.code(200).send({ items })
+    } catch (err) {
+      return mapStoreError(reply, err)
+    }
+  })
+
+  // FR-2.4: the provisioning Job fetches the uploaded industry block here when
+  // it starts (an env var is capped at 128 KiB; uploads may be up to 2 MiB).
+  // 404 for a removed or removing industry, so a late Job fails instead of
+  // recreating objects that are being deleted. In-cluster only (NetworkPolicy).
+  fastify.get('/internal/provisioning/industries/:id/config', async (request, reply) => {
+    try {
+      const record = await store.getRecord(request.params.id)
+      if (isRemovalState(record.status)) {
+        return sendError(reply, 404, `"${request.params.id}" is being removed`)
+      }
+      return reply.code(200).send(record.config || {})
     } catch (err) {
       return mapStoreError(reply, err)
     }
@@ -246,7 +277,10 @@ async function industriesRoutes (fastify) {
       fields.rum_frontend_id = body.rum_frontend_id.trim()
     }
     try {
-      await store.setProvisioningStatus(request.params.id, fields)
+      const recorded = await store.setProvisioningStatus(request.params.id, fields)
+      if (recorded === false) {
+        return sendError(reply, 409, `"${request.params.id}" is being removed — provisioning result ignored`)
+      }
       return reply.code(200).send({ ok: true })
     } catch (err) {
       return mapStoreError(reply, err)

@@ -147,8 +147,20 @@ function createProvisioningLauncher (opts = {}) {
     }
   }
 
-  function pollJob (name, industryId) {
+  // One live poller per Job name: createOrReplace reuses deterministic names
+  // (prov-<id> / deprov-<id>), so a superseded poller would otherwise read the
+  // replacement Job's status and record it twice.
+  const pollGeneration = new Map()
+
+  /**
+   * Poll a Job to its terminal state and record it. action 'provision' writes
+   * the provisioning status; action 'delete' finishes or fails the removal
+   * (FR-1.11): the row is deleted only once the Dynatrace objects are gone.
+   */
+  function pollJob (name, industryId, action = 'provision') {
     if (stopped || !enabled) return
+    const generation = (pollGeneration.get(name) || 0) + 1
+    pollGeneration.set(name, generation)
     const started = Date.now()
     // Per-poll state: `alive` gates the loop; the timer handle goes into the
     // shared `timers` set so stop() can cancel it.
@@ -163,6 +175,7 @@ function createProvisioningLauncher (opts = {}) {
     }
     const tick = async () => {
       if (stopped || !state.alive) return
+      if (pollGeneration.get(name) !== generation) { finish(); return }
       try {
         const res = await k8sRequest('GET', `/apis/batch/v1/namespaces/${namespace}/jobs/${name}`)
         const status = (res.body && res.body.status) || {}
@@ -170,22 +183,38 @@ function createProvisioningLauncher (opts = {}) {
         const failed = status.failed || 0
         if (succeeded > 0) {
           finish()
-          // The Job itself reports its structured result (rum_frontend_id);
-          // this fallback only covers a Job that died before it could report.
-          await safeSetStatus(industryId, { status: 'active', provisioning_log: 'provisioning job succeeded' })
-          log('info', { event: 'provisioning_job', industry_id: industryId, job: name, result: 'succeeded' }, 'provisioning job succeeded')
+          if (action === 'delete') {
+            await safeStore(industryId, () => store.finishRemoval(industryId))
+          } else {
+            // The Job itself reports its structured result (rum_frontend_id);
+            // this fallback only covers a Job that died before it could report.
+            await safeSetStatus(industryId, { status: 'active', provisioning_log: 'provisioning job succeeded' })
+          }
+          log('info', { event: 'provisioning_job', industry_id: industryId, job: name, action, result: 'succeeded' }, 'provisioning job succeeded')
           return
         }
         if (failed > 0) {
           finish()
-          const tail = await podLogs(name)
-          await safeSetStatus(industryId, { status: 'provisioning_failed', provisioning_log: tail.slice(-8000) })
-          log('warn', { event: 'provisioning_job', industry_id: industryId, job: name, result: 'failed' }, 'provisioning job failed')
+          const tail = (await podLogs(name)).slice(-8000)
+          if (action === 'delete') {
+            await safeStore(industryId, () => store.failRemoval(industryId, tail))
+          } else {
+            await safeSetStatus(industryId, { status: 'provisioning_failed', provisioning_log: tail })
+          }
+          log('warn', { event: 'provisioning_job', industry_id: industryId, job: name, action, result: 'failed' }, 'provisioning job failed')
           return
         }
         if (Date.now() - started > pollTimeoutMs) {
           finish()
-          log('warn', { event: 'provisioning_job', industry_id: industryId, job: name }, 'provisioning job polling timed out')
+          // A Job that never reaches a terminal state must not leave the row
+          // spinning forever: mark it failed so the admin can retry.
+          const msg = `job ${name} did not finish within ${Math.round(pollTimeoutMs / 60000)} min`
+          if (action === 'delete') {
+            await safeStore(industryId, () => store.failRemoval(industryId, msg))
+          } else {
+            await safeSetStatus(industryId, { status: 'provisioning_failed', provisioning_log: msg })
+          }
+          log('warn', { event: 'provisioning_job', industry_id: industryId, job: name, action }, 'provisioning job polling timed out')
           return
         }
       } catch (err) {
@@ -200,6 +229,15 @@ function createProvisioningLauncher (opts = {}) {
     const first = setTimeout(tick, pollIntervalMs)
     state.timer = first
     timers.add(first)
+  }
+
+  async function safeStore (industryId, fn) {
+    if (!store) return
+    try {
+      await fn()
+    } catch (err) {
+      log('warn', { event: 'provisioning_status', industry_id: industryId, err: err.message }, 'could not record removal outcome')
+    }
   }
 
   async function safeSetStatus (industryId, fields) {
@@ -238,11 +276,12 @@ function createProvisioningLauncher (opts = {}) {
     try {
       const record = await store.getRecord(industryId)
       const name = jobName('prov', industryId)
-      // The store keeps the parsed industry block as `config` (validator cfg).
-      const industryBlock = (record.config && record.config.industry) || record.config || {}
       const provider = `meridian-${config.DT_INSTANCE_HASH || ''}.${industryId}`
+      // The Job fetches the industry block from demo-control-api when it
+      // starts. Passing it inline as an env var does not scale: Linux caps a
+      // single env var at 128 KiB, and uploads may be up to 2 MiB.
       const env = envFor('provision', industryId, [
-        { name: 'DT_INDUSTRY_CONFIG', value: JSON.stringify(industryBlock) },
+        { name: 'DT_INDUSTRY_CONFIG_URL', value: `${config.INTERNAL_BASE_URL || ''}/internal/provisioning/industries/${industryId}/config` },
         { name: 'DT_EVENT_PROVIDER', value: provider },
         { name: 'DT_RESULT_URL', value: `${config.INTERNAL_BASE_URL || ''}/internal/industries/${industryId}/provisioning-result` },
       ])
@@ -261,9 +300,10 @@ function createProvisioningLauncher (opts = {}) {
   }
 
   /**
-   * FR-1.11 removal: delete the industry's Dynatrace objects. The RUM frontend
-   * ids come from the record (the collection GET is 405 — frontends cannot be
-   * listed), so the caller passes them before the row goes away.
+   * FR-1.11 removal: delete the industry's Dynatrace objects. The row stays
+   * (status `removing`) until this Job succeeds, so the RUM frontend id is read
+   * from it here; the caller may pass ids too. If the Job cannot even be
+   * created, the removal is marked failed so it can be retried.
    */
   async function triggerDelete (industryId, rumFrontendIds) {
     if (!enabled || stopped || !store) {
@@ -273,6 +313,14 @@ function createProvisioningLauncher (opts = {}) {
     try {
       const record = await store.get(industryId).catch(() => null)
       const name = jobName('deprov', industryId)
+      // Stop an in-flight provision for this industry first, or it could
+      // recreate objects the deprovision Job has just deleted. (A provision
+      // pod that is already past its config fetch can still finish; the
+      // re-run of a failed removal cleans up after it.)
+      const provName = jobName('prov', industryId)
+      pollGeneration.set(provName, (pollGeneration.get(provName) || 0) + 1)
+      await k8sRequest('DELETE', `/apis/batch/v1/namespaces/${namespace}/jobs/${provName}?propagationPolicy=Background`)
+        .catch(() => {})
       // The caller passes the ids read before removal; the record may still
       // hold them (delete fired before the row disappeared) — dedupe.
       const ids = [...new Set(
@@ -284,11 +332,12 @@ function createProvisioningLauncher (opts = {}) {
       const env = envFor('delete', industryId, [])
       if (ids.length) env.push({ name: 'DT_RUM_FRONTEND_IDS', value: ids.join(',') })
       await createOrReplace(name, env, config.PROVISIONER_IMAGE)
-      pollJob(name, industryId)
+      pollJob(name, industryId, 'delete')
       log('info', { event: 'provisioning_job', industry_id: industryId, job: name, action: 'delete' }, 'deprovision job started')
       return true
     } catch (err) {
       log('warn', { event: 'provisioning_job', industry_id: industryId, err: err.message }, 'could not start deprovision job')
+      await safeStore(industryId, () => store.failRemoval(industryId, `could not start deprovision job: ${err.message}`))
       return false
     }
   }

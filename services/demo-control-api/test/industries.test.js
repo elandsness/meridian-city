@@ -251,22 +251,23 @@ test('list, get, source, default and remove flows', async (t) => {
   assert.equal(gone.statusCode, 404)
 })
 
-test('FR-8.2 limits: an over-long industry.id is a clean 400, not a DB-overflow 503', async (t) => {
+test('FR-8.2 limits: an industry.id too long for its Job name is a clean 400', async (t) => {
   const { app, adminToken } = await makeApp()
   t.after(() => app.close())
 
-  // 65 chars passes the slug pattern and the schema (no maxLength there), so
+  // 57 chars passes the slug pattern and the schema (no maxLength there), so
   // the store's MAX_ID_LENGTH check is what must reject it — with a 400 that
-  // names the field, before the VARCHAR(64) column can overflow.
-  const longId = 'a'.repeat(65)
+  // names the field. 56 is the cap: deprov-<id> must fit Kubernetes' 63-char
+  // Job-name limit.
+  const longId = 'a'.repeat(57)
   const overlay = shipping.replace('id: shipping', `id: ${longId}`)
   assert.notEqual(overlay, shipping, 'fixture must differ')
   const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: overlay })
   assert.equal(res.statusCode, 400)
-  assert.match(JSON.stringify(res.json()), /at most 64 characters/i)
+  assert.match(JSON.stringify(res.json()), /at most 56 characters/i)
 
   // Exactly at the cap is accepted.
-  const okId = 'b'.repeat(64)
+  const okId = 'b'.repeat(56)
   const okOverlay = shipping.replace('id: shipping', `id: ${okId}`)
   const ok = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: okOverlay })
   assert.equal(ok.statusCode, 201)
@@ -304,7 +305,7 @@ test('review issue 1: the internal frontend-id collection endpoint lists rum_fro
   // never proxies /internal/*. The pre-delete deprovision hook collects these
   // ids before `helm uninstall` takes the database away (RUM frontends cannot
   // be listed on the tenant side — spike 002 Q2).
-  const list = await app.inject({ method: 'GET', url: '/internal/industries' })
+  const list = await app.inject({ method: 'GET', url: '/internal/provisioning/rum-frontends' })
   assert.equal(list.statusCode, 200)
   assert.deepEqual(list.json().items, [{ industry_id: 'shipping', rum_frontend_id: 'FRONTEND-abc123' }])
 })

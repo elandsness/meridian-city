@@ -40,6 +40,11 @@ Env:
                        per-industry path (FR-2): Business Flows + Filter Segment +
                        RUM frontend for ONE industry, named meridian(<hash>)-<id>.
   DT_INDUSTRY_ID      required with DT_SCOPE=industry (the config's industry.id).
+  DT_INDUSTRY_CONFIG_URL  where the industry-scope Job fetches the uploaded
+                       `industry:` block (demo-control-api's in-cluster
+                       /internal/provisioning/industries/<id>/config). Preferred
+                       over DT_INDUSTRY_CONFIG: a single env var is capped at
+                       128 KiB by Linux, and uploads may be up to 2 MiB.
   DT_INDUSTRY_CONFIG  JSON of the uploaded `industry:` block — same entities shape
                        as DT_ENTITY_CONFIG, so flow derivation is reused verbatim.
   DT_RUM_FRONTEND_IDS comma-separated frontend ids to delete (DT_SCOPE=industry
@@ -84,9 +89,14 @@ INDUSTRY_ID = os.environ.get("DT_INDUSTRY_ID", "").strip()
 RESULT_URL = os.environ.get("DT_RESULT_URL", "").strip()
 # Review issue 1: demo-control-api's in-cluster base URL (e.g.
 # http://demo-control-api:3001). When set, the instance-scope deprovision sweep
-# collects RUM frontend ids from its /internal/industries endpoint before the
+# collects RUM frontend ids from its /internal/provisioning/rum-frontends
+# endpoint before the
 # database goes away — frontends cannot be listed on the tenant side (405).
 DEMO_CONTROL_URL = os.environ.get("DT_DEMO_CONTROL_URL", "").strip().rstrip("/")
+# The industry-scope Job fetches its config from here (see the Env docs above).
+INDUSTRY_CONFIG_URL = os.environ.get("DT_INDUSTRY_CONFIG_URL", "").strip()
+CONFIG_FETCH_ATTEMPTS = int(os.environ.get("DT_CONFIG_FETCH_ATTEMPTS", "5"))
+CONFIG_FETCH_RETRY_DELAY_S = int(os.environ.get("DT_CONFIG_FETCH_RETRY_DELAY_S", "5"))
 # Probe 002 (2026-12-12, live tenant): the RUM frontend lifecycle has a ~20s
 # Smartscape/indexing lag — DELETE right after CREATE 404s until the frontend
 # is indexed, and a deleted frontendName stays occupied ("must be unique")
@@ -239,7 +249,7 @@ def _collect_frontend_ids():
     if not DEMO_CONTROL_URL:
         return []
     try:
-        req = urllib.request.Request(DEMO_CONTROL_URL + "/internal/industries")
+        req = urllib.request.Request(DEMO_CONTROL_URL + "/internal/provisioning/rum-frontends")
         with urllib.request.urlopen(req, timeout=10) as r:
             body = json.loads(r.read().decode() or "{}")
     except Exception as e:
@@ -1032,6 +1042,37 @@ def _report_result(payload):
         print("  WARN: result report failed: %s" % e)
 
 
+def _load_industry_config():
+    """The uploaded industry block: fetched from DT_INDUSTRY_CONFIG_URL when
+    set (no size limit — a single env var tops out at 128 KiB), else the
+    DT_INDUSTRY_CONFIG env JSON. A fetch that never succeeds is fatal: flows
+    derived from an empty config would delete every existing flow of this
+    industry as "stale"."""
+    if not INDUSTRY_CONFIG_URL:
+        return INDUSTRY_CONFIG
+    last = None
+    for attempt in range(1, max(1, CONFIG_FETCH_ATTEMPTS) + 1):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(INDUSTRY_CONFIG_URL), timeout=15) as r:
+                body = json.loads(r.read().decode() or "{}")
+            if not isinstance(body, dict) or not body:
+                sys.exit("FATAL: industry config from %s is empty" % INDUSTRY_CONFIG_URL)
+            print("  fetched industry config from demo-control-api")
+            return body
+        except urllib.error.HTTPError as e:
+            if 400 <= e.code < 500:
+                # 404: removed or being removed since the Job was created.
+                sys.exit("FATAL: industry config fetch refused: HTTP %s" % e.code)
+            last = "HTTP %s" % e.code
+        except Exception as e:  # connection refused / timeout
+            last = str(e)
+        if attempt < CONFIG_FETCH_ATTEMPTS:
+            print("  industry config fetch failed (%s) — retry %d/%d in %ds"
+                  % (last, attempt, CONFIG_FETCH_ATTEMPTS, CONFIG_FETCH_RETRY_DELAY_S))
+            time.sleep(CONFIG_FETCH_RETRY_DELAY_S)
+    sys.exit("FATAL: industry config fetch failed: %s" % last)
+
+
 def provision_industry():
     if not INDUSTRY_ID:
         sys.exit("FATAL: DT_SCOPE=industry requires DT_INDUSTRY_ID")
@@ -1040,7 +1081,7 @@ def provision_industry():
     provider = _industry_provider()
     print("Provisioning industry scope (industry=%s, instance=%s, provider=%s)"
           % (INDUSTRY_ID, HASH, provider))
-    entity_config = INDUSTRY_CONFIG.get("entities") or {}
+    entity_config = _load_industry_config().get("entities") or {}
     specs = derive_flow_specs_from_entity_config(entity_config)
     title_prefix = _industry_flow_prefix()
     seed_prefix = "%s/%s/" % (HASH, INDUSTRY_ID)

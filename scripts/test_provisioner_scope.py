@@ -540,7 +540,7 @@ class TestFrontendIdCollection(unittest.TestCase):
         mod.deprovision_industry_objects()
         # null ids filtered out; collection order preserved
         self.assertEqual(frontend_deletes, ['FRONTEND-1', 'FRONTEND-2'])
-        self.assertEqual(hits, ['/internal/industries'])
+        self.assertEqual(hits, ['/internal/provisioning/rum-frontends'])
 
     def test_collection_failure_is_graceful(self):
         mod, frontend_deletes = self._mod({'DT_DEMO_CONTROL_URL': 'http://127.0.0.1:1'})
@@ -567,6 +567,64 @@ class TestFrontendIdCollection(unittest.TestCase):
         mod.deprovision_industry_objects()
         self.assertEqual(frontend_deletes, ['FRONTEND-9'])
         self.assertEqual(hits, [])  # supplied ids win; no collection round-trip
+
+
+class IndustryConfigFetchTests(unittest.TestCase):
+    """The industry Job fetches its config by URL: a single env var is capped
+    at 128 KiB by Linux, and uploads may be up to 2 MiB."""
+
+    def _sink(self, status, body):
+        import threading
+        import http.server
+        hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                payload = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return 'http://127.0.0.1:%d/internal/provisioning/industries/airport/config' % srv.server_address[1], hits
+
+    def test_fetches_a_config_larger_than_an_env_var_allows(self):
+        big = {'id': 'airport', 'entities': {'passenger': {'initial': 'a', 'states': {'a': {}}, 'transitions': []}},
+               'padding': 'x' * (200 * 1024)}
+        url, hits = self._sink(200, big)
+        mod = load_module({'DT_SCOPE': 'industry', 'DT_INDUSTRY_ID': 'airport',
+                           'DT_INDUSTRY_CONFIG_URL': url, 'DT_CONFIG_FETCH_RETRY_DELAY_S': '0'})
+        cfg = mod._load_industry_config()
+        self.assertEqual(cfg['id'], 'airport')
+        self.assertGreater(len(json.dumps(cfg)), 128 * 1024)
+        self.assertEqual(hits, ['/internal/provisioning/industries/airport/config'])
+
+    def test_removed_industry_fails_the_job_instead_of_deleting_flows(self):
+        url, _ = self._sink(404, {'error': 'not found'})
+        mod = load_module({'DT_SCOPE': 'industry', 'DT_INDUSTRY_ID': 'airport',
+                           'DT_INDUSTRY_CONFIG_URL': url, 'DT_CONFIG_FETCH_RETRY_DELAY_S': '0'})
+        with self.assertRaises(SystemExit):
+            mod._load_industry_config()
+
+    def test_unreachable_demo_control_is_fatal_after_retries(self):
+        mod = load_module({'DT_SCOPE': 'industry', 'DT_INDUSTRY_ID': 'airport',
+                           'DT_INDUSTRY_CONFIG_URL': 'http://127.0.0.1:1/x',
+                           'DT_CONFIG_FETCH_ATTEMPTS': '2', 'DT_CONFIG_FETCH_RETRY_DELAY_S': '0'})
+        with self.assertRaises(SystemExit):
+            mod._load_industry_config()
+
+    def test_env_json_still_works_without_a_url(self):
+        mod = load_module({'DT_SCOPE': 'industry', 'DT_INDUSTRY_ID': 'airport',
+                           'DT_INDUSTRY_CONFIG': json.dumps({'id': 'airport', 'entities': {}})})
+        self.assertEqual(mod._load_industry_config()['id'], 'airport')
 
 
 if __name__ == '__main__':

@@ -22,7 +22,12 @@ const STATUS_STYLES = {
   provisioning: 'bg-cyan-400/10 text-cyan-300 border-cyan-400/30 animate-pulse',
   validating: 'bg-amber-400/10 text-amber-300 border-amber-400/30',
   provisioning_failed: 'bg-rose-400/10 text-rose-300 border-rose-400/30',
+  removing: 'bg-gray-400/10 text-gray-300 border-gray-400/30 animate-pulse',
+  removal_failed: 'bg-rose-400/10 text-rose-300 border-rose-400/30',
 };
+
+// Removal is two-phase: the row stays until its Dynatrace objects are deleted.
+const REMOVAL_STATES = new Set(['removing', 'removal_failed']);
 
 function StatusBadge({ status }) {
   const cls = STATUS_STYLES[status] || 'bg-gray-400/10 text-gray-300 border-gray-400/30';
@@ -61,7 +66,7 @@ function IndustriesTab() {
     // row is still in flight, slowly once everything settled.
     refetchInterval: (query) => {
       const items = query?.state?.data?.items ?? [];
-      const inFlight = items.some((r) => r.status === 'provisioning' || r.status === 'validating');
+      const inFlight = items.some((r) => ['provisioning', 'validating', 'removing'].includes(r.status));
       return inFlight ? 4000 : 15000;
     },
   });
@@ -93,6 +98,7 @@ function IndustriesTab() {
   const removeMut = useMutation({
     mutationFn: (id) => removeIndustry(id),
     onSuccess: () => {
+      setRowError(null);
       setConfirmRemove(null);
       qc.invalidateQueries({ queryKey: ['admin-industries'] });
     },
@@ -102,7 +108,7 @@ function IndustriesTab() {
   const retryMut = useMutation({
     mutationFn: (id) => retryProvision(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-industries'] }),
-    onError: (err) => setRowError({ id: null, message: errMessage(err, 'Could not retry provisioning') }),
+    onError: (err) => setRowError({ id: null, message: errMessage(err, 'Could not retry') }),
   });
 
   return (
@@ -176,6 +182,8 @@ function IndustriesTab() {
                   <td className="px-4 py-3">
                     {row.is_default ? (
                       <span className="text-amber-300 text-xs font-semibold">★ default</span>
+                    ) : REMOVAL_STATES.has(row.status) ? (
+                      <span className="text-gray-600 text-xs">—</span>
                     ) : (
                       <button
                         className="text-xs text-gray-500 hover:text-amber-300 underline"
@@ -198,7 +206,15 @@ function IndustriesTab() {
                           retry provisioning
                         </button>
                       )}
-                      {!row.is_default && (
+                      {row.status === 'removal_failed' && (
+                        <button className="text-rose-400 hover:text-rose-300 underline" onClick={() => retryMut.mutate(row.industry_id)}>
+                          retry removal
+                        </button>
+                      )}
+                      {row.status === 'removing' && (
+                        <span className="text-gray-500 text-[11px]">deleting Dynatrace objects…</span>
+                      )}
+                      {!row.is_default && !REMOVAL_STATES.has(row.status) && (
                         confirmRemove === row.industry_id ? (
                           <span className="flex items-center gap-2">
                             <button className="text-rose-400 hover:text-rose-300 underline" onClick={() => removeMut.mutate(row.industry_id)}>
