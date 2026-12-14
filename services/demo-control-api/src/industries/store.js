@@ -22,6 +22,10 @@ const { validateIndustryConfig } = require('../industry-config-validator')
 
 const RESERVED_ID = 'global' // FR-2.10: the shared customer pool, never an upload id
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+// FR-8.2: bound the id so it always fits demo_config.industries.industry_id
+// VARCHAR(64). Without this an over-long slug passes the slug check here and
+// then overflows the column on insert, surfacing as a 503 instead of a 400.
+const MAX_ID_LENGTH = 64
 const TOP_LEVEL_ALLOWED = new Set(['industry', 'trafficBot']) // FR-1.2
 
 class IndustryStoreError extends Error {
@@ -120,9 +124,12 @@ class IndustryStore {
 
     const cfg = result.cfg
     const id = cfg.id
-    // FR-1.4: URL-safe slug, never the reserved id.
+    // FR-1.4: URL-safe slug, never the reserved id; FR-8.2: bounded length.
     if (typeof id !== 'string' || !SLUG_RE.test(id)) {
       throw new IndustryValidationError('industry.id must be a URL-safe slug (lowercase letters, digits, single hyphens)', ['industry.id'])
+    }
+    if (id.length > MAX_ID_LENGTH) {
+      throw new IndustryValidationError(`industry.id must be at most ${MAX_ID_LENGTH} characters`, ['industry.id'])
     }
     if (id === RESERVED_ID) {
       throw new IndustryValidationError(`"${RESERVED_ID}" is a reserved industry id (the shared customer pool)`, ['industry.id'])

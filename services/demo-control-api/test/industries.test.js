@@ -250,3 +250,34 @@ test('list, get, source, default and remove flows', async (t) => {
   const gone = await app.inject({ method: 'GET', url: '/api/v1/industries/shipping', headers: hdr })
   assert.equal(gone.statusCode, 404)
 })
+
+test('FR-8.2 limits: an over-long industry.id is a clean 400, not a DB-overflow 503', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  // 65 chars passes the slug pattern and the schema (no maxLength there), so
+  // the store's MAX_ID_LENGTH check is what must reject it — with a 400 that
+  // names the field, before the VARCHAR(64) column can overflow.
+  const longId = 'a'.repeat(65)
+  const overlay = shipping.replace('id: shipping', `id: ${longId}`)
+  assert.notEqual(overlay, shipping, 'fixture must differ')
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: overlay })
+  assert.equal(res.statusCode, 400)
+  assert.match(JSON.stringify(res.json()), /at most 64 characters/i)
+
+  // Exactly at the cap is accepted.
+  const okId = 'b'.repeat(64)
+  const okOverlay = shipping.replace('id: shipping', `id: ${okId}`)
+  const ok = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: okOverlay })
+  assert.equal(ok.statusCode, 201)
+  assert.equal(ok.json().industry_id, okId)
+})
+
+test('FR-8.2 limits: an upload body over 2 MiB is rejected with 413', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  const huge = 'industry:\n  id: x\n# ' + 'a'.repeat(2 * 1024 * 1024)
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: huge })
+  assert.equal(res.statusCode, 413)
+})

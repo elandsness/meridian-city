@@ -78,6 +78,10 @@ async function build () {
       level: 'info',
     },
     trustProxy: config.TRUST_PROXY,
+    // FR-8.2: the industry-config upload cap is 2 MiB (demo-control-api's
+    // bodyLimit). Fastify's implicit default here is 1 MiB, which would 413 a
+    // large overlay at the gateway before it reached demo-control — so match it.
+    bodyLimit: 2 * 1024 * 1024,
   })
 
   // FR-9.10: failed admin logins are rate limited per client address.

@@ -42,6 +42,11 @@ async function build ({ failures, adminStore, industriesStore, provisioningLaunc
     logger: {
       level: process.env.LOG_LEVEL || 'info',
     },
+    // FR-8.2: cap the upload body at 2 MiB. Fastify's implicit default (1 MiB)
+    // is not the documented limit and silently rejects larger overlays with a
+    // bare 413; setting it explicitly makes the cap intentional and matches the
+    // gateway's bodyLimit so a 2 MiB industry config survives the proxy hop.
+    bodyLimit: 2 * 1024 * 1024,
   })
 
   await app.register(cors, {
