@@ -281,3 +281,30 @@ test('FR-8.2 limits: an upload body over 2 MiB is rejected with 413', async (t) 
   const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: huge })
   assert.equal(res.statusCode, 413)
 })
+
+test('review issue 1: the internal frontend-id collection endpoint lists rum_frontend_ids without credentials', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  // Two uploads; only the first reports a frontend id via the internal result route.
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  assert.equal(res.statusCode, 201)
+  const res2 = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+  assert.equal(res2.statusCode, 201)
+
+  const report = await app.inject({
+    method: 'POST',
+    url: '/internal/industries/shipping/provisioning-result',
+    payload: { status: 'active', rum_frontend_id: 'FRONTEND-abc123' },
+  })
+  assert.equal(report.statusCode, 200)
+
+  // No credentials — the same in-cluster trust model as the other /internal/*
+  // routes: the NetworkPolicy admits own-namespace pods only, and the gateway
+  // never proxies /internal/*. The pre-delete deprovision hook collects these
+  // ids before `helm uninstall` takes the database away (RUM frontends cannot
+  // be listed on the tenant side — spike 002 Q2).
+  const list = await app.inject({ method: 'GET', url: '/internal/industries' })
+  assert.equal(list.statusCode, 200)
+  assert.deepEqual(list.json().items, [{ industry_id: 'shipping', rum_frontend_id: 'FRONTEND-abc123' }])
+})

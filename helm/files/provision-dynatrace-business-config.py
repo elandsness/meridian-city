@@ -82,6 +82,11 @@ INDUSTRY_ID = os.environ.get("DT_INDUSTRY_ID", "").strip()
 # demo-control-api. Captured at import time like every other setting, so the
 # value survives env restoration in tests and never depends on call ordering.
 RESULT_URL = os.environ.get("DT_RESULT_URL", "").strip()
+# Review issue 1: demo-control-api's in-cluster base URL (e.g.
+# http://demo-control-api:3001). When set, the instance-scope deprovision sweep
+# collects RUM frontend ids from its /internal/industries endpoint before the
+# database goes away — frontends cannot be listed on the tenant side (405).
+DEMO_CONTROL_URL = os.environ.get("DT_DEMO_CONTROL_URL", "").strip().rstrip("/")
 # Probe 002 (2026-12-12, live tenant): the RUM frontend lifecycle has a ~20s
 # Smartscape/indexing lag — DELETE right after CREATE 404s until the frontend
 # is indexed, and a deleted frontendName stays occupied ("must be unique")
@@ -222,6 +227,31 @@ def _delete_with_retry(desc, do_delete):
             continue
         print("  WARN: cleanup %s failed: %s %s" % (desc, status, body))
         return False
+
+
+def _collect_frontend_ids():
+    """Review issue 1: RUM frontends cannot be listed on the tenant side (the
+    platform collection GET is 405 — spike 002 Q2), so demo-control-api's
+    records are the only durable source of frontend ids. Collect them from its
+    internal endpoint before `helm uninstall` takes the database away.
+    Best-effort: any failure warns and yields [] — orphans are the pre-existing
+    behavior, and the deprovision hook must never fail the uninstall."""
+    if not DEMO_CONTROL_URL:
+        return []
+    try:
+        req = urllib.request.Request(DEMO_CONTROL_URL + "/internal/industries")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            body = json.loads(r.read().decode() or "{}")
+    except Exception as e:
+        print("  WARN: frontend-id collection from demo-control-api failed: %s" % e)
+        return []
+    ids = []
+    for item in body.get("items") or []:
+        fid = (item.get("rum_frontend_id") or "").strip()
+        if fid and fid not in ids:
+            ids.append(fid)
+    print("  collected %d RUM frontend id(s) from demo-control-api" % len(ids))
+    return ids
 
 
 def delete_object(schema, oid):
@@ -971,12 +1001,17 @@ def deprovision_industry_objects():
 
     # RUM frontends cannot be listed (the collection GET is 405 — Phase 0), so
     # their ids must be supplied (DT_RUM_FRONTEND_IDS, comma-separated); the
-    # industry records hold them. Without ids we warn rather than guess.
+    # industry records hold them. Review issue 1: when none are supplied on an
+    # instance-scope teardown, collect them from demo-control-api's records
+    # before its database goes away (industry scope never collects — that would
+    # delete other industries' frontends; its ids come from the DELETE route).
     ids = [x.strip() for x in os.environ.get("DT_RUM_FRONTEND_IDS", "").split(",") if x.strip()]
+    if not ids and not INDUSTRY_ID:
+        ids = _collect_frontend_ids()
     for fid in ids:
         _delete_frontend_with_retry(fid)
     if not ids:
-        print("  WARN: no DT_RUM_FRONTEND_IDS supplied — RUM frontends for this scope may remain (open question: list mechanism)")
+        print("  WARN: no RUM frontend ids available — frontends for this scope may remain")
 
 
 def _report_result(payload):

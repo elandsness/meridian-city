@@ -480,5 +480,94 @@ class TestCleanupDeleteRetry(unittest.TestCase):
         self.assertEqual(len(seg_calls), 2)  # 500 retried once, then 204
 
 
+class TestFrontendIdCollection(unittest.TestCase):
+    """Review issue 1: RUM frontends cannot be listed (the platform collection
+    GET is 405 — spike 002 Q2), so demo-control-api's records are the only
+    durable source of frontend ids. The instance-scope teardown sweep must
+    collect them from the internal endpoint before the database goes away;
+    industry scope must NOT collect (that would delete other industries'
+    frontends — its ids arrive via DT_RUM_FRONTEND_IDS from the DELETE route)."""
+
+    def _start_ids_sink(self, items):
+        import threading
+        import http.server
+        import json as jsonlib
+        hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                payload = jsonlib.dumps({'items': items}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return srv, hits
+
+    def _mod(self, extra_env):
+        mod = load_module(extra_env)
+        mod.list_objects = lambda schema: []
+        frontend_deletes = []
+
+        def fake_platform(method, path, body=None):
+            if method == 'GET':
+                return 200, {'filterSegments': []}
+            if path.startswith('/rum/v1/frontends/'):
+                frontend_deletes.append(path.rsplit('/', 1)[-1])
+                return (204, '')
+            raise AssertionError('unexpected platform call: %s %s' % (method, path))
+
+        mod.platform_api = fake_platform
+        return mod, frontend_deletes
+
+    def test_instance_sweep_collects_and_deletes_frontends(self):
+        items = [
+            {'industry_id': 'airport', 'rum_frontend_id': 'FRONTEND-1'},
+            {'industry_id': 'bank', 'rum_frontend_id': None},
+            {'industry_id': 'city', 'rum_frontend_id': 'FRONTEND-2'},
+        ]
+        srv, hits = self._start_ids_sink(items)
+        url = 'http://127.0.0.1:%d' % srv.server_address[1]
+        mod, frontend_deletes = self._mod({'DT_DEMO_CONTROL_URL': url})
+        mod.deprovision_industry_objects()
+        # null ids filtered out; collection order preserved
+        self.assertEqual(frontend_deletes, ['FRONTEND-1', 'FRONTEND-2'])
+        self.assertEqual(hits, ['/internal/industries'])
+
+    def test_collection_failure_is_graceful(self):
+        mod, frontend_deletes = self._mod({'DT_DEMO_CONTROL_URL': 'http://127.0.0.1:1'})
+        mod.deprovision_industry_objects()  # must not raise — orphans are best-effort
+        self.assertEqual(frontend_deletes, [])
+
+    def test_industry_scope_never_collects(self):
+        srv, hits = self._start_ids_sink(
+            [{'industry_id': 'airport', 'rum_frontend_id': 'FRONTEND-1'}])
+        url = 'http://127.0.0.1:%d' % srv.server_address[1]
+        mod, frontend_deletes = self._mod(
+            {'DT_DEMO_CONTROL_URL': url, 'DT_INDUSTRY_ID': 'airport'})
+        mod.deprovision_industry_objects()
+        self.assertEqual(frontend_deletes, [])  # industry scope deletes nothing it didn't bring
+        self.assertEqual(hits, [])  # the collection endpoint is never queried
+
+    def test_supplied_ids_skip_collection(self):
+        srv, hits = self._start_ids_sink(
+            [{'industry_id': 'x', 'rum_frontend_id': 'FRONTEND-1'}])
+        url = 'http://127.0.0.1:%d' % srv.server_address[1]
+        os.environ['DT_RUM_FRONTEND_IDS'] = 'FRONTEND-9'
+        self.addCleanup(os.environ.pop, 'DT_RUM_FRONTEND_IDS', None)
+        mod, frontend_deletes = self._mod({'DT_DEMO_CONTROL_URL': url})
+        mod.deprovision_industry_objects()
+        self.assertEqual(frontend_deletes, ['FRONTEND-9'])
+        self.assertEqual(hits, [])  # supplied ids win; no collection round-trip
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

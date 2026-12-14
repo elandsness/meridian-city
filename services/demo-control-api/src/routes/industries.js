@@ -213,6 +213,25 @@ async function industriesRoutes (fastify) {
     return reply.code(202).send({ industry_id: request.params.id, provisioning: !!started })
   })
 
+  // Review issue 1: RUM frontends cannot be listed on the tenant side (the
+  // platform collection GET is 405 — spike 002 Q2), so demo-control's records
+  // are the only durable source of frontend ids. This internal endpoint lets
+  // the pre-delete deprovision hook collect them before `helm uninstall` takes
+  // the database away. In-cluster callers only (the NetworkPolicy admits
+  // own-namespace pods); never gateway-proxied — /internal/* is not in the
+  // gateway route table.
+  fastify.get('/internal/industries', async (request, reply) => {
+    try {
+      const listed = await store.list()
+      const items = (listed.items || [])
+        .filter((r) => r.rum_frontend_id)
+        .map((r) => ({ industry_id: r.industry_id, rum_frontend_id: r.rum_frontend_id }))
+      return reply.code(200).send({ items })
+    } catch (err) {
+      return mapStoreError(reply, err)
+    }
+  })
+
   // FR-2.5: the provisioning Job reports its own outcome here (in-cluster
   // caller; never gateway-proxied — /internal/* is not in the gateway route
   // table). Best-effort from the Job's side: demo-control-api also polls the
