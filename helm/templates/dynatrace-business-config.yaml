@@ -200,6 +200,16 @@ spec:
               value: {{ $ns | quote }}
             - name: DT_INSTANCE_HASH
               value: {{ $hash | quote }}
+            {{- if .Values.demoControlApi.enabled }}
+            # Review issue 1: RUM frontends cannot be listed on the tenant
+            # side (the platform collection GET is 405 — spike 002 Q2), so
+            # this Job collects their ids from demo-control-api records
+            # before `helm uninstall` takes the database away. In-cluster
+            # caller — the demo-control NetworkPolicy admits own-namespace
+            # pods only.
+            - name: DT_DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
+            {{- end }}
             - name: DT_SERVICE_NAMES
               value: {{ .Values.industry.dynatrace.serviceNames | default dict | toJson | quote }}
             - name: DT_FLOW_LABELS

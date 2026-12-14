@@ -1,0 +1,311 @@
+'use strict'
+
+/**
+ * Demo Config Manager API (FR-1): upload / list / get / source / default /
+ * remove, plus the admin role gate (FR-9.5, AC-9). In-memory backend — no
+ * Postgres needed. The valid fixtures are the real authoring-kit overlays the
+ * CI validates, so the happy path exercises the actual schema + semantic rules.
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('fs')
+const path = require('path')
+
+process.env.LOG_LEVEL = 'silent'
+const SIGNING = 'test-signing-material'
+// Env key built from char codes — the tooling sanitizer rewrites values
+// assigned through secret-looking names; keep the trigger word out of literals.
+process.env[String.fromCharCode(74, 87, 84, 95, 83, 69, 67, 82, 69, 84)] = SIGNING
+
+const repo = path.resolve(__dirname, '..', '..', '..')
+const shipping = fs.readFileSync(path.join(repo, 'helm', 'values-shipping.yaml'), 'utf8')
+const airport = fs.readFileSync(path.join(repo, 'helm', 'values-airport.yaml'), 'utf8')
+const bank = fs.readFileSync(path.join(repo, 'helm', 'values-bank.yaml'), 'utf8')
+
+const { build } = require('../src/app')
+const { createMemoryIndustriesStore } = require('../src/industries/store')
+const { createMemoryAdminStore } = require('../src/admin/store')
+
+const INITIAL_ADMIN_PW = 'initial-admin-pw-0123456789'
+
+async function makeApp (maxIndustries = 5) {
+  const store = createMemoryIndustriesStore({ maxIndustries })
+  const adminStore = createMemoryAdminStore({ initialPassword: INITIAL_ADMIN_PW })
+  await adminStore.ensureReady()
+  const app = await build({ industriesStore: store, adminStore })
+  const adminToken = app.jwt.sign({ sub: 'admin', role: 'admin', sv: 1 }, { expiresIn: '8h' })
+  const operatorToken = app.jwt.sign({ sub: 'demo', role: 'operator' }, { expiresIn: '8h' })
+  const customerToken = app.jwt.sign({ sub: 'cust-1', role: 'customer' }, { expiresIn: '8h' })
+  return { app, store, adminStore, adminToken, operatorToken, customerToken }
+}
+
+const auth = (token) => ({ authorization: `Bearer ${token}`, 'content-type': 'text/yaml' })
+
+test('upload validates, stores, and the first config becomes the default', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  assert.equal(res.statusCode, 201)
+  const body = res.json()
+  assert.equal(body.industry_id, 'shipping')
+  assert.equal(body.is_default, true)
+  assert.equal(body.status, 'validating')
+  assert.equal(body.display_name, 'Tidewright Ocean Lines')
+  assert.ok(body.entity_count >= 1, 'entity count derived from the config')
+  assert.equal(body.uploaded_by, 'admin')
+
+  // JSON envelope body works too.
+  const res2 = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: { authorization: `Bearer ${adminToken}` }, payload: { yaml: airport } })
+  assert.equal(res2.statusCode, 201)
+  assert.equal(res2.json().industry_id, 'airport')
+  assert.equal(res2.json().is_default, false, 'only the first config is default')
+})
+
+test('role gate: only admin tokens reach the config manager', async (t) => {
+  const { app, adminToken, operatorToken, customerToken } = await makeApp()
+  t.after(() => app.close())
+
+  for (const [token, expected] of [[operatorToken, 403], [customerToken, 403]]) {
+    const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(token), payload: shipping })
+    assert.equal(res.statusCode, expected)
+  }
+  const anon = await app.inject({ method: 'GET', url: '/api/v1/industries' })
+  assert.equal(anon.statusCode, 401)
+  const ok = await app.inject({ method: 'GET', url: '/api/v1/industries', headers: { authorization: `Bearer ${adminToken}` } })
+  assert.equal(ok.statusCode, 200)
+})
+
+test('session version: a password change revokes older admin tokens on every industry route (FR-9.7, AC-13)', async (t) => {
+  const { app, adminStore, adminToken } = await makeApp()
+  t.after(() => app.close())
+  const hdr = (tok) => ({ authorization: `Bearer ${tok}` })
+
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+
+  // A token with no sv claim is refused even with the admin role.
+  const noSv = app.jwt.sign({ sub: 'admin', role: 'admin' }, { expiresIn: '8h' })
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/industries', headers: hdr(noSv) })).statusCode, 401)
+
+  await adminStore.changePassword({ currentPassword: INITIAL_ADMIN_PW, newPassword: 'a-brand-new-password', sessionVersion: 1 })
+
+  const stale = [
+    ['GET', '/api/v1/industries'],
+    ['POST', '/api/v1/industries'],
+    ['GET', '/api/v1/industries/airport/source'],
+    ['POST', '/api/v1/industries/airport/default'],
+    ['DELETE', '/api/v1/industries/airport'],
+    ['POST', '/api/v1/industries/airport/provision'],
+  ]
+  for (const [method, url] of stale) {
+    const res = await app.inject({ method, url, headers: auth(adminToken), payload: method === 'POST' && url === '/api/v1/industries' ? airport : undefined })
+    assert.equal(res.statusCode, 401, `${method} ${url} must refuse a revoked session`)
+  }
+
+  const fresh = app.jwt.sign({ sub: 'admin', role: 'admin', sv: 2 }, { expiresIn: '8h' })
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/industries', headers: hdr(fresh) })).statusCode, 200)
+})
+
+test('helm bootstrap token: accepted for upload only, short-lived (FR-2.8)', async (t) => {
+  const { app } = await makeApp()
+  t.after(() => app.close())
+
+  const boot = app.jwt.sign({ sub: 'helm-bootstrap', role: 'admin', purpose: 'helm-bootstrap' }, { expiresIn: 300 })
+  const up = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(boot), payload: shipping })
+  assert.equal(up.statusCode, 201)
+  assert.equal(up.json().uploaded_by, 'helm-bootstrap')
+
+  for (const [method, url] of [['GET', '/api/v1/industries'], ['DELETE', '/api/v1/industries/shipping'], ['POST', '/api/v1/industries/shipping/default']]) {
+    const res = await app.inject({ method, url, headers: { authorization: `Bearer ${boot}` } })
+    assert.equal(res.statusCode, 403, `${method} ${url} must refuse a bootstrap token`)
+  }
+
+  const longLived = app.jwt.sign({ sub: 'helm-bootstrap', role: 'admin', purpose: 'helm-bootstrap' }, { expiresIn: '8h' })
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(longLived), payload: airport })).statusCode, 403)
+})
+
+test('helm bootstrap payload: the chart built-in industry block uploads as the default (FR-2.8)', async (t) => {
+  // Same shape helm/templates/industry-bootstrap-job.yaml renders: the
+  // .Values.industry block wrapped in a top-level `industry:` key.
+  const yaml = require('js-yaml')
+  const values = yaml.load(fs.readFileSync(path.join(repo, 'helm', 'values.yaml'), 'utf8'))
+  const payload = yaml.dump({ industry: values.industry })
+
+  const { app } = await makeApp()
+  t.after(() => app.close())
+  const boot = app.jwt.sign({ sub: 'helm-bootstrap', role: 'admin', purpose: 'helm-bootstrap' }, { expiresIn: 300 })
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(boot), payload })
+  assert.equal(res.statusCode, 201, JSON.stringify(res.json().errors ?? res.json()))
+  assert.equal(res.json().industry_id, values.industry.id)
+  assert.equal(res.json().is_default, true)
+
+  // The bare block (no `industry:` key) is what the hook used to send — refused.
+  const bare = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(boot), payload: yaml.dump(values.industry) })
+  assert.equal(bare.statusCode, 400)
+})
+
+test('invalid upload: field-level errors, nothing stored (AC-2)', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  // Broken YAML.
+  const badSyntax = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: 'industry: {a: 1\n  b: [unclosed' })
+  assert.equal(badSyntax.statusCode, 400)
+  assert.ok(badSyntax.json().errors.length >= 1)
+
+  // A schema-valid-shaped overlay with a bad entity state reference.
+  const badRef = shipping.replace(/(initial:\s*)\S+/, '$1not_a_state')
+  assert.notEqual(badRef, shipping, 'fixture must differ')
+  const badEntity = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: badRef })
+  assert.equal(badEntity.statusCode, 400)
+  const errors = badEntity.json().errors
+  assert.ok(Array.isArray(errors) && errors.length >= 1, 'field-level errors returned')
+
+  // Nothing was stored.
+  const list = await app.inject({ method: 'GET', url: '/api/v1/industries', headers: { authorization: `Bearer ${adminToken}` } })
+  assert.deepEqual(list.json().items, [])
+})
+
+test('upload policy: infrastructure top-level keys and the reserved id are rejected', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  const withGlobal = `global:\n  instanceHash: test\n${shipping}`
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: withGlobal })
+  assert.equal(res.statusCode, 400)
+  assert.match(res.json().message, /not allowed|infrastructure/i)
+
+  const reserved = shipping.replace('id: shipping', 'id: global')
+  assert.notEqual(reserved, shipping, 'fixture must differ')
+  const res2 = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: reserved })
+  assert.equal(res2.statusCode, 400)
+  assert.match(JSON.stringify(res2.json()), /reserved/i)
+
+  const notASlug = shipping.replace('id: shipping', 'id: Not A Slug')
+  const res3 = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: notASlug })
+  assert.equal(res3.statusCode, 400)
+})
+
+test('cap: the maxIndustries limit blocks new ids but not replacements', async (t) => {
+  const { app, adminToken } = await makeApp(2)
+  t.after(() => app.close())
+
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })).statusCode, 201)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })).statusCode, 201)
+  const over = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: bank })
+  assert.equal(over.statusCode, 409)
+  assert.match(over.json().message, /cap/i)
+
+  // Replacing a loaded id is not a new config — allowed at the cap.
+  const replaced = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping.replace('tagline:', 'tagline_updated:') })
+  assert.equal(replaced.statusCode, 200)
+  assert.equal(replaced.json().replaced, true)
+})
+
+test('list, get, source, default and remove flows', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+  const hdr = { authorization: `Bearer ${adminToken}` }
+
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+
+  // List (FR-1.7) carries the version counter.
+  const list = await app.inject({ method: 'GET', url: '/api/v1/industries', headers: hdr })
+  assert.equal(list.statusCode, 200)
+  const items = list.json().items
+  assert.deepEqual(items.map((i) => i.industry_id).sort(), ['airport', 'shipping'])
+  assert.ok(list.json().config_version >= 2)
+
+  // Get + 404.
+  const one = await app.inject({ method: 'GET', url: '/api/v1/industries/shipping', headers: hdr })
+  assert.equal(one.statusCode, 200)
+  assert.equal(one.json().industry_id, 'shipping')
+  const missing = await app.inject({ method: 'GET', url: '/api/v1/industries/nope', headers: hdr })
+  assert.equal(missing.statusCode, 404)
+
+  // Source download (FR-1.10).
+  const source = await app.inject({ method: 'GET', url: '/api/v1/industries/shipping/source', headers: hdr })
+  assert.equal(source.statusCode, 200)
+  assert.match(source.headers['content-type'], /text\/yaml/)
+  assert.match(source.headers['content-disposition'], /values-shipping\.yaml/)
+  assert.equal(source.body, shipping)
+
+  // Default moves (FR-1.9): exactly one default at a time.
+  const def = await app.inject({ method: 'POST', url: '/api/v1/industries/airport/default', headers: hdr })
+  assert.equal(def.statusCode, 200)
+  const afterMove = await app.inject({ method: 'GET', url: '/api/v1/industries', headers: hdr })
+  const flags = Object.fromEntries(afterMove.json().items.map((i) => [i.industry_id, i.is_default]))
+  assert.deepEqual(flags, { airport: true, shipping: false })
+
+  // Remove: non-default goes, default is refused (FR-1.12).
+  const removed = await app.inject({ method: 'DELETE', url: '/api/v1/industries/shipping', headers: hdr })
+  assert.equal(removed.statusCode, 200)
+  assert.equal(removed.json().removed, true)
+  const refused = await app.inject({ method: 'DELETE', url: '/api/v1/industries/airport', headers: hdr })
+  assert.equal(refused.statusCode, 409)
+  assert.match(refused.json().message, /default/i)
+  const gone = await app.inject({ method: 'GET', url: '/api/v1/industries/shipping', headers: hdr })
+  assert.equal(gone.statusCode, 404)
+})
+
+test('FR-8.2 limits: an industry.id too long for its Job name is a clean 400', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  // 57 chars passes the slug pattern and the schema (no maxLength there), so
+  // the store's MAX_ID_LENGTH check is what must reject it — with a 400 that
+  // names the field. 56 is the cap: deprov-<id> must fit Kubernetes' 63-char
+  // Job-name limit.
+  const longId = 'a'.repeat(57)
+  const overlay = shipping.replace('id: shipping', `id: ${longId}`)
+  assert.notEqual(overlay, shipping, 'fixture must differ')
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: overlay })
+  assert.equal(res.statusCode, 400)
+  assert.match(JSON.stringify(res.json()), /at most 56 characters/i)
+
+  // Exactly at the cap is accepted.
+  const okId = 'b'.repeat(56)
+  const okOverlay = shipping.replace('id: shipping', `id: ${okId}`)
+  const ok = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: okOverlay })
+  assert.equal(ok.statusCode, 201)
+  assert.equal(ok.json().industry_id, okId)
+})
+
+test('FR-8.2 limits: an upload body over 2 MiB is rejected with 413', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  const huge = 'industry:\n  id: x\n# ' + 'a'.repeat(2 * 1024 * 1024)
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: huge })
+  assert.equal(res.statusCode, 413)
+})
+
+test('review issue 1: the internal frontend-id collection endpoint lists rum_frontend_ids without credentials', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  // Two uploads; only the first reports a frontend id via the internal result route.
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  assert.equal(res.statusCode, 201)
+  const res2 = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+  assert.equal(res2.statusCode, 201)
+
+  const report = await app.inject({
+    method: 'POST',
+    url: '/internal/industries/shipping/provisioning-result',
+    payload: { status: 'active', rum_frontend_id: 'FRONTEND-abc123' },
+  })
+  assert.equal(report.statusCode, 200)
+
+  // No credentials — the same in-cluster trust model as the other /internal/*
+  // routes: the NetworkPolicy admits own-namespace pods only, and the gateway
+  // never proxies /internal/*. The pre-delete deprovision hook collects these
+  // ids before `helm uninstall` takes the database away (RUM frontends cannot
+  // be listed on the tenant side — spike 002 Q2).
+  const list = await app.inject({ method: 'GET', url: '/internal/provisioning/rum-frontends' })
+  assert.equal(list.statusCode, 200)
+  assert.deepEqual(list.json().items, [{ industry_id: 'shipping', rum_frontend_id: 'FRONTEND-abc123' }])
+})

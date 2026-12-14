@@ -12,6 +12,9 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // FR-9.9: "Forgot password?" shows the reset command. It sends nothing —
+  // there is no email reset; the script talks to the cluster via kubectl exec.
+  const [showResetHelp, setShowResetHelp] = useState(false);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -69,6 +72,27 @@ export default function Login() {
               placeholder="Password"
             />
           </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowResetHelp((v) => !v)}
+              className="text-xs text-gray-500 hover:text-cyan-400 transition-colors"
+            >
+              Forgot password?
+            </button>
+          </div>
+
+          {showResetHelp && (
+            <div className="text-xs text-gray-400 bg-gray-800/60 border border-gray-700 rounded-lg px-3 py-2.5 space-y-1.5">
+              <p>There is no email reset. From the repo root, run:</p>
+              <code className="block text-cyan-300 font-mono">scripts/reset-admin-password.sh</code>
+              <p className="text-gray-500">
+                It sets a new admin password through the cluster (kubectl exec — never through the
+                gateway) and prints it once. Pass <code className="text-gray-400">--password &lt;value&gt;</code> to choose one.
+              </p>
+            </div>
+          )}
 
           {error && (
             <p className="text-rose-400 text-sm bg-rose-400/10 border border-rose-400/20 rounded-lg px-3 py-2">
