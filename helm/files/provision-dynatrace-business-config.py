@@ -777,12 +777,14 @@ def build_filter_ast(key, value):
 def industry_segment_filter():
     """The industry field under BOTH names it appears in: spans carry
     request_attribute.meridian.industry (OneAgent request attribute), logs and
-    business events carry meridian.industry (pipeline fieldsAdd). OR-combined;
-    dataObject _all_data_object applies it to every data object. Phase 0 proved
-    each field filters its own objects; FR-2.3's namespace and RUM-frontend
-    conditions need empirical probing first (open question) and are deliberately
-    not guessed here."""
-    def statement(key):
+    business events carry meridian.industry (pipeline fieldsAdd). A record
+    carries exactly one of the two, so they are OR-combined; that OR group is
+    AND-combined with this instance's k8s namespace so the same industry loaded
+    by another SE on the shared tenant is excluded (FR-3). Spike 002 Q1 proved
+    k8s.namespace.name is the namespace field on spans and logs and that literal
+    conditions are enforced server-side. dataObject _all_data_object applies the
+    whole tree to every data object."""
+    def statement(key, value):
         return {
             "type": "Statement",
             "range": {"from": 0, "to": len(key) + 3},
@@ -790,17 +792,24 @@ def industry_segment_filter():
                     "range": {"from": 0, "to": len(key)}},
             "operator": {"type": "ComparisonOperator", "textValue": "=",
                          "value": "=", "range": {"from": len(key) + 1, "to": len(key) + 2}},
-            "value": {"type": "String", "textValue": json.dumps(INDUSTRY_ID),
-                      "value": INDUSTRY_ID, "range": {"from": len(key) + 3, "to": len(key) + 3},
+            "value": {"type": "String", "textValue": json.dumps(value),
+                      "value": value, "range": {"from": len(key) + 3, "to": len(key) + 3},
                       "isEscaped": True},
         }
-    return json.dumps({
+    industry_or = {
         "type": "Group",
         "range": {"from": 0, "to": 10},
         "logicalOperator": "OR",
         "explicit": False,
-        "children": [statement("request_attribute.meridian.industry"),
-                     statement("meridian.industry")],
+        "children": [statement("request_attribute.meridian.industry", INDUSTRY_ID),
+                     statement("meridian.industry", INDUSTRY_ID)],
+    }
+    return json.dumps({
+        "type": "Group",
+        "range": {"from": 0, "to": 10},
+        "logicalOperator": "AND",
+        "explicit": False,
+        "children": [industry_or, statement("k8s.namespace.name", NAMESPACE)],
     }, separators=(",", ":"))
 
 

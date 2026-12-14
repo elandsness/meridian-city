@@ -88,15 +88,26 @@ class TestScopeSplit(unittest.TestCase):
         self.assertEqual(stmt['value']['value'], 'baz')
         self.assertEqual(stmt['operator']['value'], '=')
 
-    def test_industry_segment_filter_or_combines_both_field_names(self):
+    def test_industry_segment_filter_and_combines_industry_or_with_namespace(self):
         mod = load_module(INDUSTRY_ENV)
         filt = json.loads(mod.industry_segment_filter())
+        # Review issue 3: top level is AND( <industry OR group>, namespace ).
+        # The namespace condition is what excludes the same industry loaded by
+        # another SE on the shared tenant (FR-3; spike 002 Q1 proved
+        # k8s.namespace.name is the field and literal conditions are enforced).
         self.assertEqual(filt['type'], 'Group')
-        self.assertEqual(filt['logicalOperator'], 'OR')
-        keys = [c['key']['value'] for c in filt['children']]
+        self.assertEqual(filt['logicalOperator'], 'AND')
+        self.assertEqual(len(filt['children']), 2)
+        industry_or, ns = filt['children']
+        self.assertEqual(industry_or['type'], 'Group')
+        self.assertEqual(industry_or['logicalOperator'], 'OR')
+        keys = [c['key']['value'] for c in industry_or['children']]
         self.assertEqual(sorted(keys), ['meridian.industry', 'request_attribute.meridian.industry'])
-        for c in filt['children']:
+        for c in industry_or['children']:
             self.assertEqual(c['value']['value'], 'airport')
+        self.assertEqual(ns['type'], 'Statement')
+        self.assertEqual(ns['key']['value'], 'k8s.namespace.name')
+        self.assertEqual(ns['value']['value'], 'meridian-test')
 
     def test_provision_industry_names_flows_segments_and_frontend_per_fr_2_10(self):
         mod = load_module(INDUSTRY_ENV)
@@ -136,7 +147,8 @@ class TestScopeSplit(unittest.TestCase):
         self.assertTrue(seg['isPublic'])
         self.assertEqual(seg['includes'][0]['dataObject'], '_all_data_object')
         filt = json.loads(seg['includes'][0]['filter'])
-        self.assertEqual(filt['logicalOperator'], 'OR')
+        self.assertEqual(filt['logicalOperator'], 'AND')
+        self.assertEqual(filt['children'][0]['logicalOperator'], 'OR')
         # FR-2.9: RUM frontend named per FR-2.10.
         self.assertEqual(len(frontends.calls), 1)
         self.assertEqual(frontends.calls[0]['frontendName'], 'meridian(t1234)-airport')
