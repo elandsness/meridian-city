@@ -171,6 +171,30 @@ class TestScopeSplit(unittest.TestCase):
         mod.provision_industry()
         self.assertEqual(deleted, ['stale'])
 
+    def test_stale_flow_cleanup_spares_instance_scope_legacy_flows(self):
+        # Review issue 2: when an uploaded industry's id equals the Helm
+        # built-in industry's id (the bootstrap hook uploads that very block),
+        # the instance-scope legacy flows "[Meridian <hash>] ..." carry the
+        # IDENTICAL provider key. A provider-only match deletes them on every
+        # upgrade (the next provision Job recreates them). The cleanup must
+        # require the FR-2.10 name prefix too, so only industry-scope flows go.
+        mod = load_module(INDUSTRY_ENV)
+        mod.upsert = lambda schema, value, matches: None
+        deleted = []
+        mod.delete_object = lambda schema, oid: deleted.append(oid)
+        mod.list_objects = lambda schema: [
+            # This industry's stale flow (prefix + provider) — must go.
+            {'objectId': 'stale', 'value': {'name': 'meridian(t1234)-airport-Old',
+                                            'kpiEvent': {'provider': 'meridian-t1234.airport'}}},
+            # Instance-scope legacy flow: same provider, NO industry prefix —
+            # must survive.
+            {'objectId': 'legacy', 'value': {'name': '[Meridian t1234] Passenger Journey',
+                                             'kpiEvent': {'provider': 'meridian-t1234.airport'}}},
+        ]
+        mod.platform_api = lambda method, path, body=None: (200, {'filterSegments': []})
+        mod.provision_industry()
+        self.assertEqual(deleted, ['stale'])
+
     def test_deprovision_industry_matches_by_key_not_database(self):
         # Single industry: flows by exact provider, segment by exact name,
         # frontends by supplied ids.
@@ -183,6 +207,10 @@ class TestScopeSplit(unittest.TestCase):
                                            'kpiEvent': {'provider': 'meridian-t1234.airport'}}},
             {'objectId': 'theirs', 'value': {'name': 'meridian(t1234)-bank-Flow',
                                              'kpiEvent': {'provider': 'meridian-t1234.bank'}}},
+            # Review issue 2: instance-scope legacy flow carrying this
+            # industry's provider when the ids coincide — must survive.
+            {'objectId': 'legacy', 'value': {'name': '[Meridian t1234] Flow',
+                                             'kpiEvent': {'provider': 'meridian-t1234.airport'}}},
         ]
 
         def fake_platform(method, path, body=None):

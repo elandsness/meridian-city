@@ -908,15 +908,18 @@ def _delete_frontend_with_retry(fid):
 def deprovision_industry_objects():
     """Remove industry-scoped objects by key — no database (FR-2.7). With
     DT_INDUSTRY_ID set: only that industry (flows matched on their exact
-    per-industry provider, so a slug that is a prefix of another slug —
-    'airport' vs 'airport-x' — can never over-delete). Unset (the instance
-    uninstall sweep): every industry object of this instance's hash."""
+    per-industry provider AND the FR-2.10 name prefix, so neither a slug that
+    is a prefix of another slug — 'airport' vs 'airport-x' — nor the
+    instance-scope legacy flows sharing the provider when the ids coincide can
+    be over-deleted). Unset (the instance uninstall sweep): every industry
+    object of this instance's hash."""
     removed_flows = 0
     for o in list_objects(FLOW_SCHEMA):
         value = o.get("value") or {}
         nm = value.get("name", "")
         if INDUSTRY_ID:
-            match = (value.get("kpiEvent") or {}).get("provider") == _industry_provider()
+            match = ((value.get("kpiEvent") or {}).get("provider") == _industry_provider()
+                     and nm.startswith(_industry_flow_prefix()))
         else:
             match = nm.startswith("meridian(%s)-" % HASH)
         if match:
@@ -986,10 +989,18 @@ def provision_industry():
         wanted.add(value["name"])
         upsert(FLOW_SCHEMA, value, lambda v, name=value["name"]: v.get("name") == name)
     # FR-2.6: drop this industry's stale flows (relabelled/removed entities).
-    # Matched on the per-industry provider — the exact (hash, industry_id) key.
+    # Matched on the per-industry provider AND the FR-2.10 name prefix: the
+    # provider alone is not unique — when this industry's id equals the Helm
+    # built-in industry's id (the bootstrap hook uploads that very block), the
+    # instance-scope legacy flows "[Meridian <hash>] ..." carry the identical
+    # provider, and a provider-only match would delete them on every upgrade
+    # (review issue 2). The name prefix is what marks a flow as industry scope.
+    industry_prefix = _industry_flow_prefix()
     for o in list_objects(FLOW_SCHEMA):
         value = o.get("value") or {}
-        if (value.get("kpiEvent") or {}).get("provider") == provider and value.get("name") not in wanted:
+        if ((value.get("kpiEvent") or {}).get("provider") == provider
+                and value.get("name", "").startswith(industry_prefix)
+                and value.get("name") not in wanted):
             delete_object(FLOW_SCHEMA, o["objectId"])
     provision_industry_segment()
     rum_frontend_id = provision_industry_rum_frontend()
