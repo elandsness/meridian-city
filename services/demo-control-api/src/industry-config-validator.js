@@ -285,7 +285,9 @@ function checkRouting (cfg) {
     errors.push('terminology.requestCategories must be an array of category-key strings (labels belong in `routing`, keyed by the same category strings)')
     return errors
   }
-  if (!cfg.routing) return errors
+  // An empty map means "use the services' built-in routing defaults" (the
+  // chart's own industry block ships `routing: {}`), same as no map at all.
+  if (!cfg.routing || Object.keys(cfg.routing).length === 0) return errors
   const routingKeys = new Set(Object.keys(cfg.routing))
   for (const cat of categories) { if (!routingKeys.has(cat)) errors.push(`missing routing key for ${cat}`) }
   return errors
@@ -433,11 +435,17 @@ function checkBaseEntityRedefinition (cfg) {
  * Validate a full industry config (the CLI's default mode).
  * @param {string} rawText YAML source of a values-<industry>.yaml overlay or a
  *   bare config document.
+ * @param {{helmMerge?: boolean}} [opts] `helmMerge` (default true): the file
+ *   will be deep-merged over the chart's built-in block by Helm, so the
+ *   base-entity redefinition check applies. The Demo Config Manager stores an
+ *   upload as-is — nothing is merged — so it passes `helmMerge: false`. That is
+ *   also what lets the Helm bootstrap (FR-2.8) load the chart's own built-in
+ *   block, which by definition "redefines" the base.
  * @returns {{errors: string[], parsed: any, cfg: any, isValuesOverlay: boolean, notAConfig: boolean}}
  *   `notAConfig` is true when the document has neither an `industry:` block nor
  *   company/theme/screens keys (the CLI silently skips such files).
  */
-function validateIndustryConfig (rawText) {
+function validateIndustryConfig (rawText, { helmMerge = true } = {}) {
   const out = { errors: [], parsed: null, cfg: null, isValuesOverlay: false, notAConfig: false }
 
   const yamlKeyErrors = checkYamlBooleanKeys(rawText)
@@ -475,7 +483,7 @@ function validateIndustryConfig (rawText) {
     ...checkIot(cfg.iot),
     ...checkRouting(cfg),
     ...checkDynatrace(cfg),
-    ...checkBaseEntityRedefinition(cfg),
+    ...(helmMerge ? checkBaseEntityRedefinition(cfg) : []),
     ...checkWaypoints(cfg.entities),
     ...checkGeneratedFieldCoverage(cfg.entities),
     ...checkEffectFieldRefs(cfg.entities),

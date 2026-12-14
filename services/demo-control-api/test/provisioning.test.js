@@ -25,6 +25,7 @@ const shipping = fs.readFileSync(path.join(repo, 'helm', 'values-shipping.yaml')
 
 const { build } = require('../src/app')
 const { createMemoryIndustriesStore } = require('../src/industries/store')
+const { createMemoryAdminStore } = require('../src/admin/store')
 const { createProvisioningLauncher } = require('../src/provisioning/jobs')
 
 const QUIET = { info () {}, warn () {}, error () {}, fatal () {}, debug () {}, trace () {} }
@@ -64,8 +65,10 @@ function stubLauncher () {
 
 async function makeApp (launcher) {
   const store = createMemoryIndustriesStore({ maxIndustries: 5 })
-  const app = await build({ industriesStore: store, provisioningLauncher: launcher })
-  const adminToken = app.jwt.sign({ sub: 'admin', role: 'admin' }, { expiresIn: '8h' })
+  const adminStore = createMemoryAdminStore({ initialPassword: 'initial-admin-pw-0123456789' })
+  await adminStore.ensureReady()
+  const app = await build({ industriesStore: store, adminStore, provisioningLauncher: launcher })
+  const adminToken = app.jwt.sign({ sub: 'admin', role: 'admin', sv: 1 }, { expiresIn: '8h' })
   const operatorToken = app.jwt.sign({ sub: 'demo', role: 'operator' }, { expiresIn: '8h' })
   return { app, store, adminToken, operatorToken }
 }

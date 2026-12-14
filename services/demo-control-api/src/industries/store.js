@@ -98,7 +98,9 @@ class IndustryStore {
     }
 
     // FR-1.3: the shared rules — schema + semantic checks, field paths included.
-    const result = validateIndustryConfig(sourceYaml)
+    // helmMerge:false — an upload is stored as-is, never deep-merged over the
+    // chart's built-in block, so the Helm-merge-only redefinition rule is moot.
+    const result = validateIndustryConfig(sourceYaml, { helmMerge: false })
     if (result.errors.length) {
       throw new IndustryValidationError('Industry config validation failed', result.errors)
     }

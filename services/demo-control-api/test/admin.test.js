@@ -100,6 +100,14 @@ test('routes: internal login + reset, JWT password change, revoked session and c
     assert.equal(resetBody.session_version, 2)
     res = await app.inject({ method: 'POST', url: '/internal/admin/reset-password', payload: { password: 'short' } })
     assert.equal(res.statusCode, 400)
+    // Loopback only: a pod-network caller (another pod, another namespace)
+    // is refused and nothing is reset — even with a forged X-Forwarded-For.
+    res = await app.inject({
+      method: 'POST', url: '/internal/admin/reset-password', payload: {},
+      remoteAddress: '10.42.0.17', headers: { 'x-forwarded-for': '127.0.0.1' },
+    })
+    assert.equal(res.statusCode, 403)
+    assert.equal(await store.getSessionVersion(), 2, 'a refused reset must not bump the session version')
 
     // JWT-protected password change: valid admin token works, the response
     // carries a fresh token with the new session version; the old version is

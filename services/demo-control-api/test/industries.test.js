@@ -25,14 +25,19 @@ const bank = fs.readFileSync(path.join(repo, 'helm', 'values-bank.yaml'), 'utf8'
 
 const { build } = require('../src/app')
 const { createMemoryIndustriesStore } = require('../src/industries/store')
+const { createMemoryAdminStore } = require('../src/admin/store')
+
+const INITIAL_ADMIN_PW = 'initial-admin-pw-0123456789'
 
 async function makeApp (maxIndustries = 5) {
   const store = createMemoryIndustriesStore({ maxIndustries })
-  const app = await build({ industriesStore: store })
-  const adminToken = app.jwt.sign({ sub: 'admin', role: 'admin' }, { expiresIn: '8h' })
+  const adminStore = createMemoryAdminStore({ initialPassword: INITIAL_ADMIN_PW })
+  await adminStore.ensureReady()
+  const app = await build({ industriesStore: store, adminStore })
+  const adminToken = app.jwt.sign({ sub: 'admin', role: 'admin', sv: 1 }, { expiresIn: '8h' })
   const operatorToken = app.jwt.sign({ sub: 'demo', role: 'operator' }, { expiresIn: '8h' })
   const customerToken = app.jwt.sign({ sub: 'cust-1', role: 'customer' }, { expiresIn: '8h' })
-  return { app, store, adminToken, operatorToken, customerToken }
+  return { app, store, adminStore, adminToken, operatorToken, customerToken }
 }
 
 const auth = (token) => ({ authorization: `Bearer ${token}`, 'content-type': 'text/yaml' })
@@ -70,6 +75,75 @@ test('role gate: only admin tokens reach the config manager', async (t) => {
   assert.equal(anon.statusCode, 401)
   const ok = await app.inject({ method: 'GET', url: '/api/v1/industries', headers: { authorization: `Bearer ${adminToken}` } })
   assert.equal(ok.statusCode, 200)
+})
+
+test('session version: a password change revokes older admin tokens on every industry route (FR-9.7, AC-13)', async (t) => {
+  const { app, adminStore, adminToken } = await makeApp()
+  t.after(() => app.close())
+  const hdr = (tok) => ({ authorization: `Bearer ${tok}` })
+
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+
+  // A token with no sv claim is refused even with the admin role.
+  const noSv = app.jwt.sign({ sub: 'admin', role: 'admin' }, { expiresIn: '8h' })
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/industries', headers: hdr(noSv) })).statusCode, 401)
+
+  await adminStore.changePassword({ currentPassword: INITIAL_ADMIN_PW, newPassword: 'a-brand-new-password', sessionVersion: 1 })
+
+  const stale = [
+    ['GET', '/api/v1/industries'],
+    ['POST', '/api/v1/industries'],
+    ['GET', '/api/v1/industries/airport/source'],
+    ['POST', '/api/v1/industries/airport/default'],
+    ['DELETE', '/api/v1/industries/airport'],
+    ['POST', '/api/v1/industries/airport/provision'],
+  ]
+  for (const [method, url] of stale) {
+    const res = await app.inject({ method, url, headers: auth(adminToken), payload: method === 'POST' && url === '/api/v1/industries' ? airport : undefined })
+    assert.equal(res.statusCode, 401, `${method} ${url} must refuse a revoked session`)
+  }
+
+  const fresh = app.jwt.sign({ sub: 'admin', role: 'admin', sv: 2 }, { expiresIn: '8h' })
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/industries', headers: hdr(fresh) })).statusCode, 200)
+})
+
+test('helm bootstrap token: accepted for upload only, short-lived (FR-2.8)', async (t) => {
+  const { app } = await makeApp()
+  t.after(() => app.close())
+
+  const boot = app.jwt.sign({ sub: 'helm-bootstrap', role: 'admin', purpose: 'helm-bootstrap' }, { expiresIn: 300 })
+  const up = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(boot), payload: shipping })
+  assert.equal(up.statusCode, 201)
+  assert.equal(up.json().uploaded_by, 'helm-bootstrap')
+
+  for (const [method, url] of [['GET', '/api/v1/industries'], ['DELETE', '/api/v1/industries/shipping'], ['POST', '/api/v1/industries/shipping/default']]) {
+    const res = await app.inject({ method, url, headers: { authorization: `Bearer ${boot}` } })
+    assert.equal(res.statusCode, 403, `${method} ${url} must refuse a bootstrap token`)
+  }
+
+  const longLived = app.jwt.sign({ sub: 'helm-bootstrap', role: 'admin', purpose: 'helm-bootstrap' }, { expiresIn: '8h' })
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(longLived), payload: airport })).statusCode, 403)
+})
+
+test('helm bootstrap payload: the chart built-in industry block uploads as the default (FR-2.8)', async (t) => {
+  // Same shape helm/templates/industry-bootstrap-job.yaml renders: the
+  // .Values.industry block wrapped in a top-level `industry:` key.
+  const yaml = require('js-yaml')
+  const values = yaml.load(fs.readFileSync(path.join(repo, 'helm', 'values.yaml'), 'utf8'))
+  const payload = yaml.dump({ industry: values.industry })
+
+  const { app } = await makeApp()
+  t.after(() => app.close())
+  const boot = app.jwt.sign({ sub: 'helm-bootstrap', role: 'admin', purpose: 'helm-bootstrap' }, { expiresIn: 300 })
+  const res = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(boot), payload })
+  assert.equal(res.statusCode, 201, JSON.stringify(res.json().errors ?? res.json()))
+  assert.equal(res.json().industry_id, values.industry.id)
+  assert.equal(res.json().is_default, true)
+
+  // The bare block (no `industry:` key) is what the hook used to send — refused.
+  const bare = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(boot), payload: yaml.dump(values.industry) })
+  assert.equal(bare.statusCode, 400)
 })
 
 test('invalid upload: field-level errors, nothing stored (AC-2)', async (t) => {

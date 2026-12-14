@@ -465,26 +465,32 @@ industry:
         # normal deploys never see it unless a failure is active.
         - from: verification_sent
           to: verification_failed
+          signal: { eventType: "citizen.verification_failed", correlationId: "citizen.id" }
           exception: account-verification-failed
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: verification_sent
           to: verified
+          signal: { eventType: "citizen.verified", correlationId: "citizen.id" }
           when: { probability: 0.85 }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         # Catch-all: drop-off if neither fault nor probability fired.
         - from: verification_sent
           to: abandoned
+          signal: { eventType: "citizen.abandoned", correlationId: "citizen.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: verified
           to: activation_failed
+          signal: { eventType: "citizen.activation_failed", correlationId: "citizen.id" }
           exception: account-activation-failed
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: verified
           to: activated
+          signal: { eventType: "citizen.activated", correlationId: "citizen.id" }
           when: { probability: 0.92 }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: verified
           to: verified_only
+          signal: { eventType: "citizen.verified_only", correlationId: "citizen.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
 
     # -----------------------------------------------------------------------
@@ -548,23 +554,28 @@ industry:
         # one that runs routing + work_order creation; ops advancement just moves state.
         - from: submitted
           to: validated
+          signal: { eventType: "service_request.validated", correlationId: "service_request.id" }
           userTriggerable: true
           label: "Start"
         - from: validated
           to: in_progress
+          signal: { eventType: "service_request.in_progress", correlationId: "service_request.id" }
           userTriggerable: true
           label: "Start"
         - from: in_progress
           to: resolved
+          signal: { eventType: "service_request.resolved", correlationId: "service_request.id" }
           userTriggerable: true
           label: "Resolve"
         # Auto-advancement via scheduler
         - from: submitted
           to: rejected
+          signal: { eventType: "service_request.rejected", correlationId: "service_request.id" }
           exception: service-request-rejected
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: submitted
           to: validated
+          signal: { eventType: "service_request.validated", correlationId: "service_request.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
           effects:
             # Step 1: ask routing-service for the responsible department;
@@ -591,14 +602,17 @@ industry:
                 zone_id: { from: zone_id }
         - from: validated
           to: in_progress
+          signal: { eventType: "service_request.in_progress", correlationId: "service_request.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: in_progress
           to: resolved
+          signal: { eventType: "service_request.resolved", correlationId: "service_request.id" }
           when: { probability: 0.88 }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         # Drop-off: ~12% of in_progress requests are abandoned (no match above).
         - from: in_progress
           to: abandoned
+          signal: { eventType: "service_request.abandoned", correlationId: "service_request.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
       # No generation strategy -- requests are only ever user-submitted. This block
       # exists solely to declare ownerField: EntityKafkaPublisher reuses it to find
@@ -656,11 +670,13 @@ industry:
         # failure targets tax-payment-failed (0% otherwise).
         - from: outstanding
           to: payment_failed
+          signal: { eventType: "bill.payment_failed", correlationId: "bill.id" }
           userTriggerable: true
           exception: tax-payment-failed
           label: "Pay Now"
         - from: outstanding
           to: paid
+          signal: { eventType: "bill.paid", correlationId: "bill.id" }
           userTriggerable: true
           label: "Pay Now"
           effects:
@@ -738,25 +754,31 @@ industry:
         # failure targets checkout-payment-declined (0% otherwise).
         - from: open
           to: payment_declined
+          signal: { eventType: "cart.payment_declined", correlationId: "cart.id" }
           userTriggerable: true
           exception: checkout-payment-declined
           label: Checkout
         - from: open
           to: placed
+          signal: { eventType: "cart.placed", correlationId: "cart.id" }
           userTriggerable: true
           label: Checkout
         - from: placed
           to: packed
+          signal: { eventType: "cart.packed", correlationId: "cart.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: packed
           to: shipped
+          signal: { eventType: "cart.shipped", correlationId: "cart.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: shipped
           to: delivery_failed
+          signal: { eventType: "cart.delivery_failed", correlationId: "cart.id" }
           exception: order-delivery-failed
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: shipped
           to: delivered
+          signal: { eventType: "cart.delivered", correlationId: "cart.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
       # No generation strategy -- carts are only ever user-created. Declares
       # which field holds the owner's id so notify states reach their inbox.
@@ -810,6 +832,7 @@ industry:
         # Manual resolution by ops-dashboard operators
         - from: open
           to: resolved
+          signal: { eventType: "incident.resolved", correlationId: "incident.id" }
           userTriggerable: true
           label: "Resolve"
         # Safety-net auto-resolve: incidents that aren't manually resolved (or
@@ -817,10 +840,12 @@ industry:
         # the device map doesn't accumulate permanent "warning" dots.
         - from: open
           to: resolved
+          signal: { eventType: "incident.resolved", correlationId: "incident.id" }
           timer: { minSeconds: 3600, maxSeconds: 7200 }
         # Auto-detection → open
         - from: detecting
           to: open
+          signal: { eventType: "incident.open", correlationId: "incident.id" }
           timer: { minSeconds: 5, maxSeconds: 30 }
           effects:
             - action: spawnLinked
@@ -887,6 +912,7 @@ industry:
       transitions:
         - from: created
           to: assigned
+          signal: { eventType: "work_order.assigned", correlationId: "work_order.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
           effects:
             - action: set
@@ -895,9 +921,11 @@ industry:
               value: "Field Operations Team"
         - from: assigned
           to: acknowledged
+          signal: { eventType: "work_order.acknowledged", correlationId: "work_order.id" }
           timer: { minSeconds: 300, maxSeconds: 7200 }
         - from: acknowledged
           to: escalated
+          signal: { eventType: "work_order.escalated", correlationId: "work_order.id" }
           exception: work-order-escalated
           timer: { minSeconds: 300, maxSeconds: 7200 }
           effects:
@@ -906,6 +934,7 @@ industry:
               to: resolved
         - from: acknowledged
           to: resolved
+          signal: { eventType: "work_order.resolved", correlationId: "work_order.id" }
           when: { probability: 0.85 }
           timer: { minSeconds: 300, maxSeconds: 7200 }
           effects:
@@ -1779,6 +1808,12 @@ demoControlApi:
   service:
     type: ClusterIP
     port: 3001
+  # FR-4.3: accept traffic only from pods in this install's namespace — the
+  # /internal/* endpoints have no credentials and the cluster is shared by
+  # many installs. Needs a CNI that enforces NetworkPolicy (GKE Dataplane V2,
+  # Calico, Cilium, recent kindnet); without one it is a harmless no-op.
+  networkPolicy:
+    enabled: true
   resources:
     requests:
       cpu: "100m"

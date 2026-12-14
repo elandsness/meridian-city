@@ -19,6 +19,11 @@
 
 const { errors } = require('../admin/store')
 
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+function isLoopback (addr) {
+  return typeof addr === 'string' && LOOPBACK.has(addr)
+}
+
 function sendError (reply, code, message) {
   return reply.code(code).send({ error: message, message })
 }
@@ -61,7 +66,16 @@ async function adminRoutes (fastify) {
   })
 
   // --- internal: reset script (FR-9.8) ------------------------------------
+  // Loopback only. The endpoint needs no credentials and returns the new
+  // password, so it must not be reachable over the pod network: the cluster is
+  // shared by many installs. scripts/reset-admin-password.sh reaches it with
+  // `kubectl exec` -> localhost, which is the only legitimate caller. The socket
+  // address is used (not request.ip) so no forwarded header can spoof it.
   fastify.post('/internal/admin/reset-password', async (request, reply) => {
+    if (!isLoopback(request.socket && request.socket.remoteAddress)) {
+      request.log.warn({ event: 'admin_password_reset', result: 'refused_non_loopback' }, 'admin reset refused: non-loopback caller')
+      return sendError(reply, 403, 'reset-password is only reachable from inside the pod (use scripts/reset-admin-password.sh)')
+    }
     const body = request.body || {}
     try {
       const result = await store.resetPassword({ password: body.password })

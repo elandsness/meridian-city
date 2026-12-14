@@ -43,12 +43,15 @@ def _b64(data: bytes) -> str:
 
 
 def sign_admin_jwt(secret: str, ttl_s: int = 300) -> str:
-    """HS256 admin JWT — demo-control-api's requireAdmin checks signature +
-    role only, so {sub:'admin', role:'admin'} is all it needs."""
+    """HS256 bootstrap JWT. The hook cannot know the admin session version
+    (FR-9.7 — it lives in the database), so demo-control-api accepts this token
+    only as purpose=helm-bootstrap, on the upload route alone, and only with a
+    lifetime of at most 600 s (routes/industries.js requireAdmin)."""
     header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     now = int(time.time())
     payload = _b64(json.dumps(
-        {"sub": "admin", "role": "admin", "iat": now, "exp": now + ttl_s},
+        {"sub": "helm-bootstrap", "role": "admin", "purpose": "helm-bootstrap",
+         "iat": now, "exp": now + ttl_s},
         separators=(",", ":"),
     ).encode())
     signing_input = f"{header}.{payload}".encode()

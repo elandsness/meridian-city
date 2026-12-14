@@ -16,6 +16,10 @@
 
 const { errors: storeErrors } = require('../industries/store')
 
+// FR-2.8: the Helm bootstrap hook's self-signed upload token (see requireAdmin).
+const BOOTSTRAP_PURPOSE = 'helm-bootstrap'
+const BOOTSTRAP_MAX_TTL_S = 600
+
 function sendError (reply, code, message, extra) {
   return reply.code(code).send(Object.assign({ error: message, message }, extra || {}))
 }
@@ -43,8 +47,22 @@ function extractYaml (request) {
 async function industriesRoutes (fastify) {
   const store = fastify.industriesStore
 
-  /** FR-9.5: admin role, verified here. Returns the JWT payload or null (already answered). */
-  async function requireAdmin (request, reply) {
+  /**
+   * FR-9.5 + FR-9.7: admin role AND current session version, verified here.
+   * Returns the JWT payload or null (already answered).
+   *
+   * The session-version check is what makes a password change or reset sign
+   * out every other admin session (AC-13): a token whose `sv` no longer matches
+   * demo_config.admin is refused, exactly as on the password route.
+   *
+   * `opts.allowBootstrap` (upload only): the Helm install/upgrade hook Job
+   * (FR-2.8) self-signs a token with the per-install signing secret but cannot
+   * know the session version, which lives in the database. It is accepted only
+   * when it carries purpose=helm-bootstrap, a short lifetime and this exact
+   * route — never on remove/default/source, and a revoked user session can
+   * never present one (minting it needs the signing secret).
+   */
+  async function requireAdmin (request, reply, opts = {}) {
     if (!fastify.jwt) {
       sendError(reply, 503, 'Admin JWT verification not configured (JWT_SECRET missing)')
       return null
@@ -60,6 +78,31 @@ async function industriesRoutes (fastify) {
       sendError(reply, 403, 'Admin role required')
       return null
     }
+    if (payload.purpose === BOOTSTRAP_PURPOSE) {
+      const lifetime = (payload.exp || 0) - (payload.iat || 0)
+      if (opts.allowBootstrap && payload.iat && payload.exp && lifetime > 0 && lifetime <= BOOTSTRAP_MAX_TTL_S) {
+        return payload
+      }
+      sendError(reply, 403, 'Bootstrap token not accepted on this route')
+      return null
+    }
+    const adminStore = fastify.adminStore
+    if (!adminStore) {
+      sendError(reply, 503, 'Admin store not configured')
+      return null
+    }
+    let current
+    try {
+      current = await adminStore.getSessionVersion()
+    } catch (err) {
+      sendError(reply, 503, 'Admin store unavailable — database not ready')
+      return null
+    }
+    if (current === null || payload.sv === undefined || payload.sv !== current) {
+      request.log.warn({ event: 'admin_auth', result: 'session_revoked' }, 'admin session revoked')
+      sendError(reply, 401, 'Admin session revoked — sign in again')
+      return null
+    }
     return payload
   }
 
@@ -68,7 +111,7 @@ async function industriesRoutes (fastify) {
   // a Kubernetes Job (fire-and-forget: the upload itself never fails because
   // of the cluster — FR-2.5 keeps the outcome on the record for retry).
   fastify.post('/api/v1/industries', async (request, reply) => {
-    const payload = await requireAdmin(request, reply)
+    const payload = await requireAdmin(request, reply, { allowBootstrap: true })
     if (!payload) return
     try {
       const summary = await store.upload({ sourceYaml: extractYaml(request), uploadedBy: payload.sub || null })

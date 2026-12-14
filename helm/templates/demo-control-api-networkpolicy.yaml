@@ -1,0 +1,33 @@
+{{- if and .Values.demoControlApi.enabled .Values.demoControlApi.networkPolicy.enabled }}
+{{- /*
+FR-4.3 / FR-9: demo-control-api's /internal/* endpoints carry no credentials
+(admin login check for the gateway dispatcher, the provisioning Jobs' result
+callback, and from Phase 2 the config poll). Many installs share one cluster,
+so the pod accepts traffic only from pods in its OWN namespace — its install's
+gateway, provisioning and bootstrap Jobs, and services. Browsers reach it only
+through api-gateway. Pods in other namespaces (other SEs' installs) are dropped.
+
+kubectl port-forward and kubectl exec are not pod-network traffic and are not
+affected; /internal/admin/reset-password additionally accepts loopback only.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: demo-control-api
+  namespace: {{ include "meridian.namespace" . }}
+  labels:
+    {{- include "meridian.labels" . | nindent 4 }}
+    app.kubernetes.io/component: demo-control-api
+spec:
+  podSelector:
+    matchLabels:
+      app: demo-control-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 3001
+{{- end }}

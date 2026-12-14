@@ -36,8 +36,11 @@ metadata:
 data:
   bootstrap-industry-config.py: |
 {{ .Files.Get "files/bootstrap-industry-config.py" | indent 4 }}
+  # Wrapped in a top-level `industry:` key: the upload endpoint accepts only
+  # values-<industry>.yaml overlays (FR-1.1/FR-1.2), never a bare block.
   industry.yaml: |
-{{ toYaml .Values.industry | indent 4 }}
+    industry:
+{{ toYaml .Values.industry | indent 6 }}
 ---
 apiVersion: batch/v1
 kind: Job
