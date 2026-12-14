@@ -27,6 +27,8 @@ spring:
         default_schema: entities
         dialect: org.hibernate.dialect.PostgreSQLDialect
   flyway:
+    placeholders:
+      industryid: "${INDUSTRY_ID:city}"
     enabled: true
     schemas: entities
     locations: classpath:db/migration

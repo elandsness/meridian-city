@@ -51,6 +51,8 @@ spec:
               mountPath: /etc/meridian/entity-config.json
               subPath: entity-config.json
           env:
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
             - name: OTEL_SERVICE_NAME
               value: "customer-entity-service"
             - name: SPRING_DATASOURCE_URL
@@ -173,6 +175,8 @@ spec:
               mountPath: /etc/meridian/entity-config.json
               subPath: entity-config.json
           env:
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
             - name: OTEL_SERVICE_NAME
               value: "ops-entity-service"
             - name: SPRING_DATASOURCE_URL
@@ -290,6 +294,8 @@ spec:
               mountPath: /etc/meridian/entity-config.json
               subPath: entity-config.json
           env:
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
             - name: OTEL_SERVICE_NAME
               value: "entity-engine"
             - name: SPRING_DATASOURCE_URL

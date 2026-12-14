@@ -21,6 +21,8 @@ spring:
     show-sql: false
 
   flyway:
+    placeholders:
+      industryid: "${INDUSTRY_ID:city}"
     schemas: workflow
     enabled: true
     locations: classpath:db/migration

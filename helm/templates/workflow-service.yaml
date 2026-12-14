@@ -33,6 +33,8 @@ spec:
               containerPort: 8083
               protocol: TCP
           env:
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
             - name: SPRING_DATASOURCE_URL
               value: jdbc:postgresql://{{ include "meridian.dbRwService" . }}:5432/meridian
             - name: SPRING_DATASOURCE_USERNAME
