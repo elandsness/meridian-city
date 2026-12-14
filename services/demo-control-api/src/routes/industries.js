@@ -247,6 +247,25 @@ async function industriesRoutes (fastify) {
     }
   })
 
+  // FR-4.3: the runtime config feed — every consumer polls this
+  // (GET /internal/industries?since_version=). In-cluster callers only
+  // (NetworkPolicy); never gateway-proxied — /internal/* is not in the
+  // gateway route table. No credentials: same trust model as the other
+  // /internal routes. `since_version` matching the current config_version
+  // answers 304 so a 10 s poll is nearly free.
+  fastify.get('/internal/industries', async (request, reply) => {
+    try {
+      const feed = await store.feed()
+      const since = request.query.since_version
+      if (since !== undefined && String(feed.config_version) === String(since)) {
+        return reply.code(304).send()
+      }
+      return reply.code(200).send(feed)
+    } catch (err) {
+      return mapStoreError(reply, err)
+    }
+  })
+
   // FR-2.4: the provisioning Job fetches the uploaded industry block here when
   // it starts (an env var is capped at 128 KiB; uploads may be up to 2 MiB).
   // 404 for a removed or removing industry, so a late Job fails instead of

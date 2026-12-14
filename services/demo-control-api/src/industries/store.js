@@ -293,6 +293,30 @@ class IndustryStore {
   }
 
   /**
+   * FR-4.3: the runtime config feed — what every consumer polls
+   * (GET /internal/industries?since_version=). Rows in a removal state are
+   * included with their status: consumers stop that industry's generation
+   * when they see it (FR-6.6, AC-6), and the gateway treats them as not
+   * loaded (FR-3.2). The whole feed is small (maxIndustries rows), so a
+   * version match is answered with 304 at the route level.
+   */
+  async feed () {
+    await this.ensureReady()
+    const rows = await this.backend.list()
+    const fallback = rows.find((r) => r.is_default) || null
+    return {
+      config_version: await this.backend.version(),
+      default_industry_id: fallback ? fallback.industry_id : null,
+      industries: rows.map((r) => ({
+        industry_id: r.industry_id,
+        is_default: !!r.is_default,
+        status: r.status,
+        config: r.config || {},
+      })),
+    }
+  }
+
+  /**
    * FR-2.5: record a provisioning Job's outcome (status / log tail / RUM
    * frontend id). Deliberately NOT a config mutation: the config_version
    * counter is untouched, so generators polling the config feed are not
