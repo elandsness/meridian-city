@@ -151,3 +151,18 @@ test('an empty feed never wipes a working registry (degenerate-state guard)', as
   await app.industryRegistry.pollOnce()
   assert.equal(app.industryRegistry.isLoaded('shipping'), true, 'the default industry always exists (FR-1.12) — an empty feed is a bad poll')
 })
+
+test('R1(b): path traversal and /internal paths are rejected at the edge', async (t) => {
+  const feed = makeFeed([
+    { industry_id: 'city', is_default: true, status: 'active', config: { id: 'city' } },
+  ], 1)
+  const { app } = await makeGate(t, feed)
+
+  // Raw '..' segments must never reach the proxy/upstream path builder.
+  // Fastify's router normalizes the traversal away (404); the handler guard
+  // (400) is defense-in-depth for any path form that survives routing.
+  const res = await app.inject({ method: 'DELETE', url: '/api/v1/../internal/industries/city/purge' })
+  assert.ok([400, 404].includes(res.statusCode), `traversal blocked, got ${res.statusCode}`)
+  const res2 = await app.inject({ method: 'GET', url: '/api/v1/foo/../../internal/industries' })
+  assert.ok([400, 404].includes(res2.statusCode), `traversal blocked, got ${res2.statusCode}`)
+})

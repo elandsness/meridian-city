@@ -25,7 +25,10 @@ async function purgeTarget (baseUrl, industryId, fetchFn, attempts) {
   let lastErr
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      const res = await fetchFn(url, { method: 'DELETE' })
+      const res = await fetchFn(url, {
+        method: 'DELETE',
+        headers: { 'X-Meridian-Internal-Secret': config.INTERNAL_PURGE_SECRET },
+      })
       if (res.ok) {
         const body = await res.json().catch(() => ({}))
         return { ok: true, status: res.status, total: body.total }

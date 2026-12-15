@@ -144,24 +144,48 @@ ensure_signing_secret() {
   local secret_name="${RELEASE_NAME}-signing-secret"
   if kubectl get secret "$secret_name" -n "$NAMESPACE" &>/dev/null; then
     info "Signing secret ${secret_name} present — preserving across this deploy."
+    ensure_internal_purge_key "$secret_name"
     return 0
   fi
   # 256 bits of entropy, hex-encoded. Bounded read of /dev/urandom (see gen_hash).
-  local secret_value tmp
+  local secret_value internal_value tmp tmp2
   secret_value=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  internal_value=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
   tmp=$(mktemp)
-  # The literal secret only ever exists in the 0600 temp file — never in argv
+  tmp2=$(mktemp)
+  # The literal secrets only ever exist in the 0600 temp files — never in argv
   # (process listings) and never in shell history.
   printf '%s' "$secret_value" > "$tmp"
+  printf '%s' "$internal_value" > "$tmp2"
   if kubectl create secret generic "$secret_name" -n "$NAMESPACE" \
-      --from-file=jwt-secret="$tmp"; then
-    success "Created per-install signing secret ${secret_name} (256-bit)."
+      --from-file=jwt-secret="$tmp" --from-file=internal-purge-secret="$tmp2"; then
+    success "Created per-install signing secret ${secret_name} (256-bit) + internal purge key."
   else
     error "Failed to create signing secret ${secret_name}."
-    rm -f "$tmp"
+    rm -f "$tmp" "$tmp2"
     exit 1
   fi
-  rm -f "$tmp"
+  rm -f "$tmp" "$tmp2"
+}
+
+# R1(b): the internal purge secret lives as a KEY of the same per-install
+# Secret. Older installs (created before this key existed) get it patched in,
+# so the purge endpoints fail closed everywhere without a reinstall.
+ensure_internal_purge_key() {
+  local secret_name="$1"
+  if kubectl get secret "$secret_name" -n "$NAMESPACE" -o json 2>/dev/null \
+      | grep -q '"internal-purge-secret"'; then
+    return 0
+  fi
+  local v
+  v=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  if kubectl patch secret "$secret_name" -n "$NAMESPACE" \
+      -p "{\"data\":{\"internal-purge-secret\":\"$(printf '%s' "$v" | base64 -w0)\"}}" >/dev/null 2>&1; then
+    success "Added internal-purge-secret key to ${secret_name}."
+  else
+    error "Failed to add internal-purge-secret key to ${secret_name}."
+    exit 1
+  fi
 }
 
 # Install the cluster-singleton operators ONCE (idempotent: skipped if their Helm

@@ -215,6 +215,13 @@ async function proxyRoutes (fastify, opts) {
     handler: async (request, reply) => {
       const rawUrl = request.url
       const path = rawUrl.split('?')[0]
+
+      // R1(b): the gateway is the cluster's front door -- reject path traversal
+      // (raw '..' segments would otherwise be forwarded upstream verbatim) and
+      // never route /internal/* (in-cluster callers only, NetworkPolicy).
+      if (path.includes('..') || path.startsWith('/internal')) {
+        return reply.code(400).send({ error: 'invalid path' })
+      }
       const queryString = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : ''
 
       const route = resolver.resolve(path, request.meridianIndustry)

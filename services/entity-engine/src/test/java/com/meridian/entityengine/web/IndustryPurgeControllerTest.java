@@ -15,12 +15,13 @@ import static org.mockito.Mockito.*;
 /** FR-5.6: purge deletes every industry_id-bearing table of the schema, FK children first. */
 class IndustryPurgeControllerTest {
 
+    private static final String SECRET = "s3cret";
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
-    private final IndustryPurgeController controller = new IndustryPurgeController(jdbc);
+    private final IndustryPurgeController controller = new IndustryPurgeController(jdbc, "home", SECRET);
 
     @Test
     void badIndustryIdIsRejectedWithoutTouchingTheDb() {
-        ResponseEntity<Map<String, Object>> res = controller.purge("Not Valid!");
+        ResponseEntity<Map<String, Object>> res = controller.purge("Not Valid!", SECRET);
         assertEquals(400, res.getStatusCode().value());
         verifyNoInteractions(jdbc);
     }
@@ -36,7 +37,7 @@ class IndustryPurgeControllerTest {
             return List.of(Map.of("child", "entities.entity_event", "parent", "entities.entity"));
         });
         when(jdbc.update(anyString(), any(Object[].class))).thenReturn(2);
-        ResponseEntity<Map<String, Object>> res = controller.purge("city");
+        ResponseEntity<Map<String, Object>> res = controller.purge("city", SECRET);
         assertEquals(200, res.getStatusCode().value());
         @SuppressWarnings("unchecked")
         Map<String, Object> body = res.getBody();

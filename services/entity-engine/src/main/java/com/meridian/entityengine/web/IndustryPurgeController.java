@@ -36,16 +36,37 @@ public class IndustryPurgeController {
     private static final Pattern INDUSTRY_ID = Pattern.compile("[a-z0-9][a-z0-9_-]{0,63}");
 
     private final JdbcTemplate jdbc;
+    // R1(b): the per-install internal purge secret (deploy.sh-generated Secret,
+    // Helm-injected). Fail closed: unset secret => every purge is rejected.
+    private final String internalSecret;
+    private final String defaultIndustryId;
 
-    public IndustryPurgeController(JdbcTemplate jdbc) {
+    public IndustryPurgeController(JdbcTemplate jdbc,
+            @org.springframework.beans.factory.annotation.Value("${INDUSTRY_ID:}") String defaultIndustryId,
+            @org.springframework.beans.factory.annotation.Value("${meridian.internal-secret:}") String internalSecret) {
         this.jdbc = jdbc;
+        this.defaultIndustryId = defaultIndustryId;
+        this.internalSecret = internalSecret;
     }
 
     @DeleteMapping("/{industryId}/purge")
     @Transactional
-    public ResponseEntity<Map<String, Object>> purge(@PathVariable("industryId") String industryId) {
+    public ResponseEntity<Map<String, Object>> purge(
+            @PathVariable("industryId") String industryId,
+            @org.springframework.web.bind.annotation.RequestHeader(value = "X-Meridian-Internal-Secret", required = false) String secret) {
+        if (internalSecret.isEmpty() || secret == null
+                || !java.security.MessageDigest.isEqual(secret.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        internalSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+            return ResponseEntity.status(401).body(Map.of("error", "unauthorized"));
+        }
         if (industryId == null || !INDUSTRY_ID.matcher(industryId).matches()) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid industry id"));
+        }
+        if ("global".equals(industryId) || industryId.equals(defaultIndustryId)) {
+            // FR-5.11/AC-6: the install-time default industry and the global
+            // namespace are not purgeable -- removing the baseline would brick
+            // every untagged write path.
+            return ResponseEntity.badRequest().body(Map.of("error", "default/global industry cannot be purged"));
         }
         Map<String, Object> deleted = new LinkedHashMap<>();
         long total = 0;

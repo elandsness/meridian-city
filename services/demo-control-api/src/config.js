@@ -12,6 +12,10 @@ module.exports = {
   // deploy.sh creates). demo-control-api verifies admin JWTs with the same
   // secret the gateway signs with. Empty => the admin password route 503s.
   JWT_SECRET: process.env.JWT_SECRET || '',
+  // R1(b): the per-install internal purge secret (same Secret the gateway
+  // signing key lives in; deploy.sh-generated). Sent as
+  // X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
+  INTERNAL_PURGE_SECRET: process.env.MERIDIAN_INTERNAL_SECRET || '',
   // FR-9.2/FR-9.3: deploy.sh-generated initial admin password. Seeds the
   // demo_config.admin row on first start only; afterwards the database is
   // the source of truth (a changed password is never overwritten by this).

@@ -52,6 +52,14 @@ spec:
                 secretKeyRef:
                   name: {{ include "meridian.jwtSecretName" . }}
                   key: {{ include "meridian.jwtSecretKey" . }}
+            # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
+            # never in Helm values/release history). Sent as
+            # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
+            - name: MERIDIAN_INTERNAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.jwtSecretName" . }}
+                  key: internal-purge-secret
             - name: ADMIN_INITIAL_PASSWORD
               valueFrom:
                 secretKeyRef:
