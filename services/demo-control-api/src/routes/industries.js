@@ -136,10 +136,10 @@ async function industriesRoutes (fastify) {
       // across all loaded configs would exceed the instance-wide cap.
       const cap = config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES
       if (cap > 0) {
-        const rows = await store.list()
-        const declared = rows.reduce((sum, r) => sum + declaredMaxActiveTotal(r), 0)
+        const { items } = await store.list()
+        const declared = items.reduce((sum, r) => sum + declaredMaxActiveTotal(r), 0)
         if (declared > cap) {
-          body.warning = `Declared generator budgets total ${declared} maxActive entities across ${rows.length} loaded config(s) -- above the instance-wide cap of ${cap} (demoConfig.maxActiveEntities). Generation pauses at the cap.`
+          body.warning = `Declared generator budgets total ${declared} maxActive entities across ${items.length} loaded config(s) -- above the instance-wide cap of ${cap} (demoConfig.maxActiveEntities). Generation pauses at the cap.`
         }
       }
       return reply.code(summary.replaced ? 200 : 201).send(body)
