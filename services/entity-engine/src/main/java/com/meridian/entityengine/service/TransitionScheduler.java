@@ -49,18 +49,52 @@ public class TransitionScheduler {
     /** entityType -> message of its generator's current failure; absent while healthy. */
     private final Map<String, String> generatorFailures = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * FR-6.3: the instance-wide budget on TOTAL live (non-terminal) generated
+     * entities across all industries (demoConfig.maxActiveEntities, default
+     * 1000). The per-type-per-industry gen.maxActive bounds each type within
+     * one industry; this bounds the install as a whole. Recomputed once per
+     * tick from the database -- spawns within a tick may overshoot by at most
+     * the tick's spawn count; the next tick's count includes them.
+     */
+    @org.springframework.beans.factory.annotation.Value("${demo-config.max-active-entities:1000}")
+    private int maxActiveEntities;
+    private volatile long instanceActiveTotal;
+
     private static final int TICK_BATCH_SIZE = 200;
     private static final int BACKFILL_OWNER_BATCH = 300;
     private static final int BACKFILL_RECORD_BATCH = 2000;
 
     @Scheduled(fixedDelayString = "${entity-engine.scheduler-fixed-delay-ms:5000}")
     public void tick() {
+        // FR-6.3: instance-wide budget snapshot for this tick's spawn decisions.
+        instanceActiveTotal = computeInstanceActiveTotal();
         // FR-6.1/6.2: one loop per loaded industry, each pinned to that industry's context.
         // Every industry is visited every tick (round-robin fairness, FR-6.4): spawn
         // probability is per-type-per-tick, so none starves another under the cap.
         for (String industry : configLoader.loadedIndustries()) {
             IndustryContext.run(industry, this::tickIndustry);
         }
+    }
+
+    /** FR-6.3: total live (non-terminal) entities across every loaded industry. */
+    private long computeInstanceActiveTotal() {
+        long[] total = {0};
+        for (String industry : configLoader.loadedIndustries()) {
+            IndustryContext.run(industry, () -> {
+                Map<String, EntityDefinition> owned = configLoader.getOwnedDefinitions();
+                for (Map.Entry<String, EntityDefinition> entry : owned.entrySet()) {
+                    try {
+                        total[0] += repository.countByIndustryIdAndEntityTypeAndStateNotIn(
+                                IndustryContext.currentOrConfigured(), entry.getKey(),
+                                EntityEngineService.terminalStates(entry.getValue()));
+                    } catch (RuntimeException ex) {
+                        log.debug("FR-6.3 usage count failed for {}: {}", entry.getKey(), ex.getMessage());
+                    }
+                }
+            });
+        }
+        return total[0];
     }
 
     private void tickIndustry() {
@@ -157,6 +191,10 @@ public class TransitionScheduler {
     private void runSimpleSteadyState(String entityType, EntityDefinition def, EntityDefinition.GeneratorDef gen) {
         int maxActive = gen.getMaxActive() != null ? gen.getMaxActive() : 0;
         if (maxActive <= 0) return;
+
+        // FR-6.3: instance-wide budget first -- no spawn when the install is
+        // already at demoConfig.maxActiveEntities live entities.
+        if (maxActiveEntities > 0 && instanceActiveTotal >= maxActiveEntities) return;
 
         long active = repository.countByIndustryIdAndEntityTypeAndStateNotIn(IndustryContext.currentOrConfigured(), entityType, EntityEngineService.terminalStates(def));
         if (active >= maxActive) return;

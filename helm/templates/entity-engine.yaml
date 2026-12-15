@@ -53,6 +53,9 @@ spec:
           env:
             - name: INDUSTRY_ID
               value: {{ .Values.industry.id | quote }}
+            # FR-6.3: instance-wide cap on total live generated entities.
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
             # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
             # never in Helm values/release history). Sent as
             # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
@@ -188,6 +191,9 @@ spec:
           env:
             - name: INDUSTRY_ID
               value: {{ .Values.industry.id | quote }}
+            # FR-6.3: instance-wide cap on total live generated entities.
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
             # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
             # never in Helm values/release history). Sent as
             # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
@@ -318,6 +324,9 @@ spec:
           env:
             - name: INDUSTRY_ID
               value: {{ .Values.industry.id | quote }}
+            # FR-6.3: instance-wide cap on total live generated entities.
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
             # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
             # never in Helm values/release history). Sent as
             # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
