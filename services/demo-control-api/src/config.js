@@ -48,4 +48,6 @@ module.exports = {
   JOURNEY_SERVICE_URL:      process.env.JOURNEY_SERVICE_URL      || 'http://localhost:8093',
   CUSTOMER_ENTITY_SERVICE_URL: process.env.CUSTOMER_ENTITY_SERVICE_URL || 'http://localhost:8094',
   OPS_ENTITY_SERVICE_URL:      process.env.OPS_ENTITY_SERVICE_URL      || 'http://localhost:8094',
+  TRANSACTION_SERVICE_URL:     process.env.TRANSACTION_SERVICE_URL     || 'http://localhost:8090',
+  WORKFLOW_SERVICE_URL:        process.env.WORKFLOW_SERVICE_URL        || 'http://localhost:8083',
 }

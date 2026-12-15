@@ -15,6 +15,7 @@
  */
 
 const { errors: storeErrors, STATUS, isRemovalState } = require('../industries/store')
+const { purgeIndustryRows } = require('../industries/purge')
 
 // FR-2.8: the Helm bootstrap hook's self-signed upload token (see requireAdmin).
 const BOOTSTRAP_PURPOSE = 'helm-bootstrap'
@@ -186,7 +187,9 @@ async function industriesRoutes (fastify) {
     const launcher = fastify.provisioningLauncher
     try {
       if (!launcher || !launcher.enabled) {
-        return reply.code(200).send(await store.remove(id))
+        const removed = await store.remove(id)
+        await purgeIndustryRows(id, { logger: request.log })
+        return reply.code(200).send(removed)
       }
       const result = await store.beginRemoval(id)
       await launcher.triggerDelete(id, result.rum_frontend_id)
@@ -212,7 +215,9 @@ async function industriesRoutes (fastify) {
       }
       if (record.status === STATUS.REMOVAL_FAILED) {
         if (!launcher || !launcher.enabled) {
-          return reply.code(200).send(await store.remove(id))
+          const removed = await store.remove(id)
+          await purgeIndustryRows(id, { logger: request.log })
+          return reply.code(200).send(removed)
         }
         const result = await store.beginRemoval(id)
         const started = await launcher.triggerDelete(id, result.rum_frontend_id)
