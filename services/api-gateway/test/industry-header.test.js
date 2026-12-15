@@ -27,7 +27,7 @@ function startFakeDemoControl (feed) {
       return
     }
     res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ ok: true, url: req.url }))
+    res.end(JSON.stringify({ ok: true, url: req.url, industry: req.headers['x-meridian-industry'] || null }))
   })
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)))
 }
@@ -165,4 +165,22 @@ test('R1(b): path traversal and /internal paths are rejected at the edge', async
   assert.ok([400, 404].includes(res.statusCode), `traversal blocked, got ${res.statusCode}`)
   const res2 = await app.inject({ method: 'GET', url: '/api/v1/foo/../../internal/industries' })
   assert.ok([400, 404].includes(res2.statusCode), `traversal blocked, got ${res2.statusCode}`)
+})
+
+test('R1(c) blocker 3: the resolved industry is forwarded upstream on every request', async (t) => {
+  const feed = makeFeed([
+    { industry_id: 'shipping', is_default: true, status: 'active', config: { id: 'shipping' } },
+    { industry_id: 'airport', is_default: false, status: 'active', config: { id: 'airport' } },
+  ], 5)
+  const { app } = await makeGate(t, feed)
+  const auth = { authorization: `Bearer ${app.jwt.sign({ sub: 'admin', role: 'admin', sv: 1 }, { expiresIn: '8h' })}` }
+
+  // Missing header -> the runtime feed default goes upstream (not a static env).
+  const res = await app.inject({ method: 'GET', url: '/api/v1/demo-control/industries', headers: auth })
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.json().industry, 'shipping')
+
+  // Explicit header -> that industry goes upstream.
+  const res2 = await app.inject({ method: 'GET', url: '/api/v1/demo-control/industries', headers: { ...auth, 'x-meridian-industry': 'airport' } })
+  assert.equal(res2.json().industry, 'airport')
 })

@@ -40,6 +40,9 @@ spec:
             # back to empty and every funnel 404s.
             - name: INDUSTRY_CONFIG_PATH
               value: "/etc/meridian/industry-config/config.json"
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_SERVICE_NAME
               value: "analytics-service{{- with (include "meridian.instanceHash" .) }}-{{ . }}{{- end }}"
             # Exclude the k8s liveness/readiness probes from FastAPI server spans

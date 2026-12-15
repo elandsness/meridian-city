@@ -246,7 +246,7 @@ async function proxyRoutes (fastify, opts) {
         'proxying request'
       )
 
-      const upstreamHeaders = buildUpstreamHeaders(request.headers, requestId)
+      const upstreamHeaders = buildUpstreamHeaders(request.headers, requestId, request.meridianIndustry)
 
       const methodsWithBody = ['POST', 'PUT', 'PATCH']
       const sendBody = methodsWithBody.includes(request.method.toUpperCase())
