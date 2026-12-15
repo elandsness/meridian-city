@@ -54,7 +54,7 @@ public class Payment {
     private OffsetDateTime createdAt;
 
     public static Payment create(String identityId, String billId, int amountCents, String status) {
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         return Payment.builder()
                 .id("pay-" + shortId)
                 .identityId(identityId)

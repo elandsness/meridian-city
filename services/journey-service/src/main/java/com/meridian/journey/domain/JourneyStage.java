@@ -65,7 +65,7 @@ public class JourneyStage {
 
     public static JourneyStage create(String journeyId, String stageName, int stageOrder, double progress) {
         JourneyStage stage = new JourneyStage();
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         stage.setId("js-" + shortId);
         stage.setJourneyId(journeyId);
         stage.setStageName(stageName);

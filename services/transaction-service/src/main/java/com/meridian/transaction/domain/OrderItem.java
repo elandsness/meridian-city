@@ -51,7 +51,7 @@ public class OrderItem {
     /** Factory — generates id like "oitem-a1b2c". */
     public static OrderItem create(String orderId, String productId, String productName,
                                    int quantity, int unitPriceCents) {
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         return OrderItem.builder()
                 .id("oitem-" + shortId)
                 .orderId(orderId)

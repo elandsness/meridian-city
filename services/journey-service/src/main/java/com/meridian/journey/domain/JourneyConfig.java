@@ -73,7 +73,7 @@ public class JourneyConfig {
     public static JourneyConfig create(String entityType, String name, String stages,
                                        String transitions) {
         JourneyConfig cfg = new JourneyConfig();
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         cfg.setId("jcfg-" + shortId);
         cfg.setEntityType(entityType);
         cfg.setName(name);

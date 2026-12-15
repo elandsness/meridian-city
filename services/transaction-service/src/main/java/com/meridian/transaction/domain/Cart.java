@@ -48,7 +48,7 @@ public class Cart {
 
     /** Factory — generates id like "cart-a1b2c". */
     public static Cart create(String identityId) {
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         OffsetDateTime now = OffsetDateTime.now();
         return Cart.builder()
                 .id("cart-" + shortId)

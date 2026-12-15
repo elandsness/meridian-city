@@ -146,7 +146,7 @@ public class Journey {
                                  String metadata, String initialStatus,
                                  Double originX, Double originY, Double destX, Double destY) {
         Journey j = new Journey();
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         OffsetDateTime now = OffsetDateTime.now();
         j.setId("jrn-" + shortId);
         j.setEntityType(entityType);

@@ -55,7 +55,7 @@ public class CartItem {
     /** Factory — generates id like "citem-a1b2c". */
     public static CartItem create(String cartId, String productId, String productName,
                                   int quantity, int unitPriceCents) {
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         return CartItem.builder()
                 .id("citem-" + shortId)
                 .cartId(cartId)

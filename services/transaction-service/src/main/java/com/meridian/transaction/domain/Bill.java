@@ -63,6 +63,6 @@ public class Bill {
     private OffsetDateTime createdAt;
 
     public static String newId() {
-        return "bill-" + UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        return "bill-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
     }
 }

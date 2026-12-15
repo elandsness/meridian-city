@@ -77,7 +77,7 @@ public class Order {
 
     /** Factory — generates id like "ord-a1b2c". */
     public static Order create(String identityId, String cartId, int totalCents, int itemCount) {
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         OffsetDateTime now = OffsetDateTime.now();
         return Order.builder()
                 .id("ord-" + shortId)
