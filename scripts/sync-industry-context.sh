@@ -117,10 +117,15 @@ fi
 
 if want python; then
   for entry in "${PY_SERVICES[@]}"; do
-    svc="${entry%%:*}"; pkg="${entry##*:}"
+    IFS=':' read -r svc pkg <<< "$entry"
     write_or_check "$LIB/python/industry_context/__init__.py" "$ROOT/services/$svc/$pkg/industry_context.py" "#"
+    # FR-4.3 feed client (demo-config polling) -- same module for every Python service.
+    write_or_check "$LIB/python/industry_config_feed.py" "$ROOT/services/$svc/$pkg/industry_config_feed.py" "#"
     if [ -f "$LIB/python/tests/test_industry_context.py" ]; then
       write_or_check "$LIB/python/tests/test_industry_context.py" "$ROOT/services/$svc/tests/test_industry_context.py" "#"
+    fi
+    if [ -f "$LIB/python/tests/test_industry_config_feed.py" ]; then
+      write_or_check "$LIB/python/tests/test_industry_config_feed.py" "$ROOT/services/$svc/tests/test_industry_config_feed.py" "#"
     fi
   done
 fi
