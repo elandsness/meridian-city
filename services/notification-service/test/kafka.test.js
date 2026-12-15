@@ -15,6 +15,7 @@ test('owned notify event → SSE push + inbox message, copy taken verbatim from 
   const handled = await handleEntityEvent({
     event_type: 'widget.shipped',
     owner_id: 'id-1',
+    industry_id: 'city',
     tone: 'green',
     title: 'Your widget shipped',
     body: 'Widget w-1 is on its way.',
@@ -25,6 +26,11 @@ test('owned notify event → SSE push + inbox message, copy taken verbatim from 
     { ownerId: s.inserted[0].ownerId, type: s.inserted[0].type, title: s.inserted[0].title, body: s.inserted[0].body },
     { ownerId: 'id-1', type: 'widget.shipped', title: 'Your widget shipped', body: 'Widget w-1 is on its way.' },
   )
+  // FR-3.3: the producer-stamped industry_id reaches both sinks via the
+  // metadata passthrough (entity-engine EntityKafkaPublisherTest pins the
+  // producer side; this pins the consumer side).
+  assert.strictEqual(s.pushed[0].metadata.industry_id, 'city')
+  assert.strictEqual(s.inserted[0].metadata.industry_id, 'city')
 })
 
 test('unowned event → SSE push only, no inbox insert', async () => {
