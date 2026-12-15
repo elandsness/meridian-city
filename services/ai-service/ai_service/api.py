@@ -27,6 +27,14 @@ app = FastAPI(title="Meridian City AI Service", version="1.0.0")
 # Added at import time -- middleware can't be added once the app has started.
 fault_agent.install(app, service_name="ai-service", database=True, extra_capabilities=["llm_latency"])
 
+# Phase 2 (FR-3): request industry context (X-Meridian-Industry -> contextvar),
+# so chat handlers and outbound calls can scope per industry. Added at import
+# time -- middleware can't be added once the app has started.
+from .industry_context import industry_middleware as _industry_middleware
+app.middleware("http")(_industry_middleware)
+from .industry_configs import init as _init_industry_configs
+_init_industry_configs(feed_url=os.getenv("DEMO_CONTROL_URL"))
+
 # Injected by main.py after startup
 _chat_service = None
 

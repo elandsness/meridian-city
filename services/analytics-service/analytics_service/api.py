@@ -15,6 +15,14 @@ app = FastAPI(title="Meridian City Analytics Service", version="1.0.0")
 # Added at import time -- middleware can't be added once the app has started.
 fault_agent.install(app, service_name="analytics-service", database=True)
 
+# Phase 2 (FR-4.3/FR-3): per-industry config over the demo-config feed + request
+# industry context (X-Meridian-Industry). Added at import time -- middleware
+# can't be added once the app has started.
+from .industry_configs import init as _init_industry_configs
+from .industry_context import industry_middleware as _industry_middleware
+_init_industry_configs(feed_url=os.getenv("DEMO_CONTROL_URL"), file_path=os.getenv("INDUSTRY_CONFIG_PATH"))
+app.middleware("http")(_industry_middleware)
+
 _snapshot_cache: Optional[dict] = None
 
 def set_snapshot_cache(snapshot: dict) -> None:

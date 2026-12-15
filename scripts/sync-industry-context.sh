@@ -121,11 +121,16 @@ if want python; then
     write_or_check "$LIB/python/industry_context/__init__.py" "$ROOT/services/$svc/$pkg/industry_context.py" "#"
     # FR-4.3 feed client (demo-config polling) -- same module for every Python service.
     write_or_check "$LIB/python/industry_config_feed.py" "$ROOT/services/$svc/$pkg/industry_config_feed.py" "#"
+    # FR-4.3 per-industry config resolver (feed + file boot seed).
+    write_or_check "$LIB/python/industry_configs.py" "$ROOT/services/$svc/$pkg/industry_configs.py" "#"
     if [ -f "$LIB/python/tests/test_industry_context.py" ]; then
       write_or_check "$LIB/python/tests/test_industry_context.py" "$ROOT/services/$svc/tests/test_industry_context.py" "#"
     fi
     if [ -f "$LIB/python/tests/test_industry_config_feed.py" ]; then
       write_or_check "$LIB/python/tests/test_industry_config_feed.py" "$ROOT/services/$svc/tests/test_industry_config_feed.py" "#"
+    fi
+    if [ -f "$LIB/python/tests/test_industry_configs.py" ]; then
+      write_or_check "$LIB/python/tests/test_industry_configs.py" "$ROOT/services/$svc/tests/test_industry_configs.py" "#"
     fi
   done
 fi
