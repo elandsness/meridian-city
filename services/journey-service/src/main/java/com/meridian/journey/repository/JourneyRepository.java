@@ -11,21 +11,21 @@ import java.util.Optional;
 @Repository
 public interface JourneyRepository extends JpaRepository<Journey, String> {
 
-    Optional<Journey> findByEntityTypeAndRelatedId(String entityType, String relatedId);
+    Optional<Journey> findByIndustryIdAndEntityTypeAndRelatedId(String industryId, String entityType, String relatedId);
 
-    Optional<Journey> findByEntityTypeAndUserId(String entityType, String userId);
+    Optional<Journey> findByIndustryIdAndEntityTypeAndUserId(String industryId, String entityType, String userId);
 
-    List<Journey> findByEntityTypeOrderByCreatedAtDesc(String entityType);
+    List<Journey> findByIndustryIdAndEntityTypeOrderByCreatedAtDesc(String industryId, String entityType);
 
-    List<Journey> findByEntityTypeAndStatus(String entityType, String status);
+    List<Journey> findByIndustryIdAndEntityTypeAndStatus(String industryId, String entityType, String status);
 
-    List<Journey> findByEntityTypeAndDirection(String entityType, String direction);
+    List<Journey> findByIndustryIdAndEntityTypeAndDirection(String industryId, String entityType, String direction);
 
-    List<Journey> findByStatusOrderByCreatedAtDesc(String status);
+    List<Journey> findByIndustryIdAndStatusOrderByCreatedAtDesc(String industryId, String status);
 
-    List<Journey> findAllByOrderByCreatedAtDesc();
+    List<Journey> findByIndustryIdOrderByCreatedAtDesc(String industryId);
 
-    long countByStatusIn(List<String> statuses);
+    long countByIndustryIdAndStatusIn(String industryId, List<String> statuses);
 
-    List<Journey> findByStatusInAndNextTransitionAtLessThanEqual(List<String> statuses, OffsetDateTime now);
+    List<Journey> findByIndustryIdAndStatusInAndNextTransitionAtLessThanEqual(String industryId, List<String> statuses, OffsetDateTime now);
 }

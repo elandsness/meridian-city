@@ -1,5 +1,7 @@
 package com.meridian.workflow.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.workflow.domain.ServiceRequest;
 import com.meridian.workflow.dto.CreateServiceRequestDto;
 import com.meridian.workflow.dto.ServiceRequestResponse;
@@ -50,7 +52,7 @@ public class WorkflowService {
 
     @Transactional(readOnly = true)
     public ServiceRequestResponse findById(String id) {
-        return serviceRequestRepository.findById(id)
+        return serviceRequestRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .map(ServiceRequestResponse::from)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Service request not found: " + id));
@@ -58,14 +60,14 @@ public class WorkflowService {
 
     @Transactional(readOnly = true)
     public java.util.List<ServiceRequestResponse> listByStatus(String status) {
-        return serviceRequestRepository.findByStatus(status).stream()
+        return serviceRequestRepository.findByIndustryIdAndStatus(IndustryContext.currentOrConfigured(), status).stream()
                 .map(ServiceRequestResponse::from)
                 .toList();
     }
 
     @Transactional(readOnly = true)
     public java.util.List<ServiceRequestResponse> findByCitizenId(String citizenId) {
-        return serviceRequestRepository.findByIdentityId(citizenId).stream()
+        return serviceRequestRepository.findByIndustryIdAndIdentityId(IndustryContext.currentOrConfigured(), citizenId).stream()
                 .map(ServiceRequestResponse::from)
                 .toList();
     }

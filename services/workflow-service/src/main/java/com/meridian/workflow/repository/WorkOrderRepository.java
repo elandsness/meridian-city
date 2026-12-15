@@ -12,10 +12,12 @@ import java.util.Optional;
 @Repository
 public interface WorkOrderRepository extends JpaRepository<WorkOrder, String> {
 
-    Optional<WorkOrder> findByRequestId(String requestId);
+    Optional<WorkOrder> findByIdAndIndustryId(String id, String industryId);
 
-    List<WorkOrder> findByStatus(String status);
+    Optional<WorkOrder> findByIndustryIdAndRequestId(String industryId, String requestId);
 
-    List<WorkOrder> findByStatusInAndNextTransitionAtLessThanEqual(
-            Collection<String> statuses, OffsetDateTime cutoff);
+    List<WorkOrder> findByIndustryIdAndStatus(String industryId, String status);
+
+    List<WorkOrder> findByIndustryIdAndStatusInAndNextTransitionAtLessThanEqual(
+            String industryId, Collection<String> statuses, OffsetDateTime cutoff);
 }

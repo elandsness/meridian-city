@@ -2,20 +2,25 @@ package com.meridian.transaction.repository;
 
 import com.meridian.transaction.domain.Bill;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface BillRepository extends JpaRepository<Bill, String> {
 
-    List<Bill> findByIdentityIdOrderByIssuedAtDesc(String identityId);
+    Optional<Bill> findByIdAndIndustryId(String id, String industryId);
+    List<Bill> findByIndustryIdAndIdentityIdOrderByIssuedAtDesc(String industryId, String identityId);
 
-    List<Bill> findByIdentityIdAndStatusOrderByIssuedAtDesc(String identityId, String status);
+    List<Bill> findByIndustryIdAndIdentityIdAndStatusOrderByIssuedAtDesc(String industryId, String identityId, String status);
 
-    long countByIdentityId(String identityId);
+    long countByIndustryIdAndIdentityId(String industryId, String identityId);
 
-    boolean existsByIdentityIdAndPeriod(String identityId, String period);
+    boolean existsByIndustryIdAndIdentityIdAndPeriod(String industryId, String identityId, String period);
 
-    List<String> findDistinctIdentityIds();
+    @Query("SELECT DISTINCT b.identityId FROM Bill b WHERE b.industryId = :industryId")
+    List<String> findDistinctIdentityIds(@Param("industryId") String industryId);
 }

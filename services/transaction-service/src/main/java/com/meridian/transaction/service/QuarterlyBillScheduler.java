@@ -1,5 +1,7 @@
 package com.meridian.transaction.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.transaction.config.QuarterlyBillProperties;
 import com.meridian.transaction.domain.Bill;
 import com.meridian.transaction.messaging.TransactionEventPublisher;
@@ -51,10 +53,10 @@ public class QuarterlyBillScheduler {
                 .atStartOfDay().atOffset(ZoneOffset.UTC);
         OffsetDateTime dueAt = issuedAt.plusDays(props.getDueDays());
 
-        List<String> identityIds = billRepository.findDistinctIdentityIds();
+        List<String> identityIds = billRepository.findDistinctIdentityIds(IndustryContext.currentOrConfigured());
         int issued = 0;
         for (String identityId : identityIds) {
-            if (billRepository.existsByIdentityIdAndPeriod(identityId, period)) {
+            if (billRepository.existsByIndustryIdAndIdentityIdAndPeriod(IndustryContext.currentOrConfigured(), identityId, period)) {
                 continue;
             }
             int amount = props.getMinAmountCents()

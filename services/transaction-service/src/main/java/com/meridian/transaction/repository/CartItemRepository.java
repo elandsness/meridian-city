@@ -9,7 +9,7 @@ import java.util.List;
 @Repository
 public interface CartItemRepository extends JpaRepository<CartItem, String> {
 
-    List<CartItem> findByCartId(String cartId);
+    List<CartItem> findByIndustryIdAndCartId(String industryId, String cartId);
 
-    void deleteByCartId(String cartId);
+    void deleteByIndustryIdAndCartId(String industryId, String cartId);
 }

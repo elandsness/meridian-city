@@ -8,15 +8,18 @@ import org.springframework.stereotype.Repository;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface OrderRepository extends JpaRepository<Order, String> {
 
-    List<Order> findByIdentityIdOrderByCreatedAtDesc(String identityId);
+    List<Order> findByIndustryIdAndIdentityIdOrderByCreatedAtDesc(String industryId, String identityId);
 
-    @Query("SELECT o FROM Order o WHERE o.status <> 'delivered' AND o.nextTransitionAt <= :now ORDER BY o.nextTransitionAt")
-    List<Order> findByStatusNotAndNextTransitionAtLessThanEqual(@Param("now") OffsetDateTime now);
+    Optional<Order> findByIdAndIndustryId(String id, String industryId);
 
-    @Query("SELECT DISTINCT o.identityId FROM Order o")
-    List<String> findDistinctIdentityIds();
+    @Query("SELECT o FROM Order o WHERE o.industryId = :industryId AND o.status <> 'delivered' AND o.nextTransitionAt <= :now ORDER BY o.nextTransitionAt")
+    List<Order> findByStatusNotAndNextTransitionAtLessThanEqual(@Param("industryId") String industryId, @Param("now") OffsetDateTime now);
+
+    @Query("SELECT DISTINCT o.identityId FROM Order o WHERE o.industryId = :industryId")
+    List<String> findDistinctIdentityIds(@Param("industryId") String industryId);
 }

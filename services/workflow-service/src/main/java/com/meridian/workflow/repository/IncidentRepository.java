@@ -10,7 +10,9 @@ import java.util.Optional;
 @Repository
 public interface IncidentRepository extends JpaRepository<Incident, String> {
 
-    List<Incident> findByStatus(String status);
+    Optional<Incident> findByIdAndIndustryId(String id, String industryId);
 
-    Optional<Incident> findByAssetId(String assetId);
+    List<Incident> findByIndustryIdAndStatus(String industryId, String status);
+
+    Optional<Incident> findByIndustryIdAndAssetId(String industryId, String assetId);
 }

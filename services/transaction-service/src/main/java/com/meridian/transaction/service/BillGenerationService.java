@@ -1,5 +1,7 @@
 package com.meridian.transaction.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.transaction.domain.Bill;
 import com.meridian.transaction.messaging.TransactionEventPublisher;
 import com.meridian.transaction.repository.BillRepository;
@@ -31,7 +33,7 @@ public class BillGenerationService {
     @Transactional
     public void generateForIdentity(String identityId) {
         // Idempotent: don't regenerate if a redelivered event re-fires.
-        if (billRepository.countByIdentityId(identityId) > 0) {
+        if (billRepository.countByIndustryIdAndIdentityId(IndustryContext.currentOrConfigured(), identityId) > 0) {
             log.debug("Bills already exist for identity={}, skipping generation", identityId);
             return;
         }

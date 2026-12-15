@@ -9,5 +9,5 @@ import java.util.List;
 @Repository
 public interface JourneyConfigRepository extends JpaRepository<JourneyConfig, String> {
 
-    List<JourneyConfig> findByIsUserLinkedTrue();
+    List<JourneyConfig> findByIndustryIdAndIsUserLinkedTrue(String industryId);
 }

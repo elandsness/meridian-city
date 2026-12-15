@@ -1,5 +1,7 @@
 package com.meridian.transaction.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.transaction.domain.Cart;
 import com.meridian.transaction.domain.CartItem;
 import com.meridian.transaction.dto.AddCartItemDto;
@@ -41,7 +43,7 @@ public class CartService {
         }
 
         // Find or create an open cart for this identity.
-        Cart cart = cartRepository.findFirstByIdentityIdAndStatusOrderByCreatedAtDesc(dto.getIdentityId(), "open")
+        Cart cart = cartRepository.findFirstByIndustryIdAndIdentityIdAndStatusOrderByCreatedAtDesc(IndustryContext.currentOrConfigured(), dto.getIdentityId(), "open")
                 .orElseGet(() -> cartRepository.save(Cart.create(dto.getIdentityId())));
 
         CartItem item = CartItem.create(cart.getId(), dto.getProductId(), dto.getProductName(),
@@ -62,7 +64,7 @@ public class CartService {
         if (identityId == null || identityId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "identity_id is required");
         }
-        Cart cart = cartRepository.findFirstByIdentityIdAndStatusOrderByCreatedAtDesc(identityId, "open")
+        Cart cart = cartRepository.findFirstByIndustryIdAndIdentityIdAndStatusOrderByCreatedAtDesc(IndustryContext.currentOrConfigured(), identityId, "open")
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "cart not found"));
         return toCartResponse(cart);
     }
@@ -72,7 +74,7 @@ public class CartService {
         if (identityId == null || identityId.isBlank()) {
             return List.of();
         }
-        return cartRepository.findByIdentityIdOrderByCreatedAtDesc(identityId).stream()
+        return cartRepository.findByIndustryIdAndIdentityIdOrderByCreatedAtDesc(IndustryContext.currentOrConfigured(), identityId).stream()
                 .map(this::toCartResponse)
                 .toList();
     }
@@ -82,16 +84,16 @@ public class CartService {
         if (identityId == null || identityId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "identity_id is required");
         }
-        Cart cart = cartRepository.findFirstByIdentityIdAndStatusOrderByCreatedAtDesc(identityId, "open")
+        Cart cart = cartRepository.findFirstByIndustryIdAndIdentityIdAndStatusOrderByCreatedAtDesc(IndustryContext.currentOrConfigured(), identityId, "open")
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "cart not found"));
-        cartItemRepository.deleteByCartId(cart.getId());
+        cartItemRepository.deleteByIndustryIdAndCartId(IndustryContext.currentOrConfigured(), cart.getId());
         cart.setUpdatedAt(OffsetDateTime.now());
         cartRepository.save(cart);
         log.info("Cleared cart cart={} identity={}", cart.getId(), identityId);
     }
 
     private CartResponse toCartResponse(Cart cart) {
-        List<CartResponse.Item> items = cartItemRepository.findByCartId(cart.getId()).stream()
+        List<CartResponse.Item> items = cartItemRepository.findByIndustryIdAndCartId(IndustryContext.currentOrConfigured(), cart.getId()).stream()
                 .map(it -> CartResponse.Item.builder()
                         .productId(it.getProductId())
                         .productName(it.getProductName())

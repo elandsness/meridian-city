@@ -1,5 +1,7 @@
 package com.meridian.transaction.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.transaction.config.FulfillmentProperties;
 import com.meridian.transaction.domain.Order;
 import com.meridian.transaction.messaging.TransactionEventPublisher;
@@ -36,7 +38,7 @@ public class FulfillmentScheduler {
     @Transactional
     public void advanceOrders() {
         List<Order> due = orderRepository
-                .findByStatusNotAndNextTransitionAtLessThanEqual(OffsetDateTime.now());
+                .findByStatusNotAndNextTransitionAtLessThanEqual(IndustryContext.currentOrConfigured(), OffsetDateTime.now());
         for (Order order : due) {
             advance(order);
         }

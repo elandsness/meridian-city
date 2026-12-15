@@ -7,14 +7,17 @@ import org.springframework.stereotype.Repository;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface ServiceRequestRepository extends JpaRepository<ServiceRequest, String> {
 
-    List<ServiceRequest> findByStatus(String status);
+    Optional<ServiceRequest> findByIdAndIndustryId(String id, String industryId);
 
-    List<ServiceRequest> findByIdentityId(String identityId);
+    List<ServiceRequest> findByIndustryIdAndStatus(String industryId, String status);
 
-    List<ServiceRequest> findByStatusInAndNextTransitionAtLessThanEqual(
-            Collection<String> statuses, OffsetDateTime cutoff);
+    List<ServiceRequest> findByIndustryIdAndIdentityId(String industryId, String identityId);
+
+    List<ServiceRequest> findByIndustryIdAndStatusInAndNextTransitionAtLessThanEqual(
+            String industryId, Collection<String> statuses, OffsetDateTime cutoff);
 }

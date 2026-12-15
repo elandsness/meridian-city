@@ -1,5 +1,7 @@
 package com.meridian.transaction.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.transaction.domain.Bill;
 import com.meridian.transaction.domain.Payment;
 import com.meridian.transaction.dto.BillResponse;
@@ -33,8 +35,8 @@ public class BillService {
             return List.of();
         }
         List<Bill> bills = (status == null || status.isBlank())
-                ? billRepository.findByIdentityIdOrderByIssuedAtDesc(identityId)
-                : billRepository.findByIdentityIdAndStatusOrderByIssuedAtDesc(identityId, status.toLowerCase());
+                ? billRepository.findByIndustryIdAndIdentityIdOrderByIssuedAtDesc(IndustryContext.currentOrConfigured(), identityId)
+                : billRepository.findByIndustryIdAndIdentityIdAndStatusOrderByIssuedAtDesc(IndustryContext.currentOrConfigured(), identityId, status.toLowerCase());
         return bills.stream().map(this::toResponse).toList();
     }
 
@@ -65,7 +67,7 @@ public class BillService {
     }
 
     private Bill getOrThrow(String id) {
-        return billRepository.findById(id)
+        return billRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "bill not found: " + id));
     }
 

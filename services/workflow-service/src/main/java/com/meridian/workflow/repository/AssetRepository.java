@@ -10,9 +10,13 @@ import java.util.Optional;
 @Repository
 public interface AssetRepository extends JpaRepository<Asset, String> {
 
-    List<Asset> findByAssetType(String assetType);
+    List<Asset> findByIndustryId(String industryId);
 
-    List<Asset> findByZoneId(String zoneId);
+    Optional<Asset> findByIdAndIndustryId(String id, String industryId);
 
-    Optional<Asset> findByName(String name);
+    List<Asset> findByIndustryIdAndAssetType(String industryId, String assetType);
+
+    List<Asset> findByIndustryIdAndZoneId(String industryId, String zoneId);
+
+    Optional<Asset> findByIndustryIdAndName(String industryId, String name);
 }
