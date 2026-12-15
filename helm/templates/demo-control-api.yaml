@@ -106,6 +106,10 @@ spec:
               value: "http://customer-entity-service:8094"
             - name: OPS_ENTITY_SERVICE_URL
               value: "http://ops-entity-service:8094"
+            - name: TRANSACTION_SERVICE_URL
+              value: "http://transaction-service:8090"
+            - name: WORKFLOW_SERVICE_URL
+              value: "http://workflow-service:8083"
             {{- include "meridian.commonEnv" (dict "context" $) | nindent 12 }}
           livenessProbe:
             httpGet:
