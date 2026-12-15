@@ -3,12 +3,22 @@
 const axios = require('axios')
 const config = require('./config')
 const data = require('./data')
+const { createIndustryContext } = require('./industryContext')
+
+/**
+ * Shared industry context (FR-3.3): journeys/index.js wraps every dispatch in
+ * industryContext.runWithIndustry(<industry>), and the axios client below
+ * stamps X-Meridian-Industry from that context on every outbound call -- so
+ * the traffic the bot generates is scoped to the industry that owns the flow.
+ */
+const industryContext = createIndustryContext({ serviceName: 'traffic-bot' })
 
 const client = axios.create({
   baseURL: config.TARGET_URL,
   timeout: 15_000,
   validateStatus: () => true, // statuses are handled below (503 is retryable)
 })
+industryContext.attachAxios(client)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const asList = (d) => (Array.isArray(d) ? d : d?.items ?? [])
@@ -117,4 +127,4 @@ async function runGenericJourney(def) {
   return { created: id }
 }
 
-module.exports = { runGenericJourney, readActive, terminalStates }
+module.exports = { runGenericJourney, readActive, terminalStates, industryContext }

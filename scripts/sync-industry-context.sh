@@ -93,6 +93,11 @@ if want node; then
     if [ -f "$LIB/node/industryContext.test.js" ]; then
       write_or_check "$LIB/node/industryContext.test.js" "$ROOT/services/$svc/test/industryContext.test.js" "//"
     fi
+    # FR-4.3 feed client (demo-config polling) -- same module for every Node service.
+    write_or_check "$LIB/node/industryConfigFeed.js" "$ROOT/services/$svc/src/industryConfigFeed.js" "//"
+    if [ -f "$LIB/node/industryConfigFeed.test.js" ]; then
+      write_or_check "$LIB/node/industryConfigFeed.test.js" "$ROOT/services/$svc/test/industryConfigFeed.test.js" "//"
+    fi
   done
 fi
 

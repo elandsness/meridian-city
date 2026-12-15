@@ -35,6 +35,9 @@ spec:
               value: {{ .Values.trafficBot.config.requestsPerMinute | quote }}
             - name: INDUSTRY_CONFIG
               value: {{ .Values.industry | toJson | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             # Chat traffic = real, paid LLM calls. Only an explicit `true` turns it on.
             - name: SCENARIO_CHATBOT
               value: {{ eq (toString (.Values.trafficBot.config.scenarios | default dict).chatbot) "true" | quote }}
