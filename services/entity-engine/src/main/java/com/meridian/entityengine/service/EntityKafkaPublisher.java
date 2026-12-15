@@ -28,8 +28,8 @@ import java.util.regex.Pattern;
  * here or in notification-service.
  *
  * <p>Wire contract (snake_case): event_type ("&lt;entity_type&gt;.&lt;state&gt;"),
- * entity_type, entity_id, state, state_label, tone, display_name, owner_id
- * (may be null), title, body, data (the entity's fields).
+ * entity_type, entity_id, industry_id, state, state_label, tone, display_name,
+ * owner_id (may be null), title, body, data (the entity's fields).
  */
 @Component
 @Slf4j
@@ -87,6 +87,9 @@ public class EntityKafkaPublisher {
         payload.put("event_type", entityType + "." + state);
         payload.put("entity_type", entityType);
         payload.put("entity_id", record.getId());
+        // FR-3.3: the event's industry travels with it, so consumers (e.g.
+        // notification-service's metadata passthrough) can scope per industry.
+        payload.put("industry_id", record.getIndustryId());
         payload.put("state", state);
         payload.put("state_label", stateLabel);
         payload.put("tone", stateDef.getTone());

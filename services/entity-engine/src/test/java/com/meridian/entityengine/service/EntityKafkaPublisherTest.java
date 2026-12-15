@@ -40,10 +40,12 @@ class EntityKafkaPublisherTest {
         EntityRecord rec = EntityRecord.create("widget", "w", "shipped");
         rec.setField("holder_id", "owner-7");
         rec.setField("color", "red");
+        rec.setIndustryId("city");
 
         Map<String, Object> p = publisher.buildPayload(rec, def, state);
         assertEquals("widget.shipped", p.get("event_type"));
         assertEquals("owner-7", p.get("owner_id"));
+        assertEquals("city", p.get("industry_id"));
         assertEquals("Widget on its way", p.get("title"));
         assertEquals("Widget " + rec.getId() + " (red) is Shipped.", p.get("body"));
         assertEquals("green", p.get("tone"));
