@@ -20,6 +20,13 @@ public interface OrderRepository extends JpaRepository<Order, String> {
     @Query("SELECT o FROM Order o WHERE o.industryId = :industryId AND o.status <> 'delivered' AND o.nextTransitionAt <= :now ORDER BY o.nextTransitionAt")
     List<Order> findByStatusNotAndNextTransitionAtLessThanEqual(@Param("industryId") String industryId, @Param("now") OffsetDateTime now);
 
+    // R2: the fulfillment scheduler advances orders for EVERY industry -- a
+    // scheduler thread has no request MDC, so filtering by the configured
+    // industry would stall every non-default industry's orders forever.
+    // Orders carry their correct industry_id from request-time creation.
+    @Query("SELECT o FROM Order o WHERE o.status <> 'delivered' AND o.nextTransitionAt <= :now ORDER BY o.nextTransitionAt")
+    List<Order> findDueOrders(@Param("now") OffsetDateTime now);
+
     @Query("SELECT DISTINCT o.identityId FROM Order o WHERE o.industryId = :industryId")
     List<String> findDistinctIdentityIds(@Param("industryId") String industryId);
 }

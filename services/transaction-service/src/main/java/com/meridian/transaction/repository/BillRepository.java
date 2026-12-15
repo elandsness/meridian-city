@@ -23,4 +23,11 @@ public interface BillRepository extends JpaRepository<Bill, String> {
 
     @Query("SELECT DISTINCT b.identityId FROM Bill b WHERE b.industryId = :industryId")
     List<String> findDistinctIdentityIds(@Param("industryId") String industryId);
+
+    // R2: the quarterly scheduler bills every industry's bill-holders. A
+    // scheduler thread has no request MDC, so the population must come from
+    // the bills themselves, per industry -- each new Bill inherits its
+    // identity's industry explicitly (no currentOrConfigured() on a timer).
+    @Query("SELECT DISTINCT b.industryId, b.identityId FROM Bill b")
+    List<Object[]> findDistinctIndustryIdentityPairs();
 }

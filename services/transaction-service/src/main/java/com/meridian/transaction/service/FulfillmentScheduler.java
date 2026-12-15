@@ -1,7 +1,5 @@
 package com.meridian.transaction.service;
 
-import com.meridian.industry.IndustryContext;
-
 import com.meridian.transaction.config.FulfillmentProperties;
 import com.meridian.transaction.domain.Order;
 import com.meridian.transaction.messaging.TransactionEventPublisher;
@@ -37,8 +35,9 @@ public class FulfillmentScheduler {
     @Scheduled(fixedDelay = 10_000)
     @Transactional
     public void advanceOrders() {
-        List<Order> due = orderRepository
-                .findByStatusNotAndNextTransitionAtLessThanEqual(IndustryContext.currentOrConfigured(), OffsetDateTime.now());
+        // R2: every industry's due orders advance -- not just the configured
+        // default (a scheduler thread has no request MDC industry).
+        List<Order> due = orderRepository.findDueOrders(OffsetDateTime.now());
         for (Order order : due) {
             advance(order);
         }

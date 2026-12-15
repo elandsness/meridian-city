@@ -1,6 +1,5 @@
 package com.meridian.transaction.service;
 
-import com.meridian.industry.IndustryContext;
 
 import com.meridian.transaction.config.QuarterlyBillProperties;
 import com.meridian.transaction.domain.Bill;
@@ -53,10 +52,15 @@ public class QuarterlyBillScheduler {
                 .atStartOfDay().atOffset(ZoneOffset.UTC);
         OffsetDateTime dueAt = issuedAt.plusDays(props.getDueDays());
 
-        List<String> identityIds = billRepository.findDistinctIdentityIds(IndustryContext.currentOrConfigured());
+        // R2: bill every industry's bill-holders. A scheduler thread has no
+        // request MDC industry, so the population AND each Bill's industry
+        // come from the bills table itself -- never currentOrConfigured().
+        List<Object[]> pairs = billRepository.findDistinctIndustryIdentityPairs();
         int issued = 0;
-        for (String identityId : identityIds) {
-            if (billRepository.existsByIndustryIdAndIdentityIdAndPeriod(IndustryContext.currentOrConfigured(), identityId, period)) {
+        for (Object[] pair : pairs) {
+            String industryId = (String) pair[0];
+            String identityId = (String) pair[1];
+            if (billRepository.existsByIndustryIdAndIdentityIdAndPeriod(industryId, identityId, period)) {
                 continue;
             }
             int amount = props.getMinAmountCents()
@@ -65,6 +69,7 @@ public class QuarterlyBillScheduler {
 
             Bill bill = billRepository.save(Bill.builder()
                     .id(Bill.newId())
+                    .industryId(industryId)
                     .identityId(identityId)
                     .period(period)
                     .amountCents(amount)
