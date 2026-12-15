@@ -30,7 +30,7 @@ class YamlConfigSmokeTest {
         assertEquals("com.meridian.industry.IndustryProducerInterceptor",
                 env.getProperty("spring.kafka.producer.properties[interceptor.classes]"));
         assertEquals("false",
-                env.getProperty("spring.kafka.producer.properties.spring.json.add.type.headers"));
+                String.valueOf(env.getProperty("spring.kafka.producer.properties.spring.json.add.type.headers")));
         assertEquals("org.apache.kafka.common.serialization.StringSerializer",
                 env.getProperty("spring.kafka.producer.key-serializer"));
         assertNotNull(env.getProperty("spring.flyway.locations"));
