@@ -31,10 +31,9 @@ spring:
     producer:
       properties:
         "[interceptor.classes]": com.meridian.industry.IndustryProducerInterceptor
+        spring.json.type.mapping: identity.registered:com.meridian.identity.domain.Identity
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
-      properties:
-        spring.json.type.mapping: identity.registered:com.meridian.identity.domain.Identity
 
 server:
   port: 8081
