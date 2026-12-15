@@ -53,6 +53,9 @@ spec:
           env:
             - name: INDUSTRY_ID
               value: {{ .Values.industry.id | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_SERVICE_NAME
               value: "customer-entity-service"
             - name: SPRING_DATASOURCE_URL
@@ -177,6 +180,9 @@ spec:
           env:
             - name: INDUSTRY_ID
               value: {{ .Values.industry.id | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_SERVICE_NAME
               value: "ops-entity-service"
             - name: SPRING_DATASOURCE_URL
@@ -296,6 +302,9 @@ spec:
           env:
             - name: INDUSTRY_ID
               value: {{ .Values.industry.id | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_SERVICE_NAME
               value: "entity-engine"
             - name: SPRING_DATASOURCE_URL

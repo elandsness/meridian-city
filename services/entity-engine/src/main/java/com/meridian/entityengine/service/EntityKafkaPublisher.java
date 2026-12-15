@@ -54,7 +54,7 @@ public class EntityKafkaPublisher {
     /** Called after every state transition, every create, and every generated issue. */
     public void publish(EntityRecord record) {
         try {
-            EntityDefinition def = configLoader.getAllDefinitions().get(record.getEntityType());
+            EntityDefinition def = configLoader.allFor(record.getIndustryId()).get(record.getEntityType());
             EntityDefinition.StateDef stateDef = def != null ? def.getStates().get(record.getState()) : null;
             if (stateDef == null || !stateDef.notifies()) return;
             kafkaTemplate.send(topic, record.getId(), buildPayload(record, def, stateDef));

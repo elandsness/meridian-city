@@ -55,6 +55,15 @@ public class TransitionScheduler {
 
     @Scheduled(fixedDelayString = "${entity-engine.scheduler-fixed-delay-ms:5000}")
     public void tick() {
+        // FR-6.1/6.2: one loop per loaded industry, each pinned to that industry's context.
+        // Every industry is visited every tick (round-robin fairness, FR-6.4): spawn
+        // probability is per-type-per-tick, so none starves another under the cap.
+        for (String industry : configLoader.loadedIndustries()) {
+            IndustryContext.run(industry, this::tickIndustry);
+        }
+    }
+
+    private void tickIndustry() {
         Map<String, EntityDefinition> owned = configLoader.getOwnedDefinitions();
         if (owned.isEmpty()) return;
 
@@ -99,6 +108,13 @@ public class TransitionScheduler {
 
     @Scheduled(fixedDelay = 300_000)
     public void backfillTick() {
+        // Per-industry, same context pinning as tick().
+        for (String industryId : configLoader.loadedIndustries()) {
+            IndustryContext.run(industryId, this::backfillTickIndustry);
+        }
+    }
+
+    private void backfillTickIndustry() {
         Map<String, EntityDefinition> owned = configLoader.getOwnedDefinitions();
         for (Map.Entry<String, EntityDefinition> entry : owned.entrySet()) {
             EntityDefinition.GeneratorDef gen = entry.getValue().getGenerator();
