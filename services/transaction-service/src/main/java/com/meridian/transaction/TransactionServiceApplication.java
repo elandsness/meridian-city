@@ -1,5 +1,7 @@
 package com.meridian.transaction;
 
+import com.meridian.industry.IndustryContextConfiguration;
+
 import com.meridian.faultagent.FaultAgentConfiguration;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -16,7 +18,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * domain concepts.
  */
 @SpringBootApplication
-@Import(FaultAgentConfiguration.class) // uniform /admin/faults agent (libs/fault-agent)
+@Import({IndustryContextConfiguration.class, FaultAgentConfiguration.class}) // FR-3 industry context + uniform /admin/faults agent (libs/fault-agent)
 @EnableScheduling
 public class TransactionServiceApplication {
 

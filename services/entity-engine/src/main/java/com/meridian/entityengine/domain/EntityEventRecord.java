@@ -30,6 +30,10 @@ public class EntityEventRecord {
     @Column(name = "entity_type", nullable = false, length = 64)
     private String entityType;
 
+    /** FR-5.1: copied from the owning entity record at creation. */
+    @Column(name = "industry_id", nullable = false, length = 64)
+    private String industryId;
+
     @Column(name = "event_type", nullable = false, length = 128)
     private String eventType;
 
@@ -55,6 +59,7 @@ public class EntityEventRecord {
         EntityEventRecord event = new EntityEventRecord();
         event.setEntityId(record.getId());
         event.setEntityType(record.getEntityType());
+        event.setIndustryId(record.getIndustryId());
         event.setEventType(record.getEntityType() + "." + toState);
         event.setFromState(fromState);
         event.setToState(toState);

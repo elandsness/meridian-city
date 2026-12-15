@@ -30,6 +30,22 @@ import org.springframework.web.client.RestTemplate;
 @Configuration(proxyBeanMethods = false)
 public class IndustryContextConfiguration {
 
+    /**
+     * Publishes the install-time default industry into the context lib, so background
+     * threads (schedulers, generators) that carry no request header still scope to the
+     * install's industry (FR-5.3). The {@code industry.id} property is set in each
+     * service's application.yml as {@code ${INDUSTRY_ID:city}} — Helm injects the
+     * INDUSTRY_ID env var from .Values.industry.id, and Spring's relaxed binding also
+     * resolves the env var directly.
+     */
+    @org.springframework.beans.factory.annotation.Value("${industry.id:}")
+    private String configuredDefaultIndustry;
+
+    @jakarta.annotation.PostConstruct
+    void publishConfiguredDefault() {
+        IndustryContext.setConfiguredDefault(configuredDefaultIndustry);
+    }
+
     @Bean
     public IndustryContextFilter industryContextFilter() {
         return new IndustryContextFilter();

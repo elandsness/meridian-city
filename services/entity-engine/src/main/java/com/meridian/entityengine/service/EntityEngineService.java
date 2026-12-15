@@ -7,6 +7,7 @@ import com.meridian.entityengine.config.EntityDefinition;
 import com.meridian.entityengine.domain.EntityEventRecord;
 import com.meridian.entityengine.domain.EntityRecord;
 import com.meridian.entityengine.repository.EntityEventRecordRepository;
+import com.meridian.industry.IndustryContext;
 import com.meridian.entityengine.repository.EntityRecordRepository;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
@@ -58,25 +59,27 @@ public class EntityEngineService {
         // out terminal states client-side and end up rendering nothing despite a
         // non-empty table.
         var pageRequest = PageRequest.of(page, size, Sort.by("createdAt").descending());
+        String industry = IndustryContext.currentOrConfigured();
         if (fieldFilters == null || fieldFilters.isEmpty()) {
             return stateFilter == null
-                    ? repository.findByEntityType(entityType, pageRequest)
-                    : repository.findByEntityTypeAndState(entityType, stateFilter, pageRequest);
+                    ? repository.findByIndustryIdAndEntityType(industry, entityType, pageRequest)
+                    : repository.findByIndustryIdAndEntityTypeAndState(industry, entityType, stateFilter, pageRequest);
         }
         // Field filters run in SQL, BEFORE paging. They used to be applied in memory to
         // the newest page only, so a filtered lookup (e.g. a customer's "my journey",
         // ?owner_id=...) silently came back empty once `size` newer instances of the
         // type existed.
-        return repository.findAll(filteredSpec(entityType, stateFilter, fieldFilters), pageRequest).getContent();
+        return repository.findAll(filteredSpec(IndustryContext.currentOrConfigured(), entityType, stateFilter, fieldFilters), pageRequest).getContent();
     }
 
     /** entity_type [AND state] AND each field filter; `owner_id` is the built-in column,
      * anything else is a top-level key in the `data` JSONB, compared as text (the same
      * String.valueOf comparison the in-memory filter used). */
-    private static Specification<EntityRecord> filteredSpec(String entityType, String stateFilter,
+    private static Specification<EntityRecord> filteredSpec(String industry, String entityType, String stateFilter,
                                                             Map<String, String> fieldFilters) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("industryId"), industry));
             predicates.add(cb.equal(root.get("entityType"), entityType));
             if (stateFilter != null) predicates.add(cb.equal(root.get("state"), stateFilter));
             for (Map.Entry<String, String> e : fieldFilters.entrySet()) {
@@ -114,11 +117,13 @@ public class EntityEngineService {
             }
         }
         String lowered = needle.toLowerCase(java.util.Locale.ROOT);
+        String industry = IndustryContext.currentOrConfigured();
         Specification<EntityRecord> spec = (root, query, cb) -> {
             Expression<String> column = "id".equals(key)
                     ? root.get("id")
                     : cb.function("jsonb_extract_path_text", String.class, root.get("data"), cb.literal(key));
-            return cb.and(cb.equal(root.get("entityType"), entityType),
+            return cb.and(cb.equal(root.get("industryId"), industry),
+                    cb.equal(root.get("entityType"), entityType),
                     cb.equal(cb.lower(column), lowered));
         };
         var firstNewest = PageRequest.of(0, 1, Sort.by("createdAt").descending());
@@ -128,7 +133,7 @@ public class EntityEngineService {
     }
 
     public EntityRecord get(String entityType, String id) {
-        return repository.findByIdAndEntityType(id, entityType)
+        return repository.findByIdAndIndustryIdAndEntityType(id, IndustryContext.currentOrConfigured(), entityType)
                 .orElseThrow(() -> new NoSuchElementException(entityType + " " + id + " not found"));
     }
 
@@ -176,7 +181,7 @@ public class EntityEngineService {
         int page = 0;
         List<EntityRecord> batch;
         do {
-            batch = repository.findByEntityTypeAndStateNotIn(entityType, terminalStates(def), PageRequest.of(page++, 500));
+            batch = repository.findByIndustryIdAndEntityTypeAndStateNotIn(IndustryContext.currentOrConfigured(), entityType, terminalStates(def), PageRequest.of(page++, 500));
             for (EntityRecord r : batch) {
                 for (String f : uniqueFields) {
                     Object val = r.getField(f);
@@ -256,9 +261,10 @@ public class EntityEngineService {
 
             // Never bind an empty list to `NOT IN :states`: Postgres matches nothing,
             // so a required link would always throw and every create would 500.
+            String industry = IndustryContext.currentOrConfigured();
             Optional<EntityRecord> pickedOpt = excludeStates.isEmpty()
-                    ? repository.findRandomByEntityType(targetEntityType)
-                    : repository.findRandomByEntityTypeAndStateNotIn(targetEntityType, excludeStates);
+                    ? repository.findRandomByIndustryIdAndEntityType(industry, targetEntityType)
+                    : repository.findRandomByIndustryIdAndEntityTypeAndStateNotIn(industry, targetEntityType, excludeStates);
             if (pickedOpt.isEmpty()) {
                 if (linkDef.isRequired()) {
                     throw new LinkTargetUnavailableException(record.getEntityType(), refField, targetEntityType);

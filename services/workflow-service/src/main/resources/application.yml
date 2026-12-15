@@ -31,6 +31,8 @@ spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:meridian-kafka-bootstrap:9092}
     producer:
+      properties:
+        "[interceptor.classes]": com.meridian.industry.IndustryProducerInterceptor
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
     consumer:
@@ -56,3 +58,7 @@ logging:
   level:
     com.meridian.workflow: INFO
     org.springframework.kafka: INFO
+
+# FR-5.3 scoping default: the install-time industry (Helm injects INDUSTRY_ID).
+industry:
+  id: ${INDUSTRY_ID:city}

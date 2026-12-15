@@ -18,7 +18,26 @@ public final class IndustryContext {
 
     private static final ThreadLocal<String> CURRENT = new ThreadLocal<>();
 
+    /** Install-time default industry (INDUSTRY_ID env), for threads with no request context. */
+    private static volatile String configuredDefault;
+
     private IndustryContext() {
+    }
+
+    /** Set the install-time default industry used when no request context exists. */
+    public static void setConfiguredDefault(String industryId) {
+        configuredDefault = (industryId == null || industryId.isEmpty()) ? null : industryId;
+    }
+
+    /** The configured install-time default industry, or null. */
+    public static String configuredDefault() {
+        return configuredDefault;
+    }
+
+    /** current() when set, else the configured default: the FR-5.3 scoping key. */
+    public static String currentOrConfigured() {
+        String c = CURRENT.get();
+        return c != null ? c : configuredDefault;
     }
 
     /** The industry for the current thread, or null outside a request. */

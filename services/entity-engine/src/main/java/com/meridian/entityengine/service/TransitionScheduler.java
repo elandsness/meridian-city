@@ -5,6 +5,7 @@ import com.meridian.entityengine.config.EntityDefinition;
 import com.meridian.entityengine.config.EntityEngineProperties;
 import com.meridian.entityengine.domain.EntityRecord;
 import com.meridian.entityengine.repository.EntityRecordRepository;
+import com.meridian.industry.IndustryContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.meridian.faultagent.FaultContext;
@@ -79,8 +80,9 @@ public class TransitionScheduler {
         Set<String> ownedTypes = owned.keySet();
         List<EntityRecord> due;
         try {
-            due = FaultContext.runAs(null, () -> repository.findByEntityTypeInAndNextTransitionAtLessThanEqual(
-                    ownedTypes, OffsetDateTime.now(), PageRequest.of(0, TICK_BATCH_SIZE)));
+            String industry = IndustryContext.currentOrConfigured();
+            due = FaultContext.runAs(null, () -> repository.findByIndustryIdAndEntityTypeInAndNextTransitionAtLessThanEqual(
+                    industry, ownedTypes, OffsetDateTime.now(), PageRequest.of(0, TICK_BATCH_SIZE)));
         } catch (RuntimeException ex) {
             log.warn("Due-entity query failed: {}", ex.getMessage());
             return;
@@ -140,7 +142,7 @@ public class TransitionScheduler {
         int maxActive = gen.getMaxActive() != null ? gen.getMaxActive() : 0;
         if (maxActive <= 0) return;
 
-        long active = repository.countByEntityTypeAndStateNotIn(entityType, EntityEngineService.terminalStates(def));
+        long active = repository.countByIndustryIdAndEntityTypeAndStateNotIn(IndustryContext.currentOrConfigured(), entityType, EntityEngineService.terminalStates(def));
         if (active >= maxActive) return;
 
         // The scheduler ticks on one fixed global cadence, but each entity type
@@ -178,10 +180,11 @@ public class TransitionScheduler {
         boolean monthly = "monthly".equalsIgnoreCase(gen.getPeriodFrequency());
         String currentPeriod = monthly ? monthPeriod(OffsetDateTime.now()) : quarterPeriod(OffsetDateTime.now());
 
-        List<EntityRecord> owners = repository.findByEntityType(
-                gen.getOwnerEntityType(), PageRequest.of(0, BACKFILL_OWNER_BATCH));
-        Map<String, List<EntityRecord>> existingByOwner = repository.findByEntityType(
-                entityType, PageRequest.of(0, BACKFILL_RECORD_BATCH)).stream()
+        String industry = IndustryContext.currentOrConfigured();
+        List<EntityRecord> owners = repository.findByIndustryIdAndEntityType(
+                industry, gen.getOwnerEntityType(), PageRequest.of(0, BACKFILL_OWNER_BATCH));
+        Map<String, List<EntityRecord>> existingByOwner = repository.findByIndustryIdAndEntityType(
+                industry, entityType, PageRequest.of(0, BACKFILL_RECORD_BATCH)).stream()
                 .collect(Collectors.groupingBy(r -> String.valueOf(r.getField(gen.getOwnerField()))));
 
         for (EntityRecord owner : owners) {

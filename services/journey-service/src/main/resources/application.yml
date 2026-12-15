@@ -31,6 +31,8 @@ spring:
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
+      properties:
+        "[interceptor.classes]": com.meridian.industry.IndustryProducerInterceptor
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
       properties:
@@ -96,3 +98,7 @@ meridian:
   observability:
     entity-types:
       journey: "journey"
+
+# FR-5.3 scoping default: the install-time industry (Helm injects INDUSTRY_ID).
+industry:
+  id: ${INDUSTRY_ID:city}

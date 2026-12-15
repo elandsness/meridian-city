@@ -54,6 +54,20 @@ class IndustryContextTest {
     }
 
     @Test
+    void configuredDefaultFallsBackOutsideRequestContext() {
+        assertNull(IndustryContext.currentOrConfigured());
+        IndustryContext.setConfiguredDefault("city");
+        assertEquals("city", IndustryContext.configuredDefault());
+        assertEquals("city", IndustryContext.currentOrConfigured());
+        IndustryContext.set("airport");
+        assertEquals("airport", IndustryContext.currentOrConfigured());
+        IndustryContext.set(null);
+        assertEquals("city", IndustryContext.currentOrConfigured());
+        IndustryContext.setConfiguredDefault(null);
+        assertNull(IndustryContext.currentOrConfigured());
+    }
+
+    @Test
     void producerInterceptorAddsTheHeader() {
         IndustryContext.set("shipping");
         ProducerRecord<String, Object> record = new ProducerRecord<>("topic", "key", "value");

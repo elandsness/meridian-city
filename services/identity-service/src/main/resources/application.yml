@@ -29,6 +29,8 @@ spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:meridian-kafka-bootstrap:9092}
     producer:
+      properties:
+        "[interceptor.classes]": com.meridian.industry.IndustryProducerInterceptor
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
       properties:

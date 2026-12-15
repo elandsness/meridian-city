@@ -29,6 +29,9 @@ public class BusinessEventLogger {
 
     public void identityRegistered(String identityId, String email, String zoneId) {
         BUSINESS_EVENTS.info("citizen.registered",
+                // FR-5.12: accounts live in the global pool (AC-11) -- identity business
+                // events are always tagged global, never with the request's industry.
+                StructuredArguments.keyValue("meridian.industry", "global"),
                 StructuredArguments.keyValue("event.type", "citizen.registered"),
                 StructuredArguments.keyValue(accountType + ".id", identityId),
                 StructuredArguments.keyValue("email", email),
@@ -39,6 +42,8 @@ public class BusinessEventLogger {
 
     public void accountLifecycle(String eventType, String identityId, String email) {
         BUSINESS_EVENTS.info(eventType,
+                // FR-5.12: global pool, see identityRegistered above.
+                StructuredArguments.keyValue("meridian.industry", "global"),
                 StructuredArguments.keyValue("event.type", eventType),
                 StructuredArguments.keyValue(accountType + ".id", identityId),
                 StructuredArguments.keyValue("email", email)

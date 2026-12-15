@@ -43,7 +43,8 @@ public class AuthController {
         String email = body == null ? null : body.get("email");
         String password = body == null ? null : body.get("password");
 
-        EntityRecord citizen = email == null ? null : repository.findByEntityType(ENTITY_TYPE).stream()
+        EntityRecord citizen = email == null ? null : repository.findByIndustryIdAndEntityType(
+                com.meridian.industry.IndustryContext.currentOrConfigured(), ENTITY_TYPE).stream()
                 .filter(r -> email.equalsIgnoreCase(String.valueOf(r.getField("email"))))
                 .findFirst()
                 .orElse(null);
