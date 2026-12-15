@@ -250,7 +250,7 @@ func runTick(sqlDB *sql.DB, registry *industryRegistry) {
 		}
 
 		if err := db.UpdatePosition(sqlDB, r.ID, wp.X, wp.Y, tx, ty, pathPoints); err != nil {
-			log.Printf("[tick] position update failed for id=%s: %v", r.ID, err)
+			log.Printf("[tick] position update failed for id=%s industry=%s: %v", r.ID, r.IndustryID, err)
 		}
 	}
 }
