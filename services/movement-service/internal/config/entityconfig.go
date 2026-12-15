@@ -89,7 +89,26 @@ func Load(path string) (map[string]MovableEntity, error) {
 	if err := json.Unmarshal(raw, &all); err != nil {
 		return nil, err
 	}
+	return buildMovable(all), nil
+}
 
+// FromIndustryBlock derives the per-type movable map from an industry config
+// block -- a demo-config feed row's config ({"entities": {...}}), carrying the
+// same entity definitions as the mounted entity-config.json (FR-4.3/FR-4.7).
+func FromIndustryBlock(raw []byte) (map[string]MovableEntity, error) {
+	if len(raw) == 0 {
+		return map[string]MovableEntity{}, nil
+	}
+	var block struct {
+		Entities map[string]entityDefinition `json:"entities"`
+	}
+	if err := json.Unmarshal(raw, &block); err != nil {
+		return nil, err
+	}
+	return buildMovable(block.Entities), nil
+}
+
+func buildMovable(all map[string]entityDefinition) map[string]MovableEntity {
 	result := make(map[string]MovableEntity)
 	for entityType, def := range all {
 		if def.Computed == nil || def.Computed.Position == nil || def.Computed.Position.Waypoints == nil {
@@ -170,7 +189,7 @@ func Load(path string) (map[string]MovableEntity, error) {
 			Interpolation: interpolation,
 		}
 	}
-	return result, nil
+	return result
 }
 
 // PathFor returns the geometry for an instance in `state`. A fixed per-state

@@ -53,6 +53,11 @@ spec:
               value: "8095"
             - name: MOVEMENT_TICK_MS
               value: {{ .Values.movementService.tickMs | quote }}
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             {{- include "meridian.commonEnv" (dict "context" $) | nindent 12 }}
             {{- with .Values.movementService.env }}
             {{- include "meridian.extraEnv" . | nindent 12 }}

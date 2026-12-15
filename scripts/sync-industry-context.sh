@@ -102,6 +102,11 @@ if want go; then
     if [ -f "$LIB/go/industryctx/industryctx_test.go" ]; then
       write_or_check "$LIB/go/industryctx/industryctx_test.go" "$ROOT/services/$svc/internal/industryctx/industryctx_test.go" "//"
     fi
+    # FR-4.3 feed client (demo-config polling) -- same package for every Go service.
+    for f in "$LIB"/go/industryfeed/*.go; do
+      [ -f "$f" ] || continue
+      write_or_check "$f" "$ROOT/services/$svc/internal/industryfeed/$(basename "$f")" "//"
+    done
   done
 fi
 
