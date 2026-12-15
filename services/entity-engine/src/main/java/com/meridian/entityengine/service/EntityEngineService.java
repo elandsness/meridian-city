@@ -217,6 +217,13 @@ public class EntityEngineService {
     @Transactional
     public void advanceIfDue(String entityType, EntityRecord record) {
         EntityDefinition def = configLoader.require(entityType);
+        // FR-6.6: replacing an industry config can retire states that live
+        // entities still sit in. End those entities here instead of re-saving
+        // them every tick forever (the transition==null path below would loop).
+        if (record.getState() != null && !def.getStates().containsKey(record.getState())) {
+            endOrphanedState(entityType, record, def);
+            return;
+        }
         EntityDefinition.TransitionDef transition = transitionEvaluator.findMatchingTransition(record, def);
         if (transition == null) {
             // No declared transition's condition currently passes; re-check on the
@@ -227,6 +234,33 @@ public class EntityEngineService {
             return;
         }
         applyTransition(record, def, transition);
+    }
+
+    /**
+     * FR-6.6: the entity's current state no longer exists in the (replaced)
+     * config -- move it to a terminal state so it stops being due, publish the
+     * end, and log once. If the def declares no terminal state at all, just
+     * clear next_transition_at (the due query then never picks it up again).
+     */
+    private void endOrphanedState(String entityType, EntityRecord record, EntityDefinition def) {
+        String fromState = record.getState();
+        String terminal = def.getStates().entrySet().stream()
+                .filter(e -> e.getValue().isTerminal() && !e.getValue().isError())
+                .map(Map.Entry::getKey)
+                .findFirst()
+                .orElse(null);
+        if (terminal != null) {
+            record.setState(terminal);
+        }
+        record.setStateEnteredAt(OffsetDateTime.now());
+        record.setNextTransitionAt(null);
+        repository.save(record);
+        if (terminal != null) {
+            eventRepository.save(EntityEventRecord.of(record, fromState, terminal));
+            kafkaPublisher.publish(record);
+        }
+        log.warn("Entity {} type={} ended: state \"{}\" no longer exists in the current config (FR-6.6)",
+                record.getId(), entityType, fromState);
     }
 
     private EntityRecord applyTransition(EntityRecord record, EntityDefinition def, EntityDefinition.TransitionDef transition) {
