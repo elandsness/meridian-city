@@ -67,6 +67,9 @@ management:
 # type, so choose status names that don't collide across entity types when
 # overriding this for an industry with multiple journey-backed entity types.
 journey:
+  # FR-4.3: demo-control-api base URL for the industry config feed (polls
+  # <url>/internal/industries every 10 s). Empty = install-time industry only.
+  demo-control-url: ${DEMO_CONTROL_URL:}
   lifecycle:
     enabled: ${JOURNEY_LIFECYCLE_ENABLED:true}
     min-seconds: ${JOURNEY_LIFECYCLE_MIN_SECONDS:300}

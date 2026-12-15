@@ -35,6 +35,9 @@ spec:
           env:
             - name: INDUSTRY_ID
               value: {{ .Values.industry.id | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: SPRING_DATASOURCE_URL
               value: jdbc:postgresql://{{ include "meridian.dbRwService" . }}:5432/meridian
             - name: SPRING_DATASOURCE_USERNAME
