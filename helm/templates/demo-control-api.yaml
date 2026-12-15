@@ -60,6 +60,9 @@ spec:
                 secretKeyRef:
                   name: {{ include "meridian.jwtSecretName" . }}
                   key: internal-purge-secret
+            # FR-6.3: instance-wide budget mirror (entity-engine enforces).
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
             - name: ADMIN_INITIAL_PASSWORD
               valueFrom:
                 secretKeyRef:

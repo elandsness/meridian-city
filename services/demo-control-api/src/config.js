@@ -16,6 +16,9 @@ module.exports = {
   // signing key lives in; deploy.sh-generated). Sent as
   // X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
   INTERNAL_PURGE_SECRET: process.env.MERIDIAN_INTERNAL_SECRET || '',
+  // FR-6.3: instance-wide budget on total live generated entities (mirror of
+  // demoConfig.maxActiveEntities in Helm values; entity-engine enforces it).
+  DEMO_CONFIG_MAX_ACTIVE_ENTITIES: parseInt(process.env.DEMO_CONFIG_MAX_ACTIVE_ENTITIES || '1000', 10),
   // FR-9.2/FR-9.3: deploy.sh-generated initial admin password. Seeds the
   // demo_config.admin row on first start only; afterwards the database is
   // the source of truth (a changed password is never overwritten by this).

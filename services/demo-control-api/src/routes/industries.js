@@ -16,6 +16,18 @@
 
 const { errors: storeErrors, STATUS, isRemovalState } = require('../industries/store')
 const { purgeIndustryRows } = require('../industries/purge')
+const config = require('../config')
+
+/** FR-6.3: total declared generator budget (sum of per-type maxActive). */
+function declaredMaxActiveTotal (record) {
+  const cfg = record && record.config
+  const entities = cfg && cfg.entities
+  if (!entities || typeof entities !== 'object') return 0
+  return Object.values(entities).reduce((sum, def) => {
+    const maxActive = def && def.generator && def.generator.maxActive
+    return sum + (Number(maxActive) || 0)
+  }, 0)
+}
 
 // FR-2.8: the Helm bootstrap hook's self-signed upload token (see requireAdmin).
 const BOOTSTRAP_PURPOSE = 'helm-bootstrap'
@@ -119,7 +131,18 @@ async function industriesRoutes (fastify) {
       if (fastify.provisioningLauncher) {
         fastify.provisioningLauncher.triggerProvision(summary.industry_id)
       }
-      return reply.code(summary.replaced ? 200 : 201).send(summary)
+      const body = { ...summary }
+      // FR-6.3: warn at upload when the declared per-type generator budgets
+      // across all loaded configs would exceed the instance-wide cap.
+      const cap = config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+      if (cap > 0) {
+        const rows = await store.list()
+        const declared = rows.reduce((sum, r) => sum + declaredMaxActiveTotal(r), 0)
+        if (declared > cap) {
+          body.warning = `Declared generator budgets total ${declared} maxActive entities across ${rows.length} loaded config(s) -- above the instance-wide cap of ${cap} (demoConfig.maxActiveEntities). Generation pauses at the cap.`
+        }
+      }
+      return reply.code(summary.replaced ? 200 : 201).send(body)
     } catch (err) {
       return mapStoreError(reply, err)
     }
