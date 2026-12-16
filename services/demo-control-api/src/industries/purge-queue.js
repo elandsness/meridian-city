@@ -1,28 +1,38 @@
 'use strict'
 
 /**
- * FR-5.6: the purge is retried until every schema service confirms.
+ * FR-5.6: retry-until-confirmed queues for industry lifecycle operations.
  *
- * Removal ordering (R3 review): the industry row is marked `removing` first
- * (beginRemoval bumps config_version, so every feed consumer stops generating
- * for it within one poll). Enqueueing here with not_before = now + grace is
- * what orders "generation stops -> THEN purge": the first attempt only lands
- * after the grace window (AC-6 bounds generation stop at 30 s), so rows cannot
- * be created after the purge and orphaned.
+ * Two queues share one implementation (createQueue):
  *
- * Durability: rows live in demo_config.purge_queue (Postgres) and survive a
- * demo-control restart -- a schema service that is down for hours is still
- * purged when it comes back. Each (industry_id, target) row is retried with
- * exponential backoff until that target confirms, then deleted; when an
- * industry's last row is gone the queue holds nothing for it -- no orphans.
+ * - the PURGE queue: removal ordering (R3 review) -- the industry row is
+ *   marked `removing` first (beginRemoval bumps config_version, so every
+ *   feed consumer stops generating for it within one poll). Enqueueing here
+ *   with not_before = now + grace is what orders "generation stops -> THEN
+ *   purge": the first attempt only lands after the grace window (AC-6 bounds
+ *   generation stop at 30 s), so rows cannot be created after the purge and
+ *   orphaned.
  *
- * The memory backend serves tests and local dev; the PG backend is what
+ * - the SEED queue (FR-5.6 OPTION A): after a successful upload, demo-control
+ *   POSTs /internal/industries/{id}/seed to each data-owning service so the
+ *   industry's baseline rows exist immediately instead of only as the
+ *   generators ramp them up. Seeding is idempotent per service (re-seeding
+ *   never duplicates); the queue retries each target until it confirms.
+ *
+ * Durability: rows live in demo_config.{purge,seed}_queue (Postgres) and
+ * survive a demo-control restart -- a schema service that is down for hours is
+ * still caught up when it comes back. Each (industry_id, target) row is
+ * retried with exponential backoff until that target confirms, then deleted;
+ * when an industry's last row is gone the queue holds nothing for it -- no
+ * orphans.
+ *
+ * The memory backend serves tests and local dev; the PG backends are what
  * start() wires up.
  */
 
 const config = require('../config')
 const { getPool, init: initDb } = require('../db')
-const { ID_PATTERN, PURGE_TARGETS, purgeTarget } = require('./purge')
+const { ID_PATTERN, PURGE_TARGETS, purgeTarget, seedTarget } = require('./purge')
 
 const DEFAULT_INTERVAL_MS = 10_000
 const DEFAULT_BASE_BACKOFF_MS = 5_000
@@ -83,7 +93,7 @@ function createMemoryPurgeBackend () {
   }
 }
 
-function createPgPurgeBackend () {
+function createPgBackend (table) {
   const pool = () => getPool()
   return {
     async ensureReady () { await initDb() },
@@ -93,10 +103,10 @@ function createPgPurgeBackend () {
         await client.query('BEGIN')
         for (const e of entries) {
           await client.query(
-            `INSERT INTO demo_config.purge_queue (industry_id, target, attempts, last_error, next_attempt_at)
+            `INSERT INTO ${table} (industry_id, target, attempts, last_error, next_attempt_at)
              VALUES ($1, $2, 0, NULL, $3)
              ON CONFLICT (industry_id, target) DO UPDATE SET
-               next_attempt_at = LEAST(demo_config.purge_queue.next_attempt_at, EXCLUDED.next_attempt_at),
+               next_attempt_at = LEAST(${table}.next_attempt_at, EXCLUDED.next_attempt_at),
                last_error = NULL,
                updated_at = NOW()`,
             [e.industry_id, e.target, new Date(notBefore).toISOString()],
@@ -113,7 +123,7 @@ function createPgPurgeBackend () {
     async duePending (now, limit) {
       const r = await pool().query(
         `SELECT industry_id, target, attempts, last_error, next_attempt_at
-           FROM demo_config.purge_queue
+           FROM ${table}
           WHERE next_attempt_at <= $1
           ORDER BY next_attempt_at
           LIMIT $2`,
@@ -128,27 +138,27 @@ function createPgPurgeBackend () {
       }))
     },
     async deleteConfirmed (industryId, target) {
-      await pool().query('DELETE FROM demo_config.purge_queue WHERE industry_id = $1 AND target = $2', [industryId, target])
+      await pool().query(`DELETE FROM ${table} WHERE industry_id = $1 AND target = $2`, [industryId, target])
     },
     async recordFailure (industryId, target, error, nextAttemptAt) {
       await pool().query(
-        `UPDATE demo_config.purge_queue
+        `UPDATE ${table}
             SET attempts = attempts + 1, last_error = $3, next_attempt_at = $4, updated_at = NOW()
           WHERE industry_id = $1 AND target = $2`,
         [industryId, target, String(error).slice(0, 2000), new Date(nextAttemptAt).toISOString()],
       )
     },
     async countPending (industryId) {
-      const r = await pool().query('SELECT COUNT(*)::int AS n FROM demo_config.purge_queue WHERE industry_id = $1', [industryId])
+      const r = await pool().query(`SELECT COUNT(*)::int AS n FROM ${table} WHERE industry_id = $1`, [industryId])
       return r.rows[0].n
     },
     async clearIndustry (industryId) {
-      await pool().query('DELETE FROM demo_config.purge_queue WHERE industry_id = $1', [industryId])
+      await pool().query(`DELETE FROM ${table} WHERE industry_id = $1`, [industryId])
     },
     async list () {
       const r = await pool().query(
         `SELECT industry_id, target, attempts, last_error, next_attempt_at
-           FROM demo_config.purge_queue
+           FROM ${table}
           ORDER BY industry_id, target`,
       )
       return r.rows.map((row) => ({
@@ -162,12 +172,22 @@ function createPgPurgeBackend () {
   }
 }
 
+function createPgPurgeBackend () { return createPgBackend('demo_config.purge_queue') }
+function createPgSeedBackend () { return createPgBackend('demo_config.seed_queue') }
+
 /**
- * The purge queue. `enqueue(industryId)` is fire-and-forget from the removal
- * paths (never throws); `start()` runs the sweep loop, `processDue()` is one
- * deterministic pass (tests drive it directly).
+ * The retry-until-confirmed queue. `enqueue(industryId)` is fire-and-forget
+ * from the lifecycle paths (never throws); `start()` runs the sweep loop,
+ * `processDue()` is one deterministic pass (tests drive it directly).
+ *
+ * opts.targets / opts.callTarget / opts.event / opts.noun / opts.graceMs
+ * parameterize purge vs seed; defaults are the purge semantics (unchanged).
  */
-function createPurgeQueue (opts = {}) {
+function createQueue (opts = {}) {
+  const targets = opts.targets || PURGE_TARGETS
+  const callTarget = opts.callTarget || purgeTarget
+  const event = opts.event || 'industry_purge'
+  const noun = opts.noun || 'purge'
   const backend = opts.backend || createMemoryPurgeBackend()
   const logger = opts.logger || console
   const fetchFn = opts.fetchFn || globalThis.fetch
@@ -181,20 +201,20 @@ function createPurgeQueue (opts = {}) {
 
   async function enqueue (industryId) {
     if (!ID_PATTERN.test(industryId)) {
-      logger.warn({ event: 'industry_purge', industry_id: industryId, result: 'skipped' },
-        'industry id has an unpurgeable shape; skipping')
+      logger.warn({ event, industry_id: industryId, result: 'skipped' },
+        'industry id has an unqueueable shape; skipping')
       return
     }
     const notBefore = Date.now() + graceMs
-    const entries = PURGE_TARGETS.map((t) => ({ industry_id: industryId, target: t.name }))
+    const entries = targets.map((t) => ({ industry_id: industryId, target: t.name }))
     try {
       await backend.ensureReady()
       await backend.upsertPending(entries, notBefore)
     } catch (err) {
-      // Never fail the removal itself; the sweep retries nothing it does not
-      // know about, so surface the failure loudly here.
-      logger.error({ event: 'industry_purge', industry_id: industryId, err: err.message },
-        'could not enqueue purge -- business rows may be orphaned until the next removal')
+      // Never fail the lifecycle operation itself; the sweep retries nothing it
+      // does not know about, so surface the failure loudly here.
+      logger.error({ event, industry_id: industryId, err: err.message },
+        `could not enqueue ${noun} -- business rows may be stale until the next ${noun}`)
     }
   }
 
@@ -203,8 +223,8 @@ function createPurgeQueue (opts = {}) {
       await backend.ensureReady()
       await backend.clearIndustry(industryId)
     } catch (err) {
-      logger.error({ event: 'industry_purge', industry_id: industryId, err: err.message },
-        'could not clear purge queue for re-uploaded industry')
+      logger.error({ event, industry_id: industryId, err: err.message },
+        `could not clear ${noun} queue for re-uploaded industry`)
     }
   }
 
@@ -220,31 +240,31 @@ function createPurgeQueue (opts = {}) {
       const due = await backend.duePending(Date.now(), MAX_BATCH)
       const touched = new Set()
       for (const row of due) {
-        const target = PURGE_TARGETS.find((t) => t.name === row.target)
+        const target = targets.find((t) => t.name === row.target)
         const baseUrl = target ? target.url() : ''
         const res = baseUrl
-          ? await purgeTarget(baseUrl, row.industry_id, fetchFn, 1)
+          ? await callTarget(baseUrl, row.industry_id, fetchFn, 1)
           : { ok: false, error: 'no url configured' }
         touched.add(row.industry_id)
         if (res.ok) {
           await backend.deleteConfirmed(row.industry_id, row.target)
-          logger.info({ event: 'industry_purge', industry_id: row.industry_id, target: row.target, result: 'confirmed', total: res.total },
-            'purge target confirmed')
+          logger.info({ event, industry_id: row.industry_id, target: row.target, result: 'confirmed', total: res.total },
+            `${noun} target confirmed`)
         } else {
           const attempts = (row.attempts || 0) + 1
           await backend.recordFailure(row.industry_id, row.target, res.error, Date.now() + backoffDelayMs(attempts))
-          logger.warn({ event: 'industry_purge', industry_id: row.industry_id, target: row.target, attempts, error: res.error },
-            'purge target failed; will retry')
+          logger.warn({ event, industry_id: row.industry_id, target: row.target, attempts, error: res.error },
+            `${noun} target failed; will retry`)
         }
       }
       for (const industryId of touched) {
         if ((await backend.countPending(industryId)) === 0) {
-          logger.info({ event: 'industry_purge', industry_id: industryId, result: 'complete' },
-            'industry purge complete -- every schema service confirmed')
+          logger.info({ event, industry_id: industryId, result: 'complete' },
+            `industry ${noun} complete -- every schema service confirmed`)
         }
       }
     } catch (err) {
-      logger.error({ event: 'industry_purge', err: err.message }, 'purge queue sweep error')
+      logger.error({ event, err: err.message }, `${noun} queue sweep error`)
     } finally {
       sweeping = false
     }
@@ -263,4 +283,33 @@ function createPurgeQueue (opts = {}) {
   return { enqueue, clear, processDue, start, stop, list: () => backend.list() }
 }
 
-module.exports = { createPurgeQueue, createMemoryPurgeBackend, createPgPurgeBackend }
+/** The purge queue (FR-5.6 removal): defaults = purge semantics. */
+function createPurgeQueue (opts = {}) {
+  return createQueue(opts)
+}
+
+/**
+ * The seed queue (FR-5.6 OPTION A upload-seeding): same durability + backoff
+ * as purge, but no grace window -- seeding is additive and idempotent per
+ * service, so the first attempt lands immediately; a target that does not know
+ * the industry yet (feed not propagated) answers non-2xx and the queue retries
+ * until it confirms.
+ */
+function createSeedQueue (opts = {}) {
+  return createQueue({
+    event: 'industry_seed',
+    noun: 'seed',
+    graceMs: 0,
+    callTarget: seedTarget,
+    ...opts,
+  })
+}
+
+module.exports = {
+  createPurgeQueue,
+  createSeedQueue,
+  createQueue,
+  createMemoryPurgeBackend,
+  createPgPurgeBackend,
+  createPgSeedBackend,
+}

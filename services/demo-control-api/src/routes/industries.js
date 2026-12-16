@@ -130,6 +130,11 @@ async function industriesRoutes (fastify) {
       // FR-5.6: a re-upload reclaims the row (e.g. after removal_failed) --
       // drop any stale pending purge so it cannot wipe the new config's rows.
       await fastify.purgeQueue.clear(summary.industry_id)
+      // FR-5.6 OPTION A: upload-seeding -- each data-owning service creates
+      // its baseline rows for this industry (idempotent; re-seeding never
+      // duplicates). The durable seed queue retries until every target
+      // confirms, surviving demo-control restarts.
+      await fastify.seedQueue.enqueue(summary.industry_id)
       if (fastify.provisioningLauncher) {
         fastify.provisioningLauncher.triggerProvision(summary.industry_id)
       }
@@ -242,6 +247,21 @@ async function industriesRoutes (fastify) {
     } catch (err) {
       request.log.error({ event: 'purge_queue', err: err.message }, 'purge queue list failed')
       return sendError(reply, 503, 'Purge queue unavailable — database not ready')
+    }
+  })
+
+  // FR-5.6 OPTION A: seed-queue visibility -- pending entries mean a schema
+  // service has not confirmed its baseline seeding yet; the queue keeps
+  // retrying with backoff until it does.
+  fastify.get('/api/v1/admin/seed-queue', async (request, reply) => {
+    const payload = await requireAdmin(request, reply)
+    if (!payload) return
+    try {
+      const items = await fastify.seedQueue.list()
+      return reply.code(200).send({ items })
+    } catch (err) {
+      request.log.error({ event: 'seed_queue', err: err.message }, 'seed queue list failed')
+      return sendError(reply, 503, 'Seed queue unavailable — database not ready')
     }
   })
 
