@@ -34,10 +34,6 @@ public class RoutingIndustryFeed {
     @Value("${demo-control-url:}")
     private String demoControlUrl;
 
-    /** The install-time industry (industry.id yml <- INDUSTRY_ID env). */
-    @Value("${industry.id:}")
-    private String installIndustryId;
-
     /** industry id -> lowercased {category: department}, parsed once per feed version. */
     private volatile Map<String, Map<String, String>> routingByIndustry = Map.of();
     private volatile Set<String> loadedIndustries = Set.of();

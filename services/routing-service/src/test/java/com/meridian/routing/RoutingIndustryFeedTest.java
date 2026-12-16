@@ -66,7 +66,6 @@ class RoutingIndustryFeedTest {
     private static RoutingIndustryFeed feedWith(StubFeed stub) {
         RoutingIndustryFeed feed = new RoutingIndustryFeed();
         ReflectionTestUtils.setField(feed, "demoControlUrl", "");
-        ReflectionTestUtils.setField(feed, "installIndustryId", "city");
         feed.load();
         ReflectionTestUtils.setField(feed, "feed", stub);
         return feed;
