@@ -52,6 +52,23 @@ def outbound_headers(extra=None):
     return headers
 
 
+def _record_span_industry(industry):
+    """R2: meridian.industry as an OTel span attribute on the active span.
+
+    Dev-safe no-op when the OpenTelemetry SDK isn't installed or no span is
+    recording -- mirrors chat.py's OpenLLMetry-optional pattern.
+    """
+    if not industry:
+        return
+    try:
+        from opentelemetry import trace
+        span = trace.get_current_span()
+        if span is not None and span.is_recording():
+            span.set_attribute("meridian.industry", industry)
+    except Exception:
+        pass
+
+
 async def industry_middleware(request, call_next):
     """FastAPI/Starlette HTTP middleware: header → context for the request.
 
@@ -60,6 +77,7 @@ async def industry_middleware(request, call_next):
     so this only reads.
     """
     token = set_industry(_header_value(request))
+    _record_span_industry(current_industry())
     try:
         response = await call_next(request)
         return response

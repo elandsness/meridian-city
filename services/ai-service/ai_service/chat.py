@@ -111,6 +111,9 @@ class ChatService:
         _associate_session(session_id)
 
         with tracer.start_as_current_span("meridian.chat") as span:
+            # R2: GenAI spans carry the industry like every other span.
+            from .industry_context import current_industry as _current_industry
+            span.set_attribute("meridian.industry", _current_industry() or "")
             span.set_attribute("session.id", session_id)
             if request_id:
                 span.set_attribute("request.id", request_id)
