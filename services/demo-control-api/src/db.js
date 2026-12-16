@@ -77,6 +77,20 @@ async function init () {
   await pool.query(`
     INSERT INTO demo_config.state (id, config_version) VALUES ('single', 0) ON CONFLICT (id) DO NOTHING
   `)
+  // FR-5.6 (R3): the purge retry queue -- one row per (industry, target) while
+  // a purge is unconfirmed. Durable across restarts: a schema service that is
+  // down at removal time is still purged when it returns.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS demo_config.purge_queue (
+      industry_id     VARCHAR(64) NOT NULL,
+      target          VARCHAR(64) NOT NULL,
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      last_error      TEXT,
+      next_attempt_at TIMESTAMPTZ NOT NULL,
+      updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (industry_id, target)
+    )
+  `)
   _ready = true
 }
 

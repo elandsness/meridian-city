@@ -7,6 +7,7 @@ import {
   removeIndustry,
   retryProvision,
   changeAdminPassword,
+  listPurgeQueue,
 } from '../api/industries.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -73,6 +74,19 @@ function IndustriesTab() {
 
   const items = data?.items ?? [];
 
+  // FR-5.6 (R3): purge retry queue visibility -- pending entries mean a schema
+  // service has not confirmed a removal's purge yet (demo-control keeps
+  // retrying with backoff). Poll quickly while anything is pending.
+  const { data: purgeItemsData } = useQuery({
+    queryKey: ['admin-purge-queue'],
+    queryFn: listPurgeQueue,
+    refetchInterval: (query) => {
+      const entries = query?.state?.data ?? [];
+      return entries.length > 0 ? 4000 : 15000;
+    },
+  });
+  const purgeItems = purgeItemsData ?? [];
+
   async function onUploadFile(e) {
     const file = e.target.files?.[0];
     e.target.value = ''; // allow re-uploading the same file
@@ -135,6 +149,44 @@ function IndustriesTab() {
           {rowError.message}{' '}
           <button className="underline" onClick={() => setRowError(null)}>dismiss</button>
         </p>
+      )}
+
+      {/* FR-5.6 (R3): purge retry queue -- visible failure state for removals
+          whose business rows a schema service has not confirmed yet. */}
+      {purgeItems.length > 0 && (
+        <div className="bg-gray-900 rounded-xl border border-amber-400/30 p-4">
+          <h2 className="text-sm font-semibold text-amber-300 mb-1">
+            Purge queue — {purgeItems.length} unconfirmed
+          </h2>
+          <p className="text-xs text-gray-500 mb-3">
+            Business rows of removed industries are purged from the schema services and retried
+            until every target confirms. These have not confirmed yet; demo-control keeps retrying.
+          </p>
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-left text-[11px] uppercase tracking-wide text-gray-500 border-b border-gray-800">
+                <th className="px-3 py-2">Industry</th>
+                <th className="px-3 py-2">Service</th>
+                <th className="px-3 py-2">Attempts</th>
+                <th className="px-3 py-2">Last error</th>
+                <th className="px-3 py-2">Next retry</th>
+              </tr>
+            </thead>
+            <tbody>
+              {purgeItems.map((entry) => (
+                <tr key={`${entry.industry_id}:${entry.target}`} className="border-b border-gray-800/60">
+                  <td className="px-3 py-2 text-white font-medium">{entry.industry_id}</td>
+                  <td className="px-3 py-2 text-gray-400">{entry.target}</td>
+                  <td className="px-3 py-2 text-gray-400">{entry.attempts}</td>
+                  <td className="px-3 py-2 text-rose-400/80 font-mono">{entry.last_error || '—'}</td>
+                  <td className="px-3 py-2 text-gray-500">
+                    {entry.next_attempt_at ? new Date(entry.next_attempt_at).toLocaleTimeString() : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {/* Table */}

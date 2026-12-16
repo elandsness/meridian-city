@@ -26,6 +26,13 @@ module.exports = {
   // FR-1.4: cap on loaded industry configs (Helm demoConfig.maxIndustries).
   MAX_INDUSTRIES: parseInt(process.env.MAX_INDUSTRIES || '5', 10),
 
+  // FR-5.6 (R3): grace between marking an industry `removing` and the first
+  // purge attempt. Feed consumers stop generating within one poll (10 s default);
+  // the grace window (AC-6 bounds generation stop at 30 s) guarantees purge
+  // lands after generation has stopped, so no row can be created after the
+  // purge and orphaned.
+  PURGE_GRACE_MS: parseInt(process.env.PURGE_GRACE_MS || '30000', 10),
+
   // FR-2.4: provisioning Job launcher. In-cluster it authenticates with the
   // mounted ServiceAccount token; PROVISIONING_ENABLED=false (or no SA token,
   // e.g. local dev) disables it and every trigger is a logged no-op — uploads

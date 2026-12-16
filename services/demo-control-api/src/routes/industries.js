@@ -15,7 +15,6 @@
  */
 
 const { errors: storeErrors, STATUS, isRemovalState } = require('../industries/store')
-const { purgeIndustryRows } = require('../industries/purge')
 const config = require('../config')
 
 /** FR-6.3: total declared generator budget (sum of per-type maxActive). */
@@ -128,6 +127,9 @@ async function industriesRoutes (fastify) {
     if (!payload) return
     try {
       const summary = await store.upload({ sourceYaml: extractYaml(request), uploadedBy: payload.sub || null })
+      // FR-5.6: a re-upload reclaims the row (e.g. after removal_failed) --
+      // drop any stale pending purge so it cannot wipe the new config's rows.
+      await fastify.purgeQueue.clear(summary.industry_id)
       if (fastify.provisioningLauncher) {
         fastify.provisioningLauncher.triggerProvision(summary.industry_id)
       }
@@ -211,14 +213,35 @@ async function industriesRoutes (fastify) {
     try {
       if (!launcher || !launcher.enabled) {
         const removed = await store.remove(id)
-        await purgeIndustryRows(id, { logger: request.log })
+        // FR-5.6: enqueue the purge -- the queue retries until every schema
+        // service confirms; the grace window orders it after generation stops.
+        await fastify.purgeQueue.enqueue(id)
         return reply.code(200).send(removed)
       }
       const result = await store.beginRemoval(id)
+      // FR-5.6: enqueue at removal start; the grace period (PURGE_GRACE_MS)
+      // guarantees the first purge attempt lands after the feed has stopped
+      // generation for this industry -- no orphan rows.
+      await fastify.purgeQueue.enqueue(id)
       await launcher.triggerDelete(id, result.rum_frontend_id)
       return reply.code(202).send(result)
     } catch (err) {
       return mapStoreError(reply, err)
+    }
+  })
+
+  // R3 (FR-5.6): purge-queue visibility -- the retry-until-confirmed queue is
+  // admin-visible, not just log-visible. Pending entries mean a schema service
+  // has not confirmed the purge yet; the queue keeps retrying with backoff.
+  fastify.get('/api/v1/admin/purge-queue', async (request, reply) => {
+    const payload = await requireAdmin(request, reply)
+    if (!payload) return
+    try {
+      const items = await fastify.purgeQueue.list()
+      return reply.code(200).send({ items })
+    } catch (err) {
+      request.log.error({ event: 'purge_queue', err: err.message }, 'purge queue list failed')
+      return sendError(reply, 503, 'Purge queue unavailable — database not ready')
     }
   })
 
@@ -239,10 +262,11 @@ async function industriesRoutes (fastify) {
       if (record.status === STATUS.REMOVAL_FAILED) {
         if (!launcher || !launcher.enabled) {
           const removed = await store.remove(id)
-          await purgeIndustryRows(id, { logger: request.log })
+          await fastify.purgeQueue.enqueue(id)
           return reply.code(200).send(removed)
         }
         const result = await store.beginRemoval(id)
+        await fastify.purgeQueue.enqueue(id)
         const started = await launcher.triggerDelete(id, result.rum_frontend_id)
         return reply.code(202).send({ industry_id: id, removing: !!started })
       }

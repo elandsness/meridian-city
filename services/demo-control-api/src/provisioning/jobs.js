@@ -22,7 +22,6 @@
  * result still lands on the industry record (FR-2.5).
  */
 
-const { purgeIndustryRows } = require('../industries/purge')
 const fs = require('node:fs')
 const https = require('node:https')
 
@@ -186,9 +185,9 @@ function createProvisioningLauncher (opts = {}) {
           finish()
           if (action === 'delete') {
             await safeStore(industryId, () => store.finishRemoval(industryId))
-            // FR-5.6/AC-6: the row is gone -- purge the industry's business rows
-            // from the schema services (idempotent; failures logged, never fatal).
-            await purgeIndustryRows(industryId, { logger })
+            // FR-5.6/AC-6: the row is gone. The business-row purge is owned by
+            // the demo-control purge queue (enqueued at beginRemoval; retried
+            // until every schema service confirms) -- not by this Job poller.
           } else {
             // The Job itself reports its structured result (rum_frontend_id);
             // this fallback only covers a Job that died before it could report.

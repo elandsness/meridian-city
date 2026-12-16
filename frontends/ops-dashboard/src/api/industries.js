@@ -55,3 +55,12 @@ export async function changeAdminPassword(currentPassword, newPassword) {
   });
   return res.data;
 }
+
+/** FR-5.6 (R3): the purge retry queue — pending/failed industry purges.
+ *  Non-empty means a schema service has not confirmed a removal's purge yet;
+ *  demo-control retries with backoff until every target confirms. */
+export async function listPurgeQueue() {
+  const res = await client.get(`${BASE}/admin/purge-queue`);
+  const d = res.data;
+  return Array.isArray(d) ? d : d?.items ?? [];
+}
