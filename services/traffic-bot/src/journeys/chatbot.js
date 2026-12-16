@@ -21,12 +21,17 @@ const axios = require('axios')
 const { randomUUID } = require('crypto')
 const config = require('../config')
 const data   = require('../data')
+const { industryContext } = require('../genericJourney')
 
 const client = axios.create({
   baseURL: config.TARGET_URL,
   timeout: 45_000, // LLM calls can be slow
   validateStatus: (s) => s < 500,
 })
+// R3 chat tagging: stamp X-Meridian-Industry from the dispatch context (the
+// journeys pool wraps every chat run in the runtime default industry), so
+// ai-service resolves the right persona and its spans/logs carry the industry.
+industryContext.attachAxios(client)
 
 async function run() {
   const sessionId = randomUUID()

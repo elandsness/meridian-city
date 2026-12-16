@@ -36,18 +36,38 @@ const INSTALL_FLOW_IDS = (() => {
 const REMOVAL_STATES = new Set(['removing', 'removal_failed'])
 const isRemoval = status => REMOVAL_STATES.has(status)
 
-let _snapshot = { version: 0, industries: {} }
+let _snapshot = { version: 0, defaultIndustryId: null, industries: {} }
 const _listeners = []
+const _feedMode = Boolean((process.env.DEMO_CONTROL_URL || '').trim())
+let _feedResponded = false
 
 /** The industries the bot currently drives (removal-state rows excluded). */
 function loadedIndustries () {
   const ids = Object.values(_snapshot.industries)
     .filter(entry => !isRemoval(entry.status))
     .map(entry => entry.industryId)
+  if (_feedMode) {
+    // Boot-seeding gate (R3): with the feed on it is the only source of
+    // truth -- generation stays gated until the first successful poll, so an
+    // industry purged while demo-control was down/unreachable can never
+    // resurrect, and an answered-but-empty feed legitimately drives nothing.
+    return _feedResponded ? ids.sort() : []
+  }
   if (ids.length) return ids.sort()
-  // Feed off or not answered yet: the install-time industry alone (FR-4.6).
+  // Feed mode off: the install-time industry alone (FR-4.6 degenerate posture).
   const installId = industryConfig.id || ''
   return installId ? [installId] : ['']
+}
+
+/**
+ * The runtime default industry: the feed's default_industry_id when feed mode
+ * is on (dynamic -- an admin can change it), else the install-time industry.
+ * Chat traffic tags through this (R3), so the assistant's answers, spans and
+ * logs are attributable instead of floating untagged.
+ */
+function defaultIndustry () {
+  if (_feedMode) return _snapshot.defaultIndustryId || industryConfig.id || ''
+  return industryConfig.id || ''
 }
 
 /** One industry's config (the feed row's config; env bootstrap as fallback). */
@@ -79,6 +99,7 @@ if (feedUrl) {
     pollMillis: parseInt(process.env.INDUSTRY_FEED_POLL_MS || '10000', 10),
     onSnapshot: snap => {
       _snapshot = snap
+      _feedResponded = true // boot-seeding gate opens: the feed has answered
       for (const listener of _listeners) {
         try { listener(loadedIndustries()) } catch (err) { console.warn('[config] industry-set listener failed:', err.message) }
       }
@@ -101,6 +122,7 @@ module.exports = {
 
   // Per-industry feed resolution (FR-4.3).
   loadedIndustries,
+  defaultIndustry,
   industryConfigFor,
   flowIdsFor,
   onIndustrySetChange

@@ -50,9 +50,13 @@ function rpmToMs(rpm) {
 }
 
 function effectiveRpm() {
-  return _state.burst_active
+  // FR-6.4: REQUESTS_PER_MINUTE is the per-industry pool size -- total demand
+  // scales with the loaded industry count (round-robin across industry groups
+  // gives each industry its configured rate while total demand stays under cap).
+  const base = _state.burst_active
     ? _state.rpm_normal * 10
     : _state.rpm_normal
+  return base * Math.max(1, journeys.activeIndustryCount())
 }
 
 // ---------------------------------------------------------------------------

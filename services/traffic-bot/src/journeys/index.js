@@ -19,12 +19,16 @@ const chatbot = require('./chatbot')
 
 const _overrides = {}
 
-// Industry-agnostic: asks the assistant one of `industry.data.chatQuestions`.
+// Chat traffic is tagged with the runtime default industry (R3):
+// config.defaultIndustry() resolves the feed's default_industry_id (dynamic --
+// an admin can change it) or the install-time industry, so the assistant's
+// answers, spans and logs are attributable instead of floating untagged.
 // Lowest weight on purpose -- a thin, steady `meridian.chat` baseline for the
 // llm-latency scenario at modest LLM cost. Named 'chatbot' because Demo
 // Control's chat-traffic toggle looks it up by that name.
 const CHATBOT_ENTRY = {
-  name: 'chatbot', key: 'chatbot', weight: 5, industry: '', run: chatbot.run
+  name: 'chatbot', key: 'chatbot', weight: 5, industry: '',
+  run: () => industryContext.runWithIndustry(config.defaultIndustry(), () => chatbot.run())
 }
 
 /** @type {Array<{name: string, key: string, industry: string, weight: number, run: Function}>} */
@@ -41,10 +45,21 @@ function isEnabled(entry) {
   return true
 }
 
+// FR-6.4 fairness state: _rotationIndustries is the stable round-robin order
+// of the industry groups present in the pool; _rotation is a monotonic dispatch
+// counter. Each dispatch picks the next industry group, so every loaded
+// industry reaches its configured rate (REQUESTS_PER_MINUTE per industry --
+// runner.js scales total demand by the group count) while total demand stays
+// under cap.
+let _rotationIndustries = []
+let _rotation = 0
+
 function buildPool() {
-  return REGISTRY
+  const pool = REGISTRY
     .filter(isEnabled)
     .flatMap(e => Array(e.weight).fill({ name: e.name, run: e.run, industry: e.industry }))
+  _rotationIndustries = [...new Set(pool.map(e => e.industry))].sort()
+  return pool
 }
 
 let _pool = buildPool()
@@ -77,7 +92,12 @@ rebuildRegistry()
 
 function pickJourney() {
   if (_pool.length === 0) return null
-  return _pool[Math.floor(Math.random() * _pool.length)]
+  // FR-6.4: round-robin across industry groups; within a group the existing
+  // weight semantics apply (pool entries are weight-expanded).
+  const industry = _rotationIndustries[_rotation % _rotationIndustries.length]
+  _rotation++
+  const candidates = _pool.filter(e => e.industry === industry)
+  return candidates[Math.floor(Math.random() * candidates.length)]
 }
 
 function getJourney(nameOrKey) {
@@ -107,4 +127,9 @@ function listJourneys() {
   }))
 }
 
-module.exports = { pickJourney, getJourney, setJourneyEnabled, listJourneys }
+/** The number of industry groups in the active pool (FR-6.4 rate pools). */
+function activeIndustryCount() {
+  return _rotationIndustries.length
+}
+
+module.exports = { pickJourney, getJourney, setJourneyEnabled, listJourneys, activeIndustryCount }
