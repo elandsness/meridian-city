@@ -3,6 +3,7 @@ package com.meridian.industry;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -21,6 +22,16 @@ class IndustryConfigFeedTest {
                {"industry_id": "airport", "is_default": false, "status": "active", "config": {"a": 2}}
              ]}""";
 
+    @AfterEach
+    void clearStaticContext() {
+        // pollOnce() now pushes the feed's default into the static IndustryContext
+        // (root-cause family: the configured fallback follows the runtime default);
+        // reset it so the mutation never leaks into other test classes in the JVM.
+        IndustryContext.set(null);
+        IndustryContext.setConfiguredDefault(null);
+        org.slf4j.MDC.remove(IndustryContext.MDC_KEY);
+    }
+
     @Test
     void parsePageReadsTheFeedContract() throws Exception {
         IndustryConfigFeed.Snapshot snap = IndustryConfigFeed.parsePage(PAGE, new ObjectMapper());
@@ -30,6 +41,41 @@ class IndustryConfigFeedTest {
         assertTrue(snap.entry("city").isDefault());
         assertNotNull(snap.configFor("airport"));
         assertNull(snap.configFor("nope"));
+    }
+
+    @Test
+    void pollOnceFollowsTheFeedDefaultIndustry() {
+        // Root-cause family (PR-201 review): the runtime default industry is
+        // admin-changeable (the feed's default_industry_id); the configured
+        // fallback -- what background threads and header-less kafka triggers
+        // scope by -- must follow it, not the static install-time env value.
+        IndustryContext.setConfiguredDefault("city"); // the install-time value
+        AtomicLong calls = new AtomicLong();
+        IndustryConfigFeed.Fetcher fetcher = since -> {
+            long n = calls.incrementAndGet();
+            if (n == 1) {
+                return IndustryConfigFeed.parsePage("""
+                        {"config_version": 3, "default_industry_id": "airport",
+                         "industries": [{"industry_id": "airport", "is_default": true, "status": "active"}]}
+                        """, new ObjectMapper());
+            }
+            if (n == 2) {
+                return IndustryConfigFeed.parsePage("""
+                        {"config_version": 4, "default_industry_id": null,
+                         "industries": [{"industry_id": "airport", "is_default": false, "status": "active"}]}
+                        """, new ObjectMapper());
+            }
+            return null; // unchanged
+        };
+        IndustryConfigFeed feed = new IndustryConfigFeed(fetcher, 1);
+        feed.pollOnce();
+        assertEquals("airport", IndustryContext.configuredDefault(),
+                "the configured fallback follows the feed's runtime default");
+        assertEquals("airport", IndustryContext.currentOrConfigured());
+        feed.pollOnce();
+        assertEquals("airport", IndustryContext.configuredDefault(),
+                "a blank feed default never unscopes (keeps the last known default)");
+        feed.close();
     }
 
     @Test

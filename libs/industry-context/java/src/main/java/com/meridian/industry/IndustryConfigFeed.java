@@ -106,6 +106,16 @@ public class IndustryConfigFeed implements AutoCloseable {
             if (fresh != null && fresh.version() != snapshot.version()) {
                 long previous = snapshot.version();
                 snapshot = fresh;
+                // Root-cause family (PR-201 review): the runtime default industry
+                // is admin-changeable (the feed's default_industry_id), while the
+                // install-time INDUSTRY_ID env is static. Follow the feed so the
+                // configured fallback -- used by background threads and by kafka
+                // triggers with no industry header -- tracks the runtime default.
+                // A blank feed default keeps the current value (never unscope).
+                String feedDefault = fresh.defaultIndustryId();
+                if (feedDefault != null && !feedDefault.isBlank()) {
+                    IndustryContext.setConfiguredDefault(feedDefault);
+                }
                 log.info("industry config feed: version {} -> {} ({} industries, default {})",
                         previous, fresh.version(), fresh.industries().size(), fresh.defaultIndustryId());
             }
