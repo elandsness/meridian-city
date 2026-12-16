@@ -62,13 +62,19 @@ function createIndustryContext (opts = {}) {
   }
 
   // --- inbound: Fastify --------------------------------------------------
-  // Fastify hooks cannot wrap the handler in an ALS store from an earlier
-  // hook, so the Fastify side decorates the request instead: handlers read
-  // request.meridianIndustry, and outbound helpers fall back to it via
-  // withRequestIndustry(). The gateway sets this in its onRequest hook.
+  // Fastify hooks cannot wrap the handler in storage.run() from an earlier
+  // hook, but AsyncLocalStorage.enterWith() binds the store to the request's
+  // async context, which Fastify carries into the handler: currentIndustry()
+  // -- and every helper built on it (attachAxios, wrapFetch, kafkaHeaders,
+  // logMixin) -- works for Fastify inbound too. Probe-verified on fastify 5.x:
+  // the store set in onRequest is visible in the handler and in its continuations,
+  // and a header-less request never inherits a previous request's industry on a
+  // keep-alive connection (enterWith(null) makes that deterministic).
+  // request.meridianIndustry stays decorated for handlers that read it directly.
   function installFastify (app, opts = {}) {
     app.addHook('onRequest', async (request) => {
       const id = resolveFromHeaders(request.headers)
+      storage.enterWith(id || null)
       request.meridianIndustry = id || null
       if (id && request.log && typeof request.log.child === 'function') {
         // FR-3 tagging: every log line for the request carries the industry.

@@ -77,3 +77,30 @@ test('axios: attachAxios adds the header from context only', async () => {
     assert.equal(c.headers[HEADER], 'shipping')
   })
 })
+test('fastify: installFastify enters the ALS store per request (enterWith)', async () => {
+  const industry = createIndustryContext()
+  let hook = null
+  const app = { addHook: (name, fn) => { if (name === 'onRequest') hook = fn }, use: () => {} }
+  industry.installFastify(app)
+  assert.ok(hook, 'onRequest hook installed')
+  // Request with a header: the store is entered for the request's async context,
+  // so currentIndustry() -- and every helper built on it -- works in handlers.
+  const withHeader = { headers: { [HEADER]: 'airport' }, log: null }
+  await hook(withHeader)
+  assert.equal(industry.currentIndustry(), 'airport')
+  assert.equal(withHeader.meridianIndustry, 'airport')
+  // Header-less request on the same keep-alive connection: enterWith(null)
+  // clears the store -- a previous request's industry never leaks (probe-verified
+  // against real fastify 5.x too).
+  const noHeader = { headers: {}, log: null }
+  await hook(noHeader)
+  assert.equal(industry.currentIndustry(), null)
+  assert.equal(noHeader.meridianIndustry, null)
+  // The configured default still applies when no header is present.
+  const defaulted = createIndustryContext({ defaultIndustry: 'city' })
+  let hook2 = null
+  defaulted.installFastify({ addHook: (name, fn) => { if (name === 'onRequest') hook2 = fn }, use: () => {} })
+  const bare = { headers: {}, log: null }
+  await hook2(bare)
+  assert.equal(defaulted.currentIndustry(), 'city')
+})
