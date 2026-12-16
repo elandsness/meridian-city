@@ -17,12 +17,26 @@ class IndustryPurgeControllerTest {
 
     private static final String SECRET = "s3cret";
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
-    private final IndustryPurgeController controller = new IndustryPurgeController(jdbc, "home", SECRET);
+    private final IndustryPurgeController controller = new IndustryPurgeController(jdbc, SECRET);
 
     @Test
     void badIndustryIdIsRejectedWithoutTouchingTheDb() {
         ResponseEntity<Map<String, Object>> res = controller.purge("Not Valid!", SECRET);
         assertEquals(400, res.getStatusCode().value());
+        verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void globalIsRejectedWithoutTouchingTheDb() {
+        ResponseEntity<Map<String, Object>> res = controller.purge("global", SECRET);
+        assertEquals(400, res.getStatusCode().value());
+        verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void wrongSecretIsRejectedWithoutTouchingTheDb() {
+        ResponseEntity<Map<String, Object>> res = controller.purge("city", "nope");
+        assertEquals(401, res.getStatusCode().value());
         verifyNoInteractions(jdbc);
     }
 

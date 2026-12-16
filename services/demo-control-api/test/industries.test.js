@@ -204,6 +204,26 @@ test('cap: the maxIndustries limit blocks new ids but not replacements', async (
   assert.equal(replaced.json().replaced, true)
 })
 
+test('FR-6.3: upload warns when declared maxActive budgets exceed the instance cap', async (t) => {
+  const config = require('../src/config')
+  const original = config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+  t.after(() => { config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES = original })
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES = 1_000_000
+  const under = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  assert.equal(under.statusCode, 201)
+  assert.equal(under.json().warning, undefined, 'no warning under the cap')
+
+  // The airport overlay alone declares well over one live entity; the total
+  // must include the already-loaded shipping config too.
+  config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES = 1
+  const over = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+  assert.equal(over.statusCode, 201)
+  assert.match(over.json().warning || '', /across 2 loaded config\(s\) -- above the instance-wide cap of 1/)
+})
+
 test('list, get, source, default and remove flows', async (t) => {
   const { app, adminToken } = await makeApp()
   t.after(() => app.close())

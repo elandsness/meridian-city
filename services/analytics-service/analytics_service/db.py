@@ -66,6 +66,17 @@ async def init_db() -> None:
                 ON analytics.kpi_snapshots (snapshot_at)
         """)
 
+        # FR-5.1/5.3: snapshots are per industry. Pre-Phase-2 rows keep NULL
+        # and drop out of every industry's history.
+        await conn.execute("""
+            ALTER TABLE analytics.kpi_snapshots
+                ADD COLUMN IF NOT EXISTS industry_id VARCHAR(64)
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_kpi_snapshots_industry_at
+                ON analytics.kpi_snapshots (industry_id, snapshot_at)
+        """)
+
     logger.info("analytics schema initialised")
 
 
@@ -79,17 +90,18 @@ async def safe_fetchval(conn, query: str, *args, default=0):
         return default
 
 
-async def save_kpi_snapshot(snapshot: dict) -> None:
-    """Persist a KPI snapshot row. Non-fatal if it fails."""
+async def save_kpi_snapshot(snapshot: dict, industry_id: str) -> None:
+    """Persist one industry's KPI snapshot row. Non-fatal if it fails."""
     try:
         pool = await get_pool()
         async with fault_agent.db_acquire(pool) as conn:
             await conn.execute("""
                 INSERT INTO analytics.kpi_snapshots
-                    (requests_today, requests_open, requests_resolved_today,
+                    (industry_id, requests_today, requests_open, requests_resolved_today,
                      incidents_open, iot_anomalies_24h, avg_resolution_hours)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
             """,
+                industry_id,
                 snapshot["requests_today"],
                 snapshot["requests_open"],
                 snapshot["requests_resolved_today"],
@@ -101,8 +113,10 @@ async def save_kpi_snapshot(snapshot: dict) -> None:
         logger.debug("kpi snapshot save failed (non-fatal): %s", exc)
 
 
-async def load_kpi_history(hours: int = 24) -> list[dict]:
-    """Return recent KPI snapshots from the DB (most recent first)."""
+async def load_kpi_history(hours: int = 24, industry_id: str | None = None) -> list[dict]:
+    """Return one industry's recent KPI snapshots (most recent first)."""
+    if not industry_id:
+        return []
     try:
         pool = await get_pool()
         async with fault_agent.db_acquire(pool) as conn:
@@ -110,10 +124,11 @@ async def load_kpi_history(hours: int = 24) -> list[dict]:
                 SELECT snapshot_at, requests_today, requests_open, requests_resolved_today,
                        incidents_open, iot_anomalies_24h, avg_resolution_hours
                 FROM analytics.kpi_snapshots
-                WHERE snapshot_at >= NOW() - ($1 || ' hours')::INTERVAL
+                WHERE industry_id = $2
+                  AND snapshot_at >= NOW() - ($1 || ' hours')::INTERVAL
                 ORDER BY snapshot_at DESC
                 LIMIT 288
-            """, str(hours))
+            """, str(hours), industry_id)
             return [dict(r) for r in rows]
     except Exception as exc:
         logger.debug("kpi history load failed (non-fatal): %s", exc)

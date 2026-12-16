@@ -39,13 +39,10 @@ public class IndustryPurgeController {
     // R1(b): the per-install internal purge secret (deploy.sh-generated Secret,
     // Helm-injected). Fail closed: unset secret => every purge is rejected.
     private final String internalSecret;
-    private final String defaultIndustryId;
 
     public IndustryPurgeController(JdbcTemplate jdbc,
-            @org.springframework.beans.factory.annotation.Value("${INDUSTRY_ID:}") String defaultIndustryId,
             @org.springframework.beans.factory.annotation.Value("${meridian.internal-secret:}") String internalSecret) {
         this.jdbc = jdbc;
-        this.defaultIndustryId = defaultIndustryId;
         this.internalSecret = internalSecret;
     }
 
@@ -62,11 +59,13 @@ public class IndustryPurgeController {
         if (industryId == null || !INDUSTRY_ID.matcher(industryId).matches()) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid industry id"));
         }
-        if ("global".equals(industryId) || industryId.equals(defaultIndustryId)) {
-            // FR-5.11/AC-6: the install-time default industry and the global
-            // namespace are not purgeable -- removing the baseline would brick
-            // every untagged write path.
-            return ResponseEntity.badRequest().body(Map.of("error", "default/global industry cannot be purged"));
+        if ("global".equals(industryId)) {
+            // FR-5.11: 'global' is the shared customer pool, never an industry.
+            // The install-time industry IS purgeable: once the admin makes another
+            // config the default (FR-1.9) it can be removed like any other, and
+            // demo-control refuses to remove whichever config is the runtime
+            // default (FR-1.12) -- so that guard lives there, not here.
+            return ResponseEntity.badRequest().body(Map.of("error", "global cannot be purged"));
         }
         Map<String, Object> deleted = new LinkedHashMap<>();
         long total = 0;

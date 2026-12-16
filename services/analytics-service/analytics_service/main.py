@@ -24,9 +24,10 @@ import sys
 import uvicorn
 from pythonjsonlogger import jsonlogger
 
-from .api import app, set_snapshot_cache
+from .api import app, replace_snapshot_cache
 from .db import close as close_db, init_db
-from .industry_context import IndustryLogFilter
+from .industry_configs import active_industries
+from .industry_context import IndustryLogFilter, industry_context
 from .kpis import compute_kpis
 from .otel import init_otel
 
@@ -74,21 +75,38 @@ except Exception as exc:
 _snapshot_task: asyncio.Task | None = None
 
 
-async def _snapshot_loop() -> None:
-    """Compute and cache KPIs every SNAPSHOT_INTERVAL_SECONDS. Non-fatal."""
-    while True:
+async def snapshot_all_industries(persist: bool = True) -> dict[str, dict]:
+    """One KPI snapshot per loaded industry, each computed inside its own
+    industry context so every query is scoped (FR-5.3). Replaces the cache
+    wholesale, so removed industries drop out. Per-industry failures are
+    non-fatal and leave that industry to be computed on demand."""
+    from .db import save_kpi_snapshot
+    snapshots: dict[str, dict] = {}
+    for industry_id in active_industries():
         try:
-            snapshot = await compute_kpis()
-            set_snapshot_cache(snapshot)
-
-            from .db import save_kpi_snapshot
-            await save_kpi_snapshot(snapshot)
-
-            logger.debug("kpi snapshot stored", extra=snapshot)
+            with industry_context(industry_id):
+                snapshot = await compute_kpis()
+                if persist:
+                    await save_kpi_snapshot(snapshot, industry_id)
+                logger.debug("kpi snapshot stored", extra=snapshot)
+            snapshots[industry_id] = snapshot
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("kpi snapshot failed (non-fatal): %s", exc)
+            logger.warning("kpi snapshot failed for %s (non-fatal): %s", industry_id, exc)
+    replace_snapshot_cache(snapshots)
+    return snapshots
+
+
+async def _snapshot_loop() -> None:
+    """Compute and cache per-industry KPIs every SNAPSHOT_INTERVAL_SECONDS. Non-fatal."""
+    while True:
+        try:
+            await snapshot_all_industries()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("kpi snapshot sweep failed (non-fatal): %s", exc)
 
         await asyncio.sleep(SNAPSHOT_INTERVAL_SECONDS)
 
@@ -109,9 +127,9 @@ async def startup() -> None:
         logger.warning("DB init failed (non-fatal, retrying on first request): %s", exc)
 
     # Initial snapshot (synchronous, so /kpis is ready immediately)
+    # (not persisted -- the loop's first pass stores it)
     try:
-        snapshot = await compute_kpis()
-        set_snapshot_cache(snapshot)
+        await snapshot_all_industries(persist=False)
     except Exception as exc:
         logger.warning("initial KPI snapshot failed: %s", exc)
 
