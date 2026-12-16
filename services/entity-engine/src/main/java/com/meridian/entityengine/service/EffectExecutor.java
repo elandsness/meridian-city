@@ -194,7 +194,7 @@ public class EffectExecutor {
         if (target != null && target.startsWith("link.")) {
             String refField = target.substring("link.".length());
             String linkedId = source.getLink(refField);
-            return linkedId == null ? null : repository.findById(linkedId).orElse(null);
+            return linkedId == null ? null : repository.findByIdAndIndustryId(linkedId, source.getIndustryId()).orElse(null);
         }
         return null;
     }

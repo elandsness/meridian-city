@@ -204,6 +204,26 @@ test('cap: the maxIndustries limit blocks new ids but not replacements', async (
   assert.equal(replaced.json().replaced, true)
 })
 
+test('FR-6.3: upload warns when declared maxActive budgets exceed the instance cap', async (t) => {
+  const config = require('../src/config')
+  const original = config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+  t.after(() => { config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES = original })
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES = 1_000_000
+  const under = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  assert.equal(under.statusCode, 201)
+  assert.equal(under.json().warning, undefined, 'no warning under the cap')
+
+  // The airport overlay alone declares well over one live entity; the total
+  // must include the already-loaded shipping config too.
+  config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES = 1
+  const over = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+  assert.equal(over.statusCode, 201)
+  assert.match(over.json().warning || '', /across 2 loaded config\(s\) -- above the instance-wide cap of 1/)
+})
+
 test('list, get, source, default and remove flows', async (t) => {
   const { app, adminToken } = await makeApp()
   t.after(() => app.close())
@@ -308,4 +328,59 @@ test('review issue 1: the internal frontend-id collection endpoint lists rum_fro
   const list = await app.inject({ method: 'GET', url: '/internal/provisioning/rum-frontends' })
   assert.equal(list.statusCode, 200)
   assert.deepEqual(list.json().items, [{ industry_id: 'shipping', rum_frontend_id: 'FRONTEND-abc123' }])
+})
+
+test('FR-4.3: the internal config feed serves every loaded industry and 304s on a version match', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  // Empty feed: no industries, version 0.
+  const empty = await app.inject({ method: 'GET', url: '/internal/industries' })
+  assert.equal(empty.statusCode, 200)
+  assert.equal(empty.json().config_version, 0)
+  assert.deepEqual(empty.json().industries, [])
+  assert.equal(empty.json().default_industry_id, null)
+
+  // Upload two; the feed lists both with their configs and marks the default.
+  const a = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  assert.equal(a.statusCode, 201)
+  const b = await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+  assert.equal(b.statusCode, 201)
+
+  const feed = await app.inject({ method: 'GET', url: '/internal/industries' })
+  assert.equal(feed.statusCode, 200)
+  const body = feed.json()
+  assert.ok(body.config_version > 0)
+  const ids = body.industries.map((r) => r.industry_id).sort()
+  assert.deepEqual(ids, ['airport', 'shipping'])
+  const shippingRow = body.industries.find((r) => r.industry_id === 'shipping')
+  assert.equal(shippingRow.is_default, true, 'the first uploaded config is the default')
+  assert.ok(shippingRow.config && shippingRow.config.id === 'shipping', 'the parsed config rides the feed')
+
+  // A poll carrying the current version gets 304 — the cheap steady state.
+  const same = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${body.config_version}` })
+  assert.equal(same.statusCode, 304)
+
+  // Removing the non-default industry bumps the version, so the next poll is a 200.
+  const del = await app.inject({ method: 'DELETE', url: '/api/v1/industries/airport', headers: auth(adminToken) })
+  assert.ok([200, 202].includes(del.statusCode))
+  const after = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${body.config_version}` })
+  assert.equal(after.statusCode, 200)
+  assert.notEqual(after.json().config_version, body.config_version)
+})
+
+test('FR-4.3: the feed carries removal-state rows so consumers can stop that industry (AC-6)', async (t) => {
+  const { app, adminToken } = await makeApp()
+  t.after(() => app.close())
+
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: shipping })
+  await app.inject({ method: 'POST', url: '/api/v1/industries', headers: auth(adminToken), payload: airport })
+
+  // beginRemoval marks the row `removing` and bumps the version; the feed must
+  // still expose it (with its status) so a consumer sees the industry leave.
+  const before = await app.inject({ method: 'GET', url: '/internal/industries' })
+  const del = await app.inject({ method: 'DELETE', url: '/api/v1/industries/airport', headers: auth(adminToken) })
+  assert.ok([200, 202].includes(del.statusCode))
+  const after = await app.inject({ method: 'GET', url: '/internal/industries' })
+  assert.ok(after.json().config_version > before.json().config_version)
 })

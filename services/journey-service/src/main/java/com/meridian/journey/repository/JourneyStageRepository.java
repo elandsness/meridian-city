@@ -10,7 +10,7 @@ import java.util.Optional;
 @Repository
 public interface JourneyStageRepository extends JpaRepository<JourneyStage, String> {
 
-    List<JourneyStage> findByJourneyIdOrderByStageOrderAsc(String journeyId);
+    List<JourneyStage> findByIndustryIdAndJourneyIdOrderByStageOrderAsc(String industryId, String journeyId);
 
-    Optional<JourneyStage> findByJourneyIdAndExitedAtIsNullOrderByStageOrderDesc(String journeyId);
+    Optional<JourneyStage> findByIndustryIdAndJourneyIdAndExitedAtIsNullOrderByStageOrderDesc(String industryId, String journeyId);
 }

@@ -27,6 +27,8 @@ spring:
         default_schema: entities
         dialect: org.hibernate.dialect.PostgreSQLDialect
   flyway:
+    placeholders:
+      industryid: "${INDUSTRY_ID:city}"
     enabled: true
     schemas: entities
     locations: classpath:db/migration
@@ -37,6 +39,10 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        # FR-3.3: stamp every produced record with the request industry.
+        # Bracket notation keeps the dotted key flat for the Map binder (plain form nests it).
+        "[interceptor.classes]": com.meridian.industry.IndustryProducerInterceptor
     consumer:
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
@@ -62,6 +68,10 @@ entity-engine:
   # `industry.entities` by a future Helm ConfigMap, mirroring industry-configmap.yaml).
   # Falls back to a local dev fixture so the service is runnable without a mount.
   config-path: ${ENTITY_CONFIG_PATH:classpath:dev-entity-config.json}
+  # FR-4.3: demo-control-api base URL for the industry config feed (polls
+  # <url>/internal/industries every 10 s). Empty = file-only mode (the
+  # pre-Phase-2 single-industry behaviour). Helm sets DEMO_CONTROL_URL.
+  demo-control-url: ${DEMO_CONTROL_URL:}
   # This instance's role (e.g. "customer", "ops"), matched case-insensitively against
   # each entity's `domain` in the entity-config. Empty/unset = own every entity type
   # found in the config (used for the Stage 2 synthetic proof and the disabled legacy
@@ -80,3 +90,7 @@ entity-engine:
     # The industry-agnostic lifecycle topic notify states publish to. Helm sets
     # KAFKA_TOPIC_ENTITY_EVENTS from kafka.topics.entityEvents.name.
     entity-events-topic: ${KAFKA_TOPIC_ENTITY_EVENTS:entity.events}
+
+# FR-5.3 scoping default: the install-time industry (Helm injects INDUSTRY_ID).
+industry:
+  id: ${INDUSTRY_ID:city}

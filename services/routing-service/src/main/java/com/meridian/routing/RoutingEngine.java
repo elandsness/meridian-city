@@ -1,6 +1,7 @@
 package com.meridian.routing;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.meridian.industry.IndustryContext;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -38,21 +39,30 @@ public class RoutingEngine {
 
     private final Map<String, String> routing;
     private final String defaultDepartment;
+    private final RoutingIndustryFeed industryFeed;
 
     public RoutingEngine(
         @Value("${ROUTING_MAP:}") String routingJson,
-        @Value("${ROUTING_DEFAULT_DEPARTMENT:General Services}") String defaultDept
+        @Value("${ROUTING_DEFAULT_DEPARTMENT:General Services}") String defaultDept,
+        RoutingIndustryFeed industryFeed
     ) {
         this.defaultDepartment = (defaultDept == null || defaultDept.isBlank())
             ? DEFAULT_DEPARTMENT
             : defaultDept;
         Map<String, String> parsed = parseRouting(routingJson);
         this.routing = parsed.isEmpty() ? lowerKeys(CITY_ROUTING) : parsed;
+        this.industryFeed = industryFeed;
     }
 
     public String assignDepartment(String category) {
         if (category == null) {
             return defaultDepartment;
+        }
+        // FR-4.3: an uploaded industry may carry its own routing map; the request's
+        // industry decides which one applies (empty = env/built-in fallback).
+        Map<String, String> industryRouting = industryFeed.routingFor(IndustryContext.currentOrConfigured());
+        if (!industryRouting.isEmpty()) {
+            return industryRouting.getOrDefault(category.toLowerCase(), defaultDepartment);
         }
         return routing.getOrDefault(category.toLowerCase(), defaultDepartment);
     }

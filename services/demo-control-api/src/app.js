@@ -35,9 +35,10 @@ const jwtPlugin           = require('@fastify/jwt')
 const { createFailureSystem } = require('./failures')
 const { createPgAdminStore } = require('./admin/store')
 const { createPgIndustriesStore } = require('./industries/store')
+const { createPurgeQueue, createPgPurgeBackend, createSeedQueue, createPgSeedBackend } = require('./industries/purge-queue')
 const { createProvisioningLauncher } = require('./provisioning/jobs')
 
-async function build ({ failures, adminStore, industriesStore, provisioningLauncher } = {}) {
+async function build ({ failures, adminStore, industriesStore, provisioningLauncher, purgeQueue, seedQueue } = {}) {
   const app = fastify({
     logger: {
       level: process.env.LOG_LEVEL || 'info',
@@ -92,6 +93,15 @@ async function build ({ failures, adminStore, industriesStore, provisioningLaunc
   if (provisioningLauncher) {
     app.decorate('provisioningLauncher', provisioningLauncher)
   }
+
+  // FR-5.6 (R3): the purge retry queue. Tests inject their own (memory
+  // backend); start() wires the durable PG-backed one and runs the sweep.
+  const pq = purgeQueue || createPurgeQueue({ logger: app.log })
+  app.decorate('purgeQueue', pq)
+  // FR-5.6 (OPTION A): the upload-seed retry queue -- same durability, no
+  // grace window (seeding is additive + idempotent per target service).
+  const sq = seedQueue || createSeedQueue({ logger: app.log })
+  app.decorate('seedQueue', sq)
   app.log.info({ failures: system.catalog.list().map((f) => ({ id: f.id, available: f.available })) }, 'failure catalog loaded')
 
   await app.register(healthRoutes)
@@ -111,6 +121,8 @@ async function build ({ failures, adminStore, industriesStore, provisioningLaunc
   app.addHook('onClose', async () => {
     system.orchestrator.shutdown()
     if (provisioningLauncher) provisioningLauncher.stop()
+    pq.stop()
+    sq.stop()
   })
 
   return app
@@ -122,8 +134,15 @@ async function start () {
     const adminStore = createPgAdminStore({ logger: console, initialPassword: config.ADMIN_INITIAL_PASSWORD })
     const industriesStore = createPgIndustriesStore({ logger: console, maxIndustries: config.MAX_INDUSTRIES })
     const provisioningLauncher = createProvisioningLauncher({ config, store: industriesStore, logger: console })
-    app = await build({ adminStore, industriesStore, provisioningLauncher })
+    // FR-5.6: durable purge queue -- survives restarts, sweeps until confirmed.
+    const purgeQueue = createPurgeQueue({ backend: createPgPurgeBackend(), logger: console })
+    // FR-5.6 OPTION A: durable seed queue -- upload-seeding retried until
+    // every data-owning service confirms its baseline rows.
+    const seedQueue = createSeedQueue({ backend: createPgSeedBackend(), logger: console })
+    app = await build({ adminStore, industriesStore, provisioningLauncher, purgeQueue, seedQueue })
     app.failures.orchestrator.startReconcileLoop()
+    purgeQueue.start()
+    seedQueue.start()
     await app.listen({ port: config.PORT, host: '0.0.0.0' })
     app.log.info(`Demo Control API running on port ${config.PORT}`)
   } catch (err) {

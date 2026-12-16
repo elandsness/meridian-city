@@ -4,8 +4,9 @@ const { request: undiciRequest } = require('undici')
 const { v4: uuidv4 } = require('uuid')
 
 class RouteResolver {
-  constructor(config) {
+  constructor(config, industryRegistry) {
     this.config = config;
+    this.industryRegistry = industryRegistry || null;
     
     this.systemRoutes = [
       {
@@ -111,6 +112,28 @@ class RouteResolver {
         serviceName: 'notification-service',
         requiresAuth: false,
       },
+      {
+        // FR-7.1: public industry discovery — GET /api/v1/industries (the
+        // loaded picker) and GET /api/v1/industries/{id}/config. Served
+        // locally from the registry snapshot: no upstream, no auth. A
+        // first-class table entry like every other route; the handler
+        // dispatches on `local`. The write surface stays behind the
+        // admin-gated demo-control entry above.
+        prefix: '/api/v1/industries',
+        target: null,
+        local: 'publicIndustries',
+        serviceName: 'api-gateway',
+        requiresAuth: false,
+      },
+      {
+        // Industry theme assets (hero images, logos, map backgrounds). Plan
+        // §14: demo-control-api owns "asset fetch and serving" — forwarded
+        // there like every other upstream path.
+        prefix: '/industry-assets',
+        target: config.DEMO_CONTROL_API_URL,
+        serviceName: 'demo-control',
+        requiresAuth: false,
+      },
     ]
 
     this.domainMap = {
@@ -121,7 +144,7 @@ class RouteResolver {
     }
   }
 
-  resolve(path) {
+  resolve(path, industryId) {
     const systemMatch = this.systemRoutes.find(r => path.startsWith(r.prefix));
     if (systemMatch) return systemMatch;
 
@@ -138,8 +161,17 @@ class RouteResolver {
       }
     }
 
-    if (entityType && this.config.industryConfig?.entities?.[entityType]) {
-      const entityDef = this.config.industryConfig.entities[entityType];
+    // FR-5.4: the owning service is resolved by (industry_id, entity_type) →
+    // domain — two industries can use the same entity type name with
+    // different owners. The request's industry config comes from the runtime
+    // registry; the deploy-time ConfigMap config is the fallback for the
+    // degenerate state where nothing is loaded yet.
+    const entities = (industryId && this.industryRegistry)
+      ? this.industryRegistry.entitiesFor(industryId)
+      : (this.config.industryConfig?.entities || {});
+
+    if (entityType && entities[entityType]) {
+      const entityDef = entities[entityType];
       const domain = entityDef.domain;
       const targetKey = this.domainMap[domain];
       const target = this.config[targetKey];
@@ -165,7 +197,7 @@ class RouteResolver {
   }
 }
 
-function buildUpstreamHeaders (originalHeaders, requestId) {
+function buildUpstreamHeaders (originalHeaders, requestId, industryId) {
   const headers = Object.assign({}, originalHeaders)
   delete headers['host']
   delete headers['connection']
@@ -174,42 +206,57 @@ function buildUpstreamHeaders (originalHeaders, requestId) {
   headers['connection'] = 'close'
   headers['x-request-id'] = requestId
   headers['x-meridian-gateway'] = 'true'
+  // FR-3.2: the gateway normalizes the industry — a request that arrived
+  // without the header carries the default industry upstream, so every
+  // downstream service sees one consistent X-Meridian-Industry value.
+  if (industryId) headers['x-meridian-industry'] = industryId
   return headers
 }
 
 async function proxyRoutes (fastify, opts) {
   const config = opts.config
-  const resolver = new RouteResolver(config)
+  const resolver = new RouteResolver(config, opts.industryRegistry || null)
 
-  fastify.route({
-    method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
-    url: '/api/v1/*',
-    preHandler: async (request, reply) => {
-      const path = request.url.split('?')[0]
-      const route = resolver.resolve(path)
-      if (!route || !route.requiresAuth) return
+  const preHandler = async (request, reply) => {
+    const path = request.url.split('?')[0]
+    const route = resolver.resolve(path, request.meridianIndustry)
+    if (!route || !route.requiresAuth) return
 
-      if (route.allowApiKey && config.DEMO_API_KEY && request.headers['x-demo-api-key'] === config.DEMO_API_KEY &&
-          (!route.apiKeyPaths || route.apiKeyPaths.some((p) => path.startsWith(p)))) {
-        return
-      }
-      if (route.requiresRole) {
-        return fastify.requireRole(request, reply, route.requiresRole)
-      }
-      return fastify.authenticateOps(request, reply)
-    },
-    handler: async (request, reply) => {
-      const rawUrl = request.url
-      const path = rawUrl.split('?')[0]
-      const queryString = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : ''
+    if (route.allowApiKey && config.DEMO_API_KEY && request.headers['x-demo-api-key'] === config.DEMO_API_KEY &&
+        (!route.apiKeyPaths || route.apiKeyPaths.some((p) => path.startsWith(p)))) {
+      return
+    }
+    if (route.requiresRole) {
+      return fastify.requireRole(request, reply, route.requiresRole)
+    }
+    return fastify.authenticateOps(request, reply)
+  }
 
-      const route = resolver.resolve(path)
+  const handler = async (request, reply) => {
+    const rawUrl = request.url
+    const path = rawUrl.split('?')[0]
 
-      if (!route) {
-        return reply.code(404).send({ error: 'No upstream route configured for this path' })
-      }
+    // R1(b): the gateway is the cluster's front door -- reject path traversal
+    // (raw '..' segments would otherwise be forwarded upstream verbatim) and
+    // never route /internal/* (in-cluster callers only, NetworkPolicy).
+    if (path.includes('..') || path.startsWith('/internal')) {
+      return reply.code(400).send({ error: 'invalid path' })
+    }
+    const queryString = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : ''
 
-      let upstreamPath
+    const route = resolver.resolve(path, request.meridianIndustry)
+
+    if (!route) {
+      return reply.code(404).send({ error: 'No upstream route configured for this path' })
+    }
+
+    // FR-7.1: the public industry routes are served locally from the registry
+    // snapshot -- first-class table entries with no upstream of their own.
+    if (route.local === 'publicIndustries') {
+      return servePublicIndustries(request, reply, resolver)
+    }
+
+    let upstreamPath
       if (route.rewritePrefix !== undefined) {
         const remainder = path.slice(route.prefix.length)
         upstreamPath = route.rewritePrefix + remainder
@@ -221,11 +268,11 @@ async function proxyRoutes (fastify, opts) {
       const requestId = uuidv4()
 
       request.log.info(
-        { method: request.method, targetUrl, requestId, service: route.serviceName },
+        { method: request.method, targetUrl, requestId, service: route.serviceName, industry: request.meridianIndustry },
         'proxying request'
       )
 
-      const upstreamHeaders = buildUpstreamHeaders(request.headers, requestId)
+      const upstreamHeaders = buildUpstreamHeaders(request.headers, requestId, request.meridianIndustry)
 
       const methodsWithBody = ['POST', 'PUT', 'PATCH']
       const sendBody = methodsWithBody.includes(request.method.toUpperCase())
@@ -266,8 +313,79 @@ async function proxyRoutes (fastify, opts) {
           service: route.serviceName,
         })
       }
-    },
+  }
+
+  fastify.route({
+    method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
+    url: '/api/v1/*',
+    preHandler,
+    handler,
   })
+  // Plan §14: /industry-assets/ is a first-class gateway path. It does not
+  // match the /api/v1/* wildcard, so it gets the same resolver-driven
+  // preHandler/handler; the table entry forwards to demo-control-api, which
+  // owns "asset fetch and serving" (until that lands there, its 404 passes
+  // through unchanged).
+  fastify.route({ method: ['GET', 'HEAD'], url: '/industry-assets', preHandler, handler })
+  fastify.route({ method: ['GET', 'HEAD'], url: '/industry-assets/*', preHandler, handler })
+}
+
+/**
+ * FR-7.1: GET /api/v1/industries (the loaded picker) and
+ * GET /api/v1/industries/{id}/config — served locally from the registry
+ * snapshot. Read-only by design: any other method is a 405; the write
+ * surface stays behind the admin-gated demo-control routes.
+ */
+function servePublicIndustries (request, reply, resolver) {
+  const method = request.method.toUpperCase()
+  if (method !== 'GET' && method !== 'HEAD') {
+    return reply.code(405).send({
+      error: 'Method Not Allowed',
+      message: 'The public industry routes are read-only — manage configs under /api/v1/demo-control/industries',
+    })
+  }
+  const registry = resolver.industryRegistry
+  if (!registry) {
+    return reply.code(503).send({ error: 'Industry registry unavailable' })
+  }
+  const rest = request.url.split('?')[0].slice('/api/v1/industries'.length)
+  if (rest === '' || rest === '/') {
+    const snap = registry.snapshot()
+    const items = registry.loadedIds().map((id) => ({
+      industry_id: id,
+      is_default: id === snap.defaultId,
+    }))
+    return reply.code(200).send({ items, config_version: snap.version })
+  }
+  const m = rest.match(/^\/([^/]+)\/config$/)
+  if (m) {
+    const id = decodeURIComponent(m[1])
+    if (!registry.isLoaded(id)) {
+      return reply.code(404).send({
+        error: 'Unknown industry',
+        message: `Industry "${id}" is not loaded on this instance — pick one from GET /api/v1/industries`,
+      })
+    }
+    return reply.code(200).send(browserSafeConfig(registry.configFor(id) || {}))
+  }
+  return reply.code(404).send({
+    error: 'Unknown path',
+    message: 'Public industry routes: GET /api/v1/industries or GET /api/v1/industries/{id}/config',
+  })
+}
+
+/**
+ * Browser-safe projection of an uploaded industry config: the same keys the
+ * industry-configmap ConfigMap omits from config.json — data, routing and
+ * dynatrace are backend-only mechanism config (helm/templates/industry-configmap.yaml).
+ * Shallow copy: the registry snapshot is immutable and shared.
+ */
+function browserSafeConfig (config) {
+  const out = Object.assign({}, config)
+  delete out.data
+  delete out.routing
+  delete out.dynatrace
+  return out
 }
 
 module.exports = proxyRoutes

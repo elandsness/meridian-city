@@ -15,6 +15,17 @@ public class JourneyConfig {
     @Id
     private String id;
 
+    /** FR-5.1/FR-5.3: the industry this row belongs to (install default at minimum). */
+    @Column(name = "industry_id", nullable = false)
+    private String industryId;
+
+    @jakarta.persistence.PrePersist
+    void stampIndustry() {
+        if (industryId == null || industryId.isEmpty()) {
+            industryId = com.meridian.industry.IndustryContext.currentOrConfigured();
+        }
+    }
+
     @Column(name = "entity_type")
     private String entityType;
 
@@ -62,7 +73,7 @@ public class JourneyConfig {
     public static JourneyConfig create(String entityType, String name, String stages,
                                        String transitions) {
         JourneyConfig cfg = new JourneyConfig();
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         cfg.setId("jcfg-" + shortId);
         cfg.setEntityType(entityType);
         cfg.setName(name);

@@ -50,9 +50,13 @@ function rpmToMs(rpm) {
 }
 
 function effectiveRpm() {
-  return _state.burst_active
+  // FR-6.4: REQUESTS_PER_MINUTE is the per-industry pool size -- total demand
+  // scales with the loaded industry count (round-robin across industry groups
+  // gives each industry its configured rate while total demand stays under cap).
+  const base = _state.burst_active
     ? _state.rpm_normal * 10
     : _state.rpm_normal
+  return base * Math.max(1, journeys.activeIndustryCount())
 }
 
 // ---------------------------------------------------------------------------
@@ -78,14 +82,14 @@ async function _runOne() {
     if (result?.skipped) {
       // Benign: type at its maxActive cap, or a required link target not there yet.
       _state.journeys_skipped++
-      console.log(`[runner] – ${journey.name} skipped: ${result.skipped}`)
+      console.log(`[runner] – ${journey.name} industry=${journey.industry || '-'} skipped: ${result.skipped}`)
       return
     }
     _state.journeys_completed++
-    console.log(`[runner] ✓ ${journey.name}  completed=${_state.journeys_completed}  failed=${_state.journeys_failed}`)
+    console.log(`[runner] ✓ ${journey.name} industry=${journey.industry || '-'}  completed=${_state.journeys_completed}  failed=${_state.journeys_failed}`)
   } catch (err) {
     _state.journeys_failed++
-    console.warn(`[runner] ✗ ${journey.name}: ${err.message}`)
+    console.warn(`[runner] ✗ ${journey.name} industry=${journey.industry || '-'}: ${err.message}`)
   }
 }
 

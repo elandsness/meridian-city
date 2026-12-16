@@ -21,6 +21,8 @@ spring:
         default_schema: transaction
         dialect: org.hibernate.dialect.PostgreSQLDialect
   flyway:
+    placeholders:
+      industryid: "${INDUSTRY_ID:city}"
     enabled: true
     schemas: transaction
     locations: classpath:db/migration
@@ -29,10 +31,11 @@ spring:
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
+      properties:
+        "[interceptor.classes]": com.meridian.industry.IndustryProducerInterceptor
+        spring.json.add.type.headers: false
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
-      properties:
-        spring.json.add.type.headers: false
     consumer:
       group-id: transaction-service-group
       auto-offset-reset: earliest
@@ -83,3 +86,7 @@ meridian:
       order: "order"
       bill: "bill"
       identity: "identity"
+
+# FR-5.3 scoping default: the install-time industry (Helm injects INDUSTRY_ID).
+industry:
+  id: ${INDUSTRY_ID:city}

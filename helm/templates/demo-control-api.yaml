@@ -52,6 +52,17 @@ spec:
                 secretKeyRef:
                   name: {{ include "meridian.jwtSecretName" . }}
                   key: {{ include "meridian.jwtSecretKey" . }}
+            # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
+            # never in Helm values/release history). Sent as
+            # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
+            - name: MERIDIAN_INTERNAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.jwtSecretName" . }}
+                  key: internal-purge-secret
+            # FR-6.3: instance-wide budget mirror (entity-engine enforces).
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
             - name: ADMIN_INITIAL_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -106,6 +117,10 @@ spec:
               value: "http://customer-entity-service:8094"
             - name: OPS_ENTITY_SERVICE_URL
               value: "http://ops-entity-service:8094"
+            - name: TRANSACTION_SERVICE_URL
+              value: "http://transaction-service:8090"
+            - name: WORKFLOW_SERVICE_URL
+              value: "http://workflow-service:8083"
             {{- include "meridian.commonEnv" (dict "context" $) | nindent 12 }}
           livenessProbe:
             httpGet:

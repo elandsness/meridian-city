@@ -71,6 +71,9 @@ spec:
             # non-city industry fully override the persona and contact line.
             - name: ASSISTANT_NAME
               value: {{ .Values.industry.company.assistant.name | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: COMPANY_NAME
               value: {{ .Values.industry.company.name | quote }}
             {{- with .Values.industry.company.assistant.systemPrompt }}

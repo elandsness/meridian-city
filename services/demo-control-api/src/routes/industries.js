@@ -15,6 +15,18 @@
  */
 
 const { errors: storeErrors, STATUS, isRemovalState } = require('../industries/store')
+const config = require('../config')
+
+/** FR-6.3: total declared generator budget (sum of per-type maxActive). */
+function declaredMaxActiveTotal (record) {
+  const cfg = record && record.config
+  const entities = cfg && cfg.entities
+  if (!entities || typeof entities !== 'object') return 0
+  return Object.values(entities).reduce((sum, def) => {
+    const maxActive = def && def.generator && def.generator.maxActive
+    return sum + (Number(maxActive) || 0)
+  }, 0)
+}
 
 // FR-2.8: the Helm bootstrap hook's self-signed upload token (see requireAdmin).
 const BOOTSTRAP_PURPOSE = 'helm-bootstrap'
@@ -115,10 +127,31 @@ async function industriesRoutes (fastify) {
     if (!payload) return
     try {
       const summary = await store.upload({ sourceYaml: extractYaml(request), uploadedBy: payload.sub || null })
+      // FR-5.6: a re-upload reclaims the row (e.g. after removal_failed) --
+      // drop any stale pending purge so it cannot wipe the new config's rows.
+      await fastify.purgeQueue.clear(summary.industry_id)
+      // FR-5.6 OPTION A: upload-seeding -- each data-owning service creates
+      // its baseline rows for this industry (idempotent; re-seeding never
+      // duplicates). The durable seed queue retries until every target
+      // confirms, surviving demo-control restarts.
+      await fastify.seedQueue.enqueue(summary.industry_id)
       if (fastify.provisioningLauncher) {
         fastify.provisioningLauncher.triggerProvision(summary.industry_id)
       }
-      return reply.code(summary.replaced ? 200 : 201).send(summary)
+      const body = { ...summary }
+      // FR-6.3: warn at upload when the declared per-type generator budgets
+      // across all loaded configs would exceed the instance-wide cap.
+      const cap = config.DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+      if (cap > 0) {
+        // store.list() returns summaries without the config; the feed carries
+        // each row's full config. Industries being removed don't count.
+        const loaded = (await store.feed()).industries.filter((r) => !isRemovalState(r.status))
+        const declared = loaded.reduce((sum, r) => sum + declaredMaxActiveTotal(r), 0)
+        if (declared > cap) {
+          body.warning = `Declared generator budgets total ${declared} maxActive entities across ${loaded.length} loaded config(s) -- above the instance-wide cap of ${cap} (demoConfig.maxActiveEntities). Generation pauses at the cap.`
+        }
+      }
+      return reply.code(summary.replaced ? 200 : 201).send(body)
     } catch (err) {
       return mapStoreError(reply, err)
     }
@@ -186,13 +219,51 @@ async function industriesRoutes (fastify) {
     const launcher = fastify.provisioningLauncher
     try {
       if (!launcher || !launcher.enabled) {
-        return reply.code(200).send(await store.remove(id))
+        const removed = await store.remove(id)
+        // FR-5.6: enqueue the purge -- the queue retries until every schema
+        // service confirms; the grace window orders it after generation stops.
+        await fastify.purgeQueue.enqueue(id)
+        return reply.code(200).send(removed)
       }
       const result = await store.beginRemoval(id)
+      // FR-5.6: enqueue at removal start; the grace period (PURGE_GRACE_MS)
+      // guarantees the first purge attempt lands after the feed has stopped
+      // generation for this industry -- no orphan rows.
+      await fastify.purgeQueue.enqueue(id)
       await launcher.triggerDelete(id, result.rum_frontend_id)
       return reply.code(202).send(result)
     } catch (err) {
       return mapStoreError(reply, err)
+    }
+  })
+
+  // R3 (FR-5.6): purge-queue visibility -- the retry-until-confirmed queue is
+  // admin-visible, not just log-visible. Pending entries mean a schema service
+  // has not confirmed the purge yet; the queue keeps retrying with backoff.
+  fastify.get('/api/v1/admin/purge-queue', async (request, reply) => {
+    const payload = await requireAdmin(request, reply)
+    if (!payload) return
+    try {
+      const items = await fastify.purgeQueue.list()
+      return reply.code(200).send({ items })
+    } catch (err) {
+      request.log.error({ event: 'purge_queue', err: err.message }, 'purge queue list failed')
+      return sendError(reply, 503, 'Purge queue unavailable — database not ready')
+    }
+  })
+
+  // FR-5.6 OPTION A: seed-queue visibility -- pending entries mean a schema
+  // service has not confirmed its baseline seeding yet; the queue keeps
+  // retrying with backoff until it does.
+  fastify.get('/api/v1/admin/seed-queue', async (request, reply) => {
+    const payload = await requireAdmin(request, reply)
+    if (!payload) return
+    try {
+      const items = await fastify.seedQueue.list()
+      return reply.code(200).send({ items })
+    } catch (err) {
+      request.log.error({ event: 'seed_queue', err: err.message }, 'seed queue list failed')
+      return sendError(reply, 503, 'Seed queue unavailable — database not ready')
     }
   })
 
@@ -212,9 +283,12 @@ async function industriesRoutes (fastify) {
       }
       if (record.status === STATUS.REMOVAL_FAILED) {
         if (!launcher || !launcher.enabled) {
-          return reply.code(200).send(await store.remove(id))
+          const removed = await store.remove(id)
+          await fastify.purgeQueue.enqueue(id)
+          return reply.code(200).send(removed)
         }
         const result = await store.beginRemoval(id)
+        await fastify.purgeQueue.enqueue(id)
         const started = await launcher.triggerDelete(id, result.rum_frontend_id)
         return reply.code(202).send({ industry_id: id, removing: !!started })
       }
@@ -242,6 +316,25 @@ async function industriesRoutes (fastify) {
         .filter((r) => r.rum_frontend_id)
         .map((r) => ({ industry_id: r.industry_id, rum_frontend_id: r.rum_frontend_id }))
       return reply.code(200).send({ items })
+    } catch (err) {
+      return mapStoreError(reply, err)
+    }
+  })
+
+  // FR-4.3: the runtime config feed — every consumer polls this
+  // (GET /internal/industries?since_version=). In-cluster callers only
+  // (NetworkPolicy); never gateway-proxied — /internal/* is not in the
+  // gateway route table. No credentials: same trust model as the other
+  // /internal routes. `since_version` matching the current config_version
+  // answers 304 so a 10 s poll is nearly free.
+  fastify.get('/internal/industries', async (request, reply) => {
+    try {
+      const feed = await store.feed()
+      const since = request.query.since_version
+      if (since !== undefined && String(feed.config_version) === String(since)) {
+        return reply.code(304).send()
+      }
+      return reply.code(200).send(feed)
     } catch (err) {
       return mapStoreError(reply, err)
     }

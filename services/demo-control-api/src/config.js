@@ -12,12 +12,26 @@ module.exports = {
   // deploy.sh creates). demo-control-api verifies admin JWTs with the same
   // secret the gateway signs with. Empty => the admin password route 503s.
   JWT_SECRET: process.env.JWT_SECRET || '',
+  // R1(b): the per-install internal purge secret (same Secret the gateway
+  // signing key lives in; deploy.sh-generated). Sent as
+  // X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
+  INTERNAL_PURGE_SECRET: process.env.MERIDIAN_INTERNAL_SECRET || '',
+  // FR-6.3: instance-wide budget on total live generated entities (mirror of
+  // demoConfig.maxActiveEntities in Helm values; entity-engine enforces it).
+  DEMO_CONFIG_MAX_ACTIVE_ENTITIES: parseInt(process.env.DEMO_CONFIG_MAX_ACTIVE_ENTITIES || '1000', 10),
   // FR-9.2/FR-9.3: deploy.sh-generated initial admin password. Seeds the
   // demo_config.admin row on first start only; afterwards the database is
   // the source of truth (a changed password is never overwritten by this).
   ADMIN_INITIAL_PASSWORD: process.env.ADMIN_INITIAL_PASSWORD || '',
   // FR-1.4: cap on loaded industry configs (Helm demoConfig.maxIndustries).
   MAX_INDUSTRIES: parseInt(process.env.MAX_INDUSTRIES || '5', 10),
+
+  // FR-5.6 (R3): grace between marking an industry `removing` and the first
+  // purge attempt. Feed consumers stop generating within one poll (10 s default);
+  // the grace window (AC-6 bounds generation stop at 30 s) guarantees purge
+  // lands after generation has stopped, so no row can be created after the
+  // purge and orphaned.
+  PURGE_GRACE_MS: parseInt(process.env.PURGE_GRACE_MS || '30000', 10),
 
   // FR-2.4: provisioning Job launcher. In-cluster it authenticates with the
   // mounted ServiceAccount token; PROVISIONING_ENABLED=false (or no SA token,
@@ -48,4 +62,6 @@ module.exports = {
   JOURNEY_SERVICE_URL:      process.env.JOURNEY_SERVICE_URL      || 'http://localhost:8093',
   CUSTOMER_ENTITY_SERVICE_URL: process.env.CUSTOMER_ENTITY_SERVICE_URL || 'http://localhost:8094',
   OPS_ENTITY_SERVICE_URL:      process.env.OPS_ENTITY_SERVICE_URL      || 'http://localhost:8094',
+  TRANSACTION_SERVICE_URL:     process.env.TRANSACTION_SERVICE_URL     || 'http://localhost:8090',
+  WORKFLOW_SERVICE_URL:        process.env.WORKFLOW_SERVICE_URL        || 'http://localhost:8083',
 }

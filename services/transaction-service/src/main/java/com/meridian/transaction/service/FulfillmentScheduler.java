@@ -35,8 +35,9 @@ public class FulfillmentScheduler {
     @Scheduled(fixedDelay = 10_000)
     @Transactional
     public void advanceOrders() {
-        List<Order> due = orderRepository
-                .findByStatusNotAndNextTransitionAtLessThanEqual(OffsetDateTime.now());
+        // R2: every industry's due orders advance -- not just the configured
+        // default (a scheduler thread has no request MDC industry).
+        List<Order> due = orderRepository.findDueOrders(OffsetDateTime.now());
         for (Order order : due) {
             advance(order);
         }

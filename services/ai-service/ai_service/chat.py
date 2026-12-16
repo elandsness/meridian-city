@@ -111,6 +111,9 @@ class ChatService:
         _associate_session(session_id)
 
         with tracer.start_as_current_span("meridian.chat") as span:
+            # R2: GenAI spans carry the industry like every other span.
+            from .industry_context import current_industry as _current_industry
+            span.set_attribute("meridian.industry", _current_industry() or "")
             span.set_attribute("session.id", session_id)
             if request_id:
                 span.set_attribute("request.id", request_id)
@@ -184,13 +187,26 @@ class ChatService:
 
     async def _resolve_system_prompt(self) -> str:
         """
-        Dynamic Persona Resolution.
-        Fetch the system prompt from the configured runtime endpoint.
-        Falls back to generic parameters if fetch fails or is not configured.
+        Dynamic Persona Resolution (Phase 2, FR-4.3/4.7): the per-industry
+        prompt comes from the request's industry config block
+        (company.assistant.systemPrompt/.persona) via the demo-config feed /
+        boot seed. The legacy single-industry INDUSTRY_CONFIG_URL endpoint and
+        the generic env fallbacks remain as fallbacks.
         """
         name = os.getenv("ASSISTANT_NAME", "Assistant")
         company = os.getenv("COMPANY_NAME", "Meridian")
         phone = os.getenv("SUPPORT_PHONE", "1-555-GENERIC")
+
+        try:
+            from .industry_configs import config_for
+            from .industry_context import current_industry
+            cfg = config_for(current_industry()) or {}
+            assistant = (cfg.get("company") or {}).get("assistant") or {}
+            prompt = assistant.get("systemPrompt") or assistant.get("persona")
+            if prompt:
+                return prompt
+        except Exception as exc:
+            logger.debug("industry-config prompt lookup failed: %s", exc)
 
         if self._config_url:
             try:

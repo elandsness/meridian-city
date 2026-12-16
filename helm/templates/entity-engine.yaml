@@ -51,6 +51,22 @@ spec:
               mountPath: /etc/meridian/entity-config.json
               subPath: entity-config.json
           env:
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
+            # FR-6.3: instance-wide cap on total live generated entities.
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
+            # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
+            # never in Helm values/release history). Sent as
+            # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
+            - name: MERIDIAN_INTERNAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.jwtSecretName" . }}
+                  key: internal-purge-secret
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_SERVICE_NAME
               value: "customer-entity-service"
             - name: SPRING_DATASOURCE_URL
@@ -173,6 +189,22 @@ spec:
               mountPath: /etc/meridian/entity-config.json
               subPath: entity-config.json
           env:
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
+            # FR-6.3: instance-wide cap on total live generated entities.
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
+            # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
+            # never in Helm values/release history). Sent as
+            # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
+            - name: MERIDIAN_INTERNAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.jwtSecretName" . }}
+                  key: internal-purge-secret
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_SERVICE_NAME
               value: "ops-entity-service"
             - name: SPRING_DATASOURCE_URL
@@ -290,6 +322,22 @@ spec:
               mountPath: /etc/meridian/entity-config.json
               subPath: entity-config.json
           env:
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
+            # FR-6.3: instance-wide cap on total live generated entities.
+            - name: DEMO_CONFIG_MAX_ACTIVE_ENTITIES
+              value: {{ .Values.demoConfig.maxActiveEntities | default 1000 | quote }}
+            # R1(b): internal purge auth secret (per-install, deploy.sh-generated;
+            # never in Helm values/release history). Sent as
+            # X-Meridian-Internal-Secret on DELETE /internal/industries/{id}/purge.
+            - name: MERIDIAN_INTERNAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "meridian.jwtSecretName" . }}
+                  key: internal-purge-secret
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_SERVICE_NAME
               value: "entity-engine"
             - name: SPRING_DATASOURCE_URL

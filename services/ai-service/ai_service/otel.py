@@ -22,6 +22,58 @@ from opentelemetry import trace
 
 logger = logging.getLogger(__name__)
 
+
+class _IndustrySpanProcessor:
+    """Duck-typed OTel SpanProcessor: bare ``meridian.industry`` on EVERY span.
+
+    The auto-instrumented GenAI spans (gen_ai.* semantics) are child spans
+    created by OpenLLMetry's client instrumentation; span attributes do not
+    propagate parent -> child, and Traceloop association properties only
+    surface as prefixed ``traceloop.association_properties.*`` keys -- so
+    without this processor the GenAI spans would lack the attribute Segments
+    filter on (plan: "GenAI spans ... span attribute meridian.industry").
+
+    The OTel SDK invokes processors duck-typed (no isinstance check), so this
+    class needs no SDK import: it works with and without the SDK installed.
+    on_start runs synchronously in the span-creating task's context, so the
+    industry ContextVar read is exact. Spans started outside any industry
+    context are left untouched: meridian.industry is strictly a request
+    attribute (FR-3.4).
+    """
+
+    def on_start(self, span, parent_context=None):
+        from .industry_context import current_industry
+        industry = current_industry()
+        if industry:
+            span.set_attribute("meridian.industry", industry)
+
+    def on_end(self, span):
+        pass
+
+    def force_flush(self, timeout_millis=None):
+        return True
+
+    def shutdown(self):
+        pass
+
+
+def _install_industry_span_processor() -> None:
+    """Register the processor on the global tracer provider (after Traceloop.init).
+
+    Dev-safe: a no-op (with a warning) when the provider does not accept
+    processors -- startup never fails because of it.
+    """
+    try:
+        provider = trace.get_tracer_provider()
+        if hasattr(provider, "add_span_processor"):
+            provider.add_span_processor(_IndustrySpanProcessor())
+            logger.info("meridian.industry span processor installed")
+        else:
+            logger.warning("tracer provider lacks add_span_processor — meridian.industry span attribute not installed")
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("meridian.industry span processor skipped: %s", exc)
+
+
 # Module-level tracer — resolves to a noop tracer until init_otel() is called.
 _tracer: trace.Tracer = trace.get_tracer("ai-service")
 
@@ -58,6 +110,7 @@ def init_otel() -> None:
     except Exception as exc:
         logger.warning("OpenLLMetry init failed — AI tracing disabled: %s", exc)
 
+    _install_industry_span_processor()
     _tracer = trace.get_tracer("ai-service")
 
 

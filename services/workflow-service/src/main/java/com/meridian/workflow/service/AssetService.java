@@ -1,5 +1,7 @@
 package com.meridian.workflow.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.workflow.domain.Asset;
 import com.meridian.workflow.repository.AssetRepository;
 import org.slf4j.Logger;
@@ -25,20 +27,20 @@ public class AssetService {
     @Transactional(readOnly = true)
     public List<Asset> listAssets(String assetType) {
         if (assetType != null && !assetType.isBlank()) {
-            return assetRepository.findByAssetType(assetType);
+            return assetRepository.findByIndustryIdAndAssetType(IndustryContext.currentOrConfigured(), assetType);
         }
-        return assetRepository.findAll();
+        return assetRepository.findByIndustryId(IndustryContext.currentOrConfigured());
     }
 
     @Transactional(readOnly = true)
     public Asset findAsset(String id) {
-        return assetRepository.findById(id)
+        return assetRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Asset not found: " + id));
     }
 
     @Transactional(readOnly = true)
     public List<Asset> listBuildings() {
-        return assetRepository.findByAssetType("building");
+        return assetRepository.findByIndustryIdAndAssetType(IndustryContext.currentOrConfigured(), "building");
     }
 }

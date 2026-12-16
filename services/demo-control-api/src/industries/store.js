@@ -293,6 +293,33 @@ class IndustryStore {
   }
 
   /**
+   * FR-4.3: the runtime config feed — what every consumer polls
+   * (GET /internal/industries?since_version=). Rows in a removal state are
+   * included with their status: consumers stop that industry's generation
+   * when they see it (FR-6.6, AC-6), and the gateway treats them as not
+   * loaded (FR-3.2). The whole feed is small (maxIndustries rows), so a
+   * version match is answered with 304 at the route level.
+   */
+  async feed () {
+    await this.ensureReady()
+    // R2: ONE consistent read for rows+version (backend.feedSnapshot) -- the
+    // old two-await shape could tear the pair mid-upload and pin pollers to a
+    // stale snapshot until the next version change.
+    const { version, rows } = await this.backend.feedSnapshot()
+    const fallback = rows.find((r) => r.is_default) || null
+    return {
+      config_version: version,
+      default_industry_id: fallback ? fallback.industry_id : null,
+      industries: rows.map((r) => ({
+        industry_id: r.industry_id,
+        is_default: !!r.is_default,
+        status: r.status,
+        config: r.config || {},
+      })),
+    }
+  }
+
+  /**
    * FR-2.5: record a provisioning Job's outcome (status / log tail / RUM
    * frontend id). Deliberately NOT a config mutation: the config_version
    * counter is untouched, so generators polling the config feed are not
@@ -343,6 +370,24 @@ function createPgIndustriesBackend () {
     async list () {
       const r = await pool().query('SELECT * FROM demo_config.industries ORDER BY industry_id')
       return r.rows
+    },
+    async feedSnapshot () {
+      // R2: rows + version in ONE statement -- Postgres MVCC gives a single
+      // consistent snapshot. Two separate queries could tear the pair when an
+      // upload lands between them, pinning every poller to a stale snapshot
+      // until the next version change.
+      const r = await pool().query(
+        `SELECT i.*, s.config_version::text AS feed_version
+           FROM demo_config.industries i
+           CROSS JOIN demo_config.state s
+          WHERE s.id = 'single'
+          ORDER BY i.industry_id`)
+      if (r.rows.length === 0) {
+        // Degenerate empty feed: still report the counter consistently.
+        const v = await pool().query(`SELECT config_version::text AS v FROM demo_config.state WHERE id = 'single'`)
+        return { version: v.rows[0] ? Number(v.rows[0].v) : 0, rows: [] }
+      }
+      return { version: Number(r.rows[0].feed_version) || 0, rows: r.rows }
     },
     async upsertIndustry (record) {
       const client = await pool().connect()
@@ -473,6 +518,12 @@ function createMemoryIndustriesBackend () {
     async version () { return version },
     async getRow (id) { return snapshot(id) },
     async list () { return [...rows.keys()].sort().map(snapshot) },
+    async feedSnapshot () {
+      // R2: rows + version in one synchronous read -- no await boundary for an
+      // upload to tear the pair across.
+      const v = version
+      return { version: v, rows: [...rows.keys()].sort().map(snapshot) }
+    },
     async upsertIndustry (record) {
       version += 1
       if (record.is_default) {

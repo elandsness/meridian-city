@@ -1,5 +1,7 @@
 package com.meridian.workflow.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.workflow.domain.Incident;
 import com.meridian.workflow.dto.CreateIncidentDto;
 import com.meridian.workflow.dto.IncidentResponse;
@@ -52,7 +54,7 @@ public class IncidentService {
 
     @Transactional(readOnly = true)
     public IncidentResponse findById(String id) {
-        return incidentRepository.findById(id)
+        return incidentRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .map(IncidentResponse::from)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Incident not found: " + id));
@@ -60,14 +62,14 @@ public class IncidentService {
 
     @Transactional(readOnly = true)
     public List<IncidentResponse> listActive() {
-        return incidentRepository.findByStatus("open").stream()
+        return incidentRepository.findByIndustryIdAndStatus(IndustryContext.currentOrConfigured(), "open").stream()
                 .map(IncidentResponse::from)
                 .toList();
     }
 
     @Transactional
     public IncidentResponse updateStatus(String id, String status) {
-        Incident incident = incidentRepository.findById(id)
+        Incident incident = incidentRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Incident not found: " + id));
 

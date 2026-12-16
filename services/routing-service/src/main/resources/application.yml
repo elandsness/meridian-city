@@ -8,6 +8,13 @@ spring:
     # snake_case at the HTTP boundary to match the rest of the platform (API_CONVENTIONS §1).
     property-naming-strategy: SNAKE_CASE
 
+# FR-4.3: demo-control-api base URL for the industry config feed (polls
+# <url>/internal/industries every 10 s). Empty = env/built-in routing only.
+demo-control-url: ${DEMO_CONTROL_URL:}
+# FR-5.3 scoping default: the install-time industry (Helm injects INDUSTRY_ID).
+industry:
+  id: ${INDUSTRY_ID:city}
+
 management:
   endpoints:
     web:

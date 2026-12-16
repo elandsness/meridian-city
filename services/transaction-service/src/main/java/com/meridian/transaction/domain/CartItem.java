@@ -23,6 +23,17 @@ public class CartItem {
     @Id
     private String id;
 
+    /** FR-5.1/FR-5.3: the industry this row belongs to (install default at minimum). */
+    @Column(name = "industry_id", nullable = false)
+    private String industryId;
+
+    @jakarta.persistence.PrePersist
+    void stampIndustry() {
+        if (industryId == null || industryId.isEmpty()) {
+            industryId = com.meridian.industry.IndustryContext.currentOrConfigured();
+        }
+    }
+
     @Column(name = "cart_id")
     private String cartId;
 
@@ -44,7 +55,7 @@ public class CartItem {
     /** Factory — generates id like "citem-a1b2c". */
     public static CartItem create(String cartId, String productId, String productName,
                                   int quantity, int unitPriceCents) {
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 5);
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         return CartItem.builder()
                 .id("citem-" + shortId)
                 .cartId(cartId)

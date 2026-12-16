@@ -83,7 +83,7 @@ public class TransitionEvaluator {
             String linkedId = record.getLink(refField);
             if (linkedId == null) return false;
 
-            EntityRecord linkedRecord = repository.findById(linkedId).orElse(null);
+            EntityRecord linkedRecord = repository.findByIdAndIndustryId(linkedId, record.getIndustryId()).orElse(null);
             if (linkedRecord == null) return false;
 
             return fieldMatches(when, linkedRecord);

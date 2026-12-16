@@ -1,5 +1,7 @@
 package com.meridian.workflow.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.workflow.domain.WorkOrder;
 import com.meridian.workflow.dto.CreateWorkOrderDto;
 import com.meridian.workflow.dto.WorkOrderResponse;
@@ -76,7 +78,7 @@ public class WorkOrderService {
 
     @Transactional(readOnly = true)
     public WorkOrderResponse findById(String id) {
-        return workOrderRepository.findById(id)
+        return workOrderRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .map(WorkOrderResponse::from)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Work order not found: " + id));
@@ -84,14 +86,14 @@ public class WorkOrderService {
 
     @Transactional(readOnly = true)
     public List<WorkOrderResponse> listByStatus(String status) {
-        return workOrderRepository.findByStatus(status).stream()
+        return workOrderRepository.findByIndustryIdAndStatus(IndustryContext.currentOrConfigured(), status).stream()
                 .map(WorkOrderResponse::from)
                 .toList();
     }
 
     @Transactional
     public WorkOrderResponse updateStatus(String id, String status) {
-        WorkOrder workOrder = workOrderRepository.findById(id)
+        WorkOrder workOrder = workOrderRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Work order not found: " + id));
 

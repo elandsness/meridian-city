@@ -1,5 +1,7 @@
 package com.meridian.transaction.service;
 
+import com.meridian.industry.IndustryContext;
+
 import com.meridian.transaction.config.FulfillmentProperties;
 import com.meridian.transaction.domain.Cart;
 import com.meridian.transaction.domain.CartItem;
@@ -46,9 +48,9 @@ public class OrderService {
         if (identityId == null || identityId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "identity_id is required");
         }
-        Cart cart = cartRepository.findFirstByIdentityIdAndStatusOrderByCreatedAtDesc(identityId, "open")
+        Cart cart = cartRepository.findFirstByIndustryIdAndIdentityIdAndStatusOrderByCreatedAtDesc(IndustryContext.currentOrConfigured(), identityId, "open")
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "cart is empty"));
-        List<CartItem> items = cartItemRepository.findByCartId(cart.getId());
+        List<CartItem> items = cartItemRepository.findByIndustryIdAndCartId(IndustryContext.currentOrConfigured(), cart.getId());
         if (items.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "cart is empty");
         }
@@ -73,7 +75,7 @@ public class OrderService {
         cart.setStatus("checked_out");
         cart.setUpdatedAt(OffsetDateTime.now());
         cartRepository.save(cart);
-        cartItemRepository.deleteByCartId(cart.getId());
+        cartItemRepository.deleteByIndustryIdAndCartId(IndustryContext.currentOrConfigured(), cart.getId());
 
         log.info("Checkout complete order={} identity={} total_cents={}", order.getId(), identityId, total);
         businessEventLogger.checkoutCompleted(order.getId(), order.getCartId(), identityId, total, count);
@@ -87,20 +89,20 @@ public class OrderService {
         if (identityId == null || identityId.isBlank()) {
             return List.of();
         }
-        return orderRepository.findByIdentityIdOrderByCreatedAtDesc(identityId).stream()
+        return orderRepository.findByIndustryIdAndIdentityIdOrderByCreatedAtDesc(IndustryContext.currentOrConfigured(), identityId).stream()
                 .map(this::toOrderResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
     public OrderResponse getOrder(String id) {
-        Order order = orderRepository.findById(id)
+        Order order = orderRepository.findByIdAndIndustryId(id, IndustryContext.currentOrConfigured())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "order not found: " + id));
         return toOrderResponse(order);
     }
 
     private OrderResponse toOrderResponse(Order order) {
-        List<OrderResponse.Line> lines = orderItemRepository.findByOrderId(order.getId()).stream()
+        List<OrderResponse.Line> lines = orderItemRepository.findByIndustryIdAndOrderId(IndustryContext.currentOrConfigured(), order.getId()).stream()
                 .map(it -> OrderResponse.Line.builder()
                         .productId(it.getProductId())
                         .productName(it.getProductName())

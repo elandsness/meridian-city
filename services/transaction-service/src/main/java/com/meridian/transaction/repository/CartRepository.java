@@ -10,9 +10,9 @@ import java.util.Optional;
 @Repository
 public interface CartRepository extends JpaRepository<Cart, String> {
 
-    Optional<Cart> findFirstByIdentityIdAndStatusOrderByCreatedAtDesc(String identityId, String status);
+    Optional<Cart> findFirstByIndustryIdAndIdentityIdAndStatusOrderByCreatedAtDesc(String industryId, String identityId, String status);
 
-    List<Cart> findByIdentityIdOrderByCreatedAtDesc(String identityId);
+    List<Cart> findByIndustryIdAndIdentityIdOrderByCreatedAtDesc(String industryId, String identityId);
 
-    void deleteByCartId(String cartId);
+    void deleteByIndustryIdAndCartId(String industryId, String cartId);
 }

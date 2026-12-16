@@ -29,11 +29,11 @@ function definitionFor(entityType, entityDef) {
   }
 }
 
-function resolveJourneys() {
-  const entities = config.INDUSTRY_CONFIG.entities || {}
+function resolveDefinitionsFor (industryCfg, flowIdList) {
+  const entities = industryCfg?.entities || {}
   const definitions = {}
 
-  config.FLOW_IDS.forEach(flowId => {
+  ;(flowIdList || []).forEach(flowId => {
     const entityType = entityTypeFor(flowId, entities)
     if (entityType) {
       definitions[flowId] = definitionFor(entityType, entities[entityType])
@@ -50,10 +50,14 @@ function resolveJourneys() {
     })
   }
 
-  console.log(`[journeyDefinitions] Journeys: ${Object.keys(definitions).join(', ') || '(none)'}`)
   return definitions
 }
 
-const JOURNEY_DEFINITIONS = resolveJourneys()
+/** The install-time (env bootstrap) definitions -- kept for the legacy export. */
+const JOURNEY_DEFINITIONS = resolveDefinitionsFor(config.INDUSTRY_CONFIG, config.FLOW_IDS)
 
-module.exports = { JOURNEY_DEFINITIONS }
+module.exports = {
+  JOURNEY_DEFINITIONS,
+  /** Per-industry definitions (FR-6.1: one generator loop set per industry). */
+  definitionsFor: resolveDefinitionsFor
+}

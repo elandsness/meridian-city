@@ -36,6 +36,10 @@ public class EntityRecord {
     @Column(name = "entity_type", nullable = false, length = 64)
     private String entityType;
 
+    /** FR-5.1/FR-5.3: every row carries its industry; stamped at creation, never edited. */
+    @Column(name = "industry_id", nullable = false, length = 64)
+    private String industryId;
+
     @Column(name = "state", nullable = false, length = 64)
     private String state;
 
@@ -80,6 +84,7 @@ public class EntityRecord {
         String prefix = (idPrefix == null || idPrefix.isBlank()) ? entityType : idPrefix;
         record.setId(prefix + "-" + generateSuffix());
         record.setEntityType(entityType);
+        record.setIndustryId(com.meridian.industry.IndustryContext.currentOrConfigured());
         record.setState(initialState);
         return record;
     }

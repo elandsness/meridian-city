@@ -11,11 +11,11 @@ import org.springframework.context.event.EventListener;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.MessageListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Generic kafkaTrigger bridge: for each incoming Kafka message, finds every
@@ -43,23 +43,51 @@ public class KafkaTriggerConsumer {
 
     private ConcurrentMessageListenerContainer<String, Object> container;
 
+    /** Topic set the container is currently subscribed to; resynced from the feed. */
+    private volatile java.util.Set<String> subscribedTopics = java.util.Set.of();
+
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
-        String[] topics = configLoader.getOwnedDefinitions().values().stream()
-                .filter(def -> def.getTriggers() != null)
-                .flatMap(def -> def.getTriggers().getKafka().stream())
-                .map(t -> t.getTopic())
-                .filter(Objects::nonNull)
-                .distinct()
-                .toArray(String[]::new);
-        if (topics.length == 0) {
-            log.info("kafkaTrigger: no entity type declares triggers.kafka -- consumer not started");
-            return;
+        syncTopics();
+    }
+
+    /**
+     * FR-6.6: the subscribed topic set is the union of triggers across every loaded
+     * industry and follows the feed -- a newly uploaded industry's trigger topics are
+     * picked up within one poll (10 s), well inside the 60 s acceptance bound.
+     */
+    @Scheduled(fixedDelay = 10_000)
+    public void syncTopics() {
+        java.util.Set<String> topics = deriveTopics();
+        if (topics.equals(subscribedTopics)) return;
+        subscribedTopics = topics;
+        synchronized (this) {
+            if (container != null) {
+                try { container.stop(); } catch (RuntimeException ex) { log.warn("kafkaTrigger: stop failed: {}", ex.getMessage()); }
+                container = null;
+            }
+            if (topics.isEmpty()) {
+                log.info("kafkaTrigger: no entity type declares triggers.kafka -- consumer not started");
+                return;
+            }
+            String[] arr = topics.toArray(String[]::new);
+            container = entityEngineKafkaListenerContainerFactory.createContainer(arr);
+            container.setupMessageListener((MessageListener<String, Object>) rec -> routeMessage(rec.topic(), rec.value()));
+            container.start();
+            log.info("kafkaTrigger: consuming topics {}", (Object) arr);
         }
-        container = entityEngineKafkaListenerContainerFactory.createContainer(topics);
-        container.setupMessageListener((MessageListener<String, Object>) rec -> routeMessage(rec.topic(), rec.value()));
-        container.start();
-        log.info("kafkaTrigger: consuming topics {}", (Object) topics);
+    }
+
+    private java.util.Set<String> deriveTopics() {
+        java.util.TreeSet<String> topics = new java.util.TreeSet<>();
+        for (String industry : configLoader.loadedIndustries()) {
+            configLoader.ownedFor(industry).values().forEach(def -> {
+                if (def.getTriggers() != null && def.getTriggers().getKafka() != null) {
+                    def.getTriggers().getKafka().forEach(t -> { if (t.getTopic() != null) topics.add(t.getTopic()); });
+                }
+            });
+        }
+        return topics;
     }
 
     @PreDestroy

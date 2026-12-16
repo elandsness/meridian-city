@@ -17,6 +17,9 @@ import (
 type EntityRow struct {
 	ID               string
 	EntityType       string
+	// IndustryID is the FR-5.3 scoping key of the row: movement resolves the
+	// entity's config from that industry's definitions (empty only pre-Phase-2).
+	IndustryID       string
 	State            string
 	StateEnteredAt   time.Time
 	NextTransitionAt *time.Time
@@ -46,7 +49,7 @@ func Open(host, port, user, password, dbname string) (*sql.DB, error) {
 // no longer polled by the frontend).
 func FetchActive(db *sql.DB, entityTypes []string) ([]EntityRow, error) {
 	rows, err := db.Query(
-		`SELECT id, entity_type, state, state_entered_at, next_transition_at,
+		`SELECT id, entity_type, industry_id, state, state_entered_at, next_transition_at,
 		        COALESCE(data - 'position', '{}'::jsonb)
 		   FROM entities.entity
 		  WHERE entity_type = ANY($1)`,
@@ -62,7 +65,7 @@ func FetchActive(db *sql.DB, entityTypes []string) ([]EntityRow, error) {
 		var r EntityRow
 		var nextTransitionAt sql.NullTime
 		var data []byte
-		if err := rows.Scan(&r.ID, &r.EntityType, &r.State, &r.StateEnteredAt, &nextTransitionAt, &data); err != nil {
+		if err := rows.Scan(&r.ID, &r.EntityType, &r.IndustryID, &r.State, &r.StateEnteredAt, &nextTransitionAt, &data); err != nil {
 			return nil, err
 		}
 		if len(data) > 0 {

@@ -1,5 +1,7 @@
 package com.meridian.workflow.domain;
 
+import com.meridian.industry.IndustryContext;
+
 import jakarta.persistence.*;
 import java.time.OffsetDateTime;
 
@@ -10,6 +12,17 @@ public class ServiceRequest {
     @Id
     @Column(name = "id", length = 50)
     private String id;
+
+    /** FR-5.1/FR-5.3: the industry this row belongs to (install default at minimum). */
+    @Column(name = "industry_id", nullable = false)
+    private String industryId;
+
+    @jakarta.persistence.PrePersist
+    void stampIndustry() {
+        if (industryId == null || industryId.isEmpty()) {
+            industryId = com.meridian.industry.IndustryContext.currentOrConfigured();
+        }
+    }
 
     @Column(name = "citizen_id", nullable = false, length = 50)
     private String identityId;

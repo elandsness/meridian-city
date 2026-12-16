@@ -185,6 +185,9 @@ function createProvisioningLauncher (opts = {}) {
           finish()
           if (action === 'delete') {
             await safeStore(industryId, () => store.finishRemoval(industryId))
+            // FR-5.6/AC-6: the row is gone. The business-row purge is owned by
+            // the demo-control purge queue (enqueued at beginRemoval; retried
+            // until every schema service confirms) -- not by this Job poller.
           } else {
             // The Job itself reports its structured result (rum_frontend_id);
             // this fallback only covers a Job that died before it could report.

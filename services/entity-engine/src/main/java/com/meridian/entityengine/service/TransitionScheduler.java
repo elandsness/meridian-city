@@ -5,6 +5,7 @@ import com.meridian.entityengine.config.EntityDefinition;
 import com.meridian.entityengine.config.EntityEngineProperties;
 import com.meridian.entityengine.domain.EntityRecord;
 import com.meridian.entityengine.repository.EntityRecordRepository;
+import com.meridian.industry.IndustryContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.meridian.faultagent.FaultContext;
@@ -48,12 +49,55 @@ public class TransitionScheduler {
     /** entityType -> message of its generator's current failure; absent while healthy. */
     private final Map<String, String> generatorFailures = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * FR-6.3: the instance-wide budget on TOTAL live (non-terminal) generated
+     * entities across all industries (demoConfig.maxActiveEntities, default
+     * 1000). The per-type-per-industry gen.maxActive bounds each type within
+     * one industry; this bounds the install as a whole. Recomputed once per
+     * tick from the database -- spawns within a tick may overshoot by at most
+     * the tick's spawn count; the next tick's count includes them.
+     */
+    @org.springframework.beans.factory.annotation.Value("${demo-config.max-active-entities:1000}")
+    private int maxActiveEntities;
+    private volatile long instanceActiveTotal;
+
     private static final int TICK_BATCH_SIZE = 200;
     private static final int BACKFILL_OWNER_BATCH = 300;
     private static final int BACKFILL_RECORD_BATCH = 2000;
 
     @Scheduled(fixedDelayString = "${entity-engine.scheduler-fixed-delay-ms:5000}")
     public void tick() {
+        // FR-6.3: instance-wide budget snapshot for this tick's spawn decisions.
+        instanceActiveTotal = computeInstanceActiveTotal();
+        // FR-6.1/6.2: one loop per loaded industry, each pinned to that industry's context.
+        // Every industry is visited every tick (round-robin fairness, FR-6.4): spawn
+        // probability is per-type-per-tick, so none starves another under the cap.
+        for (String industry : configLoader.loadedIndustries()) {
+            IndustryContext.run(industry, this::tickIndustry);
+        }
+    }
+
+    /** FR-6.3: total live (non-terminal) entities across every loaded industry. */
+    private long computeInstanceActiveTotal() {
+        long[] total = {0};
+        for (String industry : configLoader.loadedIndustries()) {
+            IndustryContext.run(industry, () -> {
+                Map<String, EntityDefinition> owned = configLoader.getOwnedDefinitions();
+                for (Map.Entry<String, EntityDefinition> entry : owned.entrySet()) {
+                    try {
+                        total[0] += repository.countByIndustryIdAndEntityTypeAndStateNotIn(
+                                IndustryContext.currentOrConfigured(), entry.getKey(),
+                                EntityEngineService.terminalStates(entry.getValue()));
+                    } catch (RuntimeException ex) {
+                        log.debug("FR-6.3 usage count failed for {}: {}", entry.getKey(), ex.getMessage());
+                    }
+                }
+            });
+        }
+        return total[0];
+    }
+
+    private void tickIndustry() {
         Map<String, EntityDefinition> owned = configLoader.getOwnedDefinitions();
         if (owned.isEmpty()) return;
 
@@ -79,8 +123,9 @@ public class TransitionScheduler {
         Set<String> ownedTypes = owned.keySet();
         List<EntityRecord> due;
         try {
-            due = FaultContext.runAs(null, () -> repository.findByEntityTypeInAndNextTransitionAtLessThanEqual(
-                    ownedTypes, OffsetDateTime.now(), PageRequest.of(0, TICK_BATCH_SIZE)));
+            String industry = IndustryContext.currentOrConfigured();
+            due = FaultContext.runAs(null, () -> repository.findByIndustryIdAndEntityTypeInAndNextTransitionAtLessThanEqual(
+                    industry, ownedTypes, OffsetDateTime.now(), PageRequest.of(0, TICK_BATCH_SIZE)));
         } catch (RuntimeException ex) {
             log.warn("Due-entity query failed: {}", ex.getMessage());
             return;
@@ -95,8 +140,49 @@ public class TransitionScheduler {
         }
     }
 
+    /**
+     * FR-5.6 OPTION A (upload seeding): idempotently create this industry's
+     * baseline entities from the active config -- top up each simpleSteadyState
+     * generator type to its configured maxActive. Count-based convergence means
+     * re-seeding never duplicates (a no-op once the live count reaches
+     * maxActive), and the FR-6.3 instance-wide cap is honoured exactly as the
+     * tick loop honours it. Returns per-type spawned counts; empty when the
+     * feed has not propagated the industry yet (the controller turns that into
+     * a retryable 404).
+     */
+    public Map<String, Integer> seedBaseline(String industryId) {
+        Map<String, Integer> seeded = new java.util.LinkedHashMap<>();
+        IndustryContext.run(industryId, () -> {
+            Map<String, EntityDefinition> defs = configLoader.allFor(industryId);
+            for (Map.Entry<String, EntityDefinition> entry : defs.entrySet()) {
+                EntityDefinition.GeneratorDef gen = entry.getValue().getGenerator();
+                if (gen == null || !"simpleSteadyState".equals(gen.getStrategy())) continue;
+                Integer maxActive = gen.getMaxActive();
+                if (maxActive == null || maxActive <= 0) continue;
+                // FR-6.3: instance-wide budget -- same check the tick loop makes.
+                if (maxActiveEntities > 0 && computeInstanceActiveTotal() >= maxActiveEntities) continue;
+                String entityType = entry.getKey();
+                long active = repository.countByIndustryIdAndEntityTypeAndStateNotIn(
+                        industryId, entityType, EntityEngineService.terminalStates(entry.getValue()));
+                int toSeed = (int) Math.max(0L, maxActive - active);
+                for (int i = 0; i < toSeed; i++) {
+                    service.create(entityType, null);
+                }
+                seeded.put(entityType, toSeed);
+            }
+        });
+        return seeded;
+    }
+
     @Scheduled(fixedDelay = 300_000)
     public void backfillTick() {
+        // Per-industry, same context pinning as tick().
+        for (String industryId : configLoader.loadedIndustries()) {
+            IndustryContext.run(industryId, this::backfillTickIndustry);
+        }
+    }
+
+    private void backfillTickIndustry() {
         Map<String, EntityDefinition> owned = configLoader.getOwnedDefinitions();
         for (Map.Entry<String, EntityDefinition> entry : owned.entrySet()) {
             EntityDefinition.GeneratorDef gen = entry.getValue().getGenerator();
@@ -140,7 +226,11 @@ public class TransitionScheduler {
         int maxActive = gen.getMaxActive() != null ? gen.getMaxActive() : 0;
         if (maxActive <= 0) return;
 
-        long active = repository.countByEntityTypeAndStateNotIn(entityType, EntityEngineService.terminalStates(def));
+        // FR-6.3: instance-wide budget first -- no spawn when the install is
+        // already at demoConfig.maxActiveEntities live entities.
+        if (maxActiveEntities > 0 && instanceActiveTotal >= maxActiveEntities) return;
+
+        long active = repository.countByIndustryIdAndEntityTypeAndStateNotIn(IndustryContext.currentOrConfigured(), entityType, EntityEngineService.terminalStates(def));
         if (active >= maxActive) return;
 
         // The scheduler ticks on one fixed global cadence, but each entity type
@@ -178,10 +268,11 @@ public class TransitionScheduler {
         boolean monthly = "monthly".equalsIgnoreCase(gen.getPeriodFrequency());
         String currentPeriod = monthly ? monthPeriod(OffsetDateTime.now()) : quarterPeriod(OffsetDateTime.now());
 
-        List<EntityRecord> owners = repository.findByEntityType(
-                gen.getOwnerEntityType(), PageRequest.of(0, BACKFILL_OWNER_BATCH));
-        Map<String, List<EntityRecord>> existingByOwner = repository.findByEntityType(
-                entityType, PageRequest.of(0, BACKFILL_RECORD_BATCH)).stream()
+        String industry = IndustryContext.currentOrConfigured();
+        List<EntityRecord> owners = repository.findByIndustryIdAndEntityType(
+                industry, gen.getOwnerEntityType(), PageRequest.of(0, BACKFILL_OWNER_BATCH));
+        Map<String, List<EntityRecord>> existingByOwner = repository.findByIndustryIdAndEntityType(
+                industry, entityType, PageRequest.of(0, BACKFILL_RECORD_BATCH)).stream()
                 .collect(Collectors.groupingBy(r -> String.valueOf(r.getField(gen.getOwnerField()))));
 
         for (EntityRecord owner : owners) {

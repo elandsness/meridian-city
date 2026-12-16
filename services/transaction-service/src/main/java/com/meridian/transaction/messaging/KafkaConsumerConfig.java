@@ -38,6 +38,8 @@ public class KafkaConsumerConfig {
         ConcurrentKafkaListenerContainerFactory<String, Object> factory =
                 new ConcurrentKafkaListenerContainerFactory<>();
         factory.setConsumerFactory(transactionConsumerFactory());
+        // FR-3.3: restore the industry from the message header before the listener runs.
+        factory.setRecordInterceptor(new com.meridian.industry.IndustryConsumerRecordInterceptor<>());
         return factory;
     }
 }

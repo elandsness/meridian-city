@@ -8,6 +8,7 @@ import json
 from typing import List, Any
 from .db import get_pool, safe_fetchval
 from .fault_agent import agent as fault_agent
+from .kpis import industry_scope, load_industry_config
 
 logger = logging.getLogger(__name__)
 WINDOW_HOURS = os.getenv("FUNNEL_WINDOW_HOURS", "24")
@@ -43,10 +44,9 @@ async def load_funnel_definitions() -> dict[str, dict]:
     2. Derived from 'entities' sequence.
     """
     try:
-        if os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, 'r') as f:
-                config = json.load(f)
-                
+        config = load_industry_config()
+        if config:
+            
                 # 1. Explicit flows override
                 flows_config = config.get("flows", {})
                 if flows_config:
@@ -119,7 +119,7 @@ async def _query_entity_event_funnel(pool, entity_type: str, stages: list[str]) 
             count = await safe_fetchval(conn, 
                 "SELECT COUNT(DISTINCT entity_id) FROM entities.entity_event "
                 "WHERE entity_type = $1 AND event_type = $2 "
-                "AND occurred_at >= NOW() - ($3 || ' hours')::INTERVAL",
+                f"AND occurred_at >= NOW() - ($3 || ' hours')::INTERVAL{industry_scope()}",
                 # entity-engine writes event_type as "<entity_type>.<to_state>"
                 # (EntityEventRecord.of); a bare stage name never matched.
                 entity_type, f"{entity_type}.{stage}", WINDOW_HOURS)

@@ -1,6 +1,8 @@
 package com.meridian.journey.service;
 
+import com.meridian.industry.IndustryContext;
 import com.meridian.journey.config.JourneyGeneratorProperties;
+import com.meridian.journey.config.JourneyIndustryFeed;
 import com.meridian.journey.config.JourneyLifecycleProperties;
 import com.meridian.journey.dto.*;
 import org.slf4j.Logger;
@@ -14,13 +16,21 @@ import java.util.concurrent.ThreadLocalRandom;
 @Service
 public class JourneyGenerator {
     private static final Logger log = LoggerFactory.getLogger(JourneyGenerator.class);
-    
+
+    /** R3 fallback: the generic journey lifecycle, used when the feed has no config
+     *  for the requesting industry (feed mode off) or the entity type is unknown. */
+    private static final List<String> DEFAULT_STAGES =
+            List.of("Initiated", "In-Transit", "Delayed", "Arriving", "Completed");
+
     private final JourneyGeneratorProperties generatorProps;
     private final JourneyLifecycleProperties lifecycleProps;
+    private final JourneyIndustryFeed industryFeed;
 
-    public JourneyGenerator(JourneyGeneratorProperties generatorProps, JourneyLifecycleProperties lifecycleProps) {
+    public JourneyGenerator(JourneyGeneratorProperties generatorProps, JourneyLifecycleProperties lifecycleProps,
+                            JourneyIndustryFeed industryFeed) {
         this.generatorProps = generatorProps;
         this.lifecycleProps = lifecycleProps;
+        this.industryFeed = industryFeed;
     }
 
     public Journey generate(String identityId, String entityType) {
@@ -67,16 +77,33 @@ public class JourneyGenerator {
         journey.setScheduledAt(OffsetDateTime.now().plusHours(1));
 
         // 4. Generate stages
-        // In a truly generic engine, stages would be derived from the EntityDefinition's state machine.
-        // Since we are in journey-service (isolated), we use a standard journey lifecycle.
-        List<JourneyStage> stages = new ArrayList<>();
-        String[] defaultStages = {"Initiated", "In-Transit", "Delayed", "Arriving", "Completed"};
-        for (int i = 0; i < defaultStages.length; i++) {
-            stages.add(new JourneyStage(defaultStages[i], i + 1, (double) i / (defaultStages.length - 1), null, null));
+        // R3: per-industry journey stages -- the requesting industry's own entity
+        // state machine (entities.<type>.states, via the feed) when available;
+        // the generic journey lifecycle remains the fallback.
+        List<String> stageNames = resolveStageNames(type);
+        List<JourneyStage> stages = new ArrayList<>(stageNames.size());
+        for (int i = 0; i < stageNames.size(); i++) {
+            double progress = stageNames.size() > 1 ? (double) i / (stageNames.size() - 1) : 0.0;
+            stages.add(new JourneyStage(stageNames.get(i), i + 1, progress, null, null));
         }
         journey.setStages(stages);
 
         return journey;
+    }
+
+    /**
+     * Stage display names for the journey's entity type: the industry's state
+     * machine when the feed provides one, else the generic default. The industry
+     * is the request context's (filter-set per request, feed-driven default in
+     * background loops) -- the same key the journey store scopes by.
+     */
+    private List<String> resolveStageNames(String entityType) {
+        String industry = IndustryContext.currentOrConfigured();
+        if (industry != null && industryFeed != null) {
+            List<String> names = industryFeed.stageNamesFor(industry, entityType);
+            if (!names.isEmpty()) return names;
+        }
+        return DEFAULT_STAGES;
     }
 
     private String pickRandomEntityType() {

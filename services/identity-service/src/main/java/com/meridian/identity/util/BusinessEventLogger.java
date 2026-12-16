@@ -1,8 +1,10 @@
 package com.meridian.identity.util;
 
+import com.meridian.industry.IndustryContext;
 import net.logstash.logback.argument.StructuredArguments;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -24,24 +26,46 @@ import org.springframework.stereotype.Component;
 public class BusinessEventLogger {
 
     private static final Logger BUSINESS_EVENTS = LoggerFactory.getLogger("BusinessEvents");
-@Value("${meridian.observability.entity-types.account:account}")
+    @Value("${meridian.observability.entity-types.account:account}")
     private String accountType;
 
     public void identityRegistered(String identityId, String email, String zoneId) {
-        BUSINESS_EVENTS.info("citizen.registered",
+        logGlobalAccountEvent("citizen.registered",
                 StructuredArguments.keyValue("event.type", "citizen.registered"),
                 StructuredArguments.keyValue(accountType + ".id", identityId),
                 StructuredArguments.keyValue("email", email),
                 StructuredArguments.keyValue("zone_id", zoneId),
-                StructuredArguments.keyValue("registration_source", "portal")
-        );
+                StructuredArguments.keyValue("registration_source", "portal"));
     }
 
     public void accountLifecycle(String eventType, String identityId, String email) {
-        BUSINESS_EVENTS.info(eventType,
+        logGlobalAccountEvent(eventType,
                 StructuredArguments.keyValue("event.type", eventType),
                 StructuredArguments.keyValue(accountType + ".id", identityId),
-                StructuredArguments.keyValue("email", email)
-        );
+                StructuredArguments.keyValue("email", email));
+    }
+
+    /**
+     * FR-5.12: account events (signup, verification, activation, login)
+     * describe the SHARED customer pool -- their log lines carry
+     * meridian.industry=global whatever industry the request came from.
+     * The MDC request industry is OVERRIDDEN for the duration of the call
+     * (and restored after), not emitted alongside a second key: the JSON
+     * encoder renders MDC fields, so a structured-arg duplicate would put
+     * two meridian.industry keys on every line. Spans and every other log
+     * keep the request context like every other service (AC-3).
+     */
+    private void logGlobalAccountEvent(String message, Object... args) {
+        String previous = MDC.get(IndustryContext.MDC_KEY);
+        MDC.put(IndustryContext.MDC_KEY, "global");
+        try {
+            BUSINESS_EVENTS.info(message, args);
+        } finally {
+            if (previous != null) {
+                MDC.put(IndustryContext.MDC_KEY, previous);
+            } else {
+                MDC.remove(IndustryContext.MDC_KEY);
+            }
+        }
     }
 }

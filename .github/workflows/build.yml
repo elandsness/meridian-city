@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, epic/single-instance-multi-industry]
   # On-demand image build from ANY branch (e.g. a long-lived feature branch that
   # needs real images in GKE for live-cluster testing before it's ready to merge).
   # SAFETY: this must never let a manual run touch :latest, which every existing
@@ -151,10 +151,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: services/${{ matrix.service }}/package-lock.json
 
@@ -376,10 +376,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontends/${{ matrix.app }}/package-lock.json
 
@@ -440,10 +440,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: services/demo-control-api/package-lock.json
 
@@ -484,6 +484,27 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check vendored fault-agent copies
         run: scripts/sync-fault-agent.sh --check
+
+      - name: Industry-context copy drift check
+        run: scripts/sync-industry-context.sh --check
+
+  # -------------------------------------------------------------------------
+  # YAML duplicate-key lint (PR 201 review: sibling duplicate `properties:`
+  # keys under spring.kafka.producer booted-failed identity/journey/transaction;
+  # unit-only suites never caught it. This job fails on ANY application.yml with
+  # duplicate mapping keys at the same path.)
+  # -------------------------------------------------------------------------
+  yaml-duplicate-lint:
+    name: YAML duplicate-key lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Scan application.yml files for duplicate keys
+        run: python3 scripts/lint-yaml-duplicates.py
 
   # -------------------------------------------------------------------------
   # Helm chart lint
