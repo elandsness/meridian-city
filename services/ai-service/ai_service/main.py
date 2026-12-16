@@ -29,6 +29,7 @@ from pythonjsonlogger import jsonlogger
 from .api import app, set_chat_service
 from .chat import ChatService
 from .db import close as db_close, init_db
+from .industry_context import IndustryLogFilter
 from .otel import init_otel
 from .fault_agent import agent as fault_agent
 
@@ -48,6 +49,8 @@ def configure_logging() -> None:
     )
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(formatter)
+    # R2: log lines emitted while an industry is in context carry meridian.industry.
+    handler.addFilter(IndustryLogFilter())
 
     root = logging.getLogger()
     root.setLevel(log_level)

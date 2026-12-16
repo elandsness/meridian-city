@@ -10,6 +10,7 @@ then run scripts/sync-industry-context.sh
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+import logging
 
 HEADER = "X-Meridian-Industry"
 SPAN_ATTRIBUTE = "meridian.industry"
@@ -39,6 +40,23 @@ def set_industry(industry_id):
 
 def reset_industry(token):
     _industry.reset(token)
+
+
+class IndustryLogFilter(logging.Filter):
+    """R2: every log line emitted while an industry is in context carries it.
+
+    The language equivalent of the Java services' MDC key: python-json-logger's
+    JsonFormatter emits record attributes as JSON fields, so setting the dotted
+    ``meridian.industry`` attribute here surfaces it on every log line without
+    touching each call site. Records logged outside any industry context are
+    left untouched (the field is simply absent, matching the MDC behaviour).
+    """
+
+    def filter(self, record):
+        industry = current_industry()
+        if industry:
+            setattr(record, "meridian.industry", industry)
+        return True
 
 
 def outbound_headers(extra=None):

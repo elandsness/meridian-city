@@ -6,6 +6,7 @@ test bootstraps sys.path the same way the fault-agent tests do.
 """
 
 import asyncio
+import logging
 import os
 import sys
 
@@ -22,6 +23,7 @@ else:  # running from libs/industry-context/python
 
 from industry_context import (  # noqa: E402
     HEADER,
+    IndustryLogFilter,
     current_industry,
     industry_context,
     industry_middleware,
@@ -89,3 +91,22 @@ def test_middleware_without_header():
         assert seen["during"] is None
 
     asyncio.run(run())
+
+
+def test_log_filter_tags_records_only_in_context():
+    # R2: every log line emitted while an industry is in context carries the
+    # meridian.industry field (the language equivalent of the Java MDC key);
+    # records logged outside any context are left untouched.
+    log_filter = IndustryLogFilter()
+
+    def make_record():
+        return logging.LogRecord("t", logging.INFO, __file__, 1, "msg", (), None)
+
+    record = make_record()
+    assert log_filter.filter(record) is True
+    assert getattr(record, "meridian.industry", None) is None
+
+    with industry_context("airport"):
+        record = make_record()
+        assert log_filter.filter(record) is True
+        assert getattr(record, "meridian.industry") == "airport"

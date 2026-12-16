@@ -26,6 +26,7 @@ from pythonjsonlogger import jsonlogger
 
 from .api import app, set_snapshot_cache
 from .db import close as close_db, init_db
+from .industry_context import IndustryLogFilter
 from .kpis import compute_kpis
 from .otel import init_otel
 
@@ -46,6 +47,8 @@ def configure_logging() -> None:
     )
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(formatter)
+    # R2: log lines emitted while an industry is in context carry meridian.industry.
+    handler.addFilter(IndustryLogFilter())
 
     root = logging.getLogger()
     root.setLevel(log_level)
