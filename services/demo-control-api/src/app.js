@@ -77,8 +77,10 @@ async function build ({ failures, adminStore, industriesStore, provisioningLaunc
     request.log.info({ method: request.method, url: request.url }, 'incoming request')
   })
 
-  // One process-wide failure system, shared by every route plugin.
-  const system = failures ?? createFailureSystem({ logger: app.log })
+  // One process-wide failure system, shared by every route plugin. The
+  // industries store (when present) lets the failure routes resolve each
+  // request's catalog by X-Meridian-Industry (see failures/resolver.js).
+  const system = failures ?? createFailureSystem({ logger: app.log, industries: industriesStore })
   app.decorate('failures', system)
 
   if (adminStore) {

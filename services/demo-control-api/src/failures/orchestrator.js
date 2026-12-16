@@ -23,6 +23,14 @@ const { planConflictKeys, keysConflict } = require('./plan')
 const DEFAULT_LEASE_SECONDS = 60
 const DEFAULT_RECONCILE_MS = 15000
 
+// The active map is keyed by (industry, failure id): failure ids are namespaced
+// per industry config -- the same id can exist in two industries with different
+// definitions, and each industry's view must track its own actives. An omitted
+// industryId keys into the '' space (legacy single-industry behavior).
+function activeKey (industryId, id) {
+  return `${industryId ?? ''}\u0000${id}`
+}
+
 class FailureOrchestrator {
   /**
    * @param {object} opts
@@ -61,28 +69,42 @@ class FailureOrchestrator {
   // Public API
   // -------------------------------------------------------------------------
 
-  async start (id, body = {}) {
-    this.catalog.get(id) // 404 for unknown ids
-    if (this.active.has(id)) {
+  /**
+   * @param {string} id failure id (namespaced per industry config)
+   * @param {object} [body]
+   * @param {object} [ctx] {industryId, catalog} -- per-industry resolution
+   *   (the failure catalog belongs to each industry config). Omitted => the
+   *   constructor catalog and the '' industry key space (legacy behavior).
+   */
+  async start (id, body = {}, ctx = {}) {
+    const catalog = ctx.catalog || this.catalog
+    const key = activeKey(ctx.industryId, id)
+    catalog.get(id) // 404 for unknown ids
+    if (this.active.has(key)) {
       throw new FailureError(409, `Failure "${id}" is already active`, { conflicts_with: [id] })
     }
-    const { plan, values } = this.catalog.plan(id, body.params ?? {})
+    const { plan, values } = catalog.plan(id, body.params ?? {})
 
     const keys = planConflictKeys(plan)
     const conflicts = []
-    for (const [otherId, other] of this.active) {
+    // Conflicts are detected globally: fault application is global (the fault
+    // contract has no industry dimension), so two industries stacking the same
+    // fault on the same target would double-fault it.
+    for (const other of this.active.values()) {
       const otherKeys = planConflictKeys(other.plan)
-      if (keys.some((k) => otherKeys.some((o) => keysConflict(k, o)))) conflicts.push(otherId)
+      if (keys.some((k) => otherKeys.some((o) => keysConflict(k, o)))) conflicts.push(other.id)
     }
     if (conflicts.length) {
       throw new FailureError(409, `Conflicts with active failure(s): ${conflicts.join(', ')}`, { conflicts_with: conflicts })
     }
 
-    const clear = this.resolveClear(id, body)
+    const clear = this.resolveClear(id, body, catalog)
     const startedAt = this.now()
     const entry = {
       id,
-      name: this.catalog.get(id).name || id,
+      industryId: ctx.industryId ?? '',
+      catalog,
+      name: catalog.get(id).name || id,
       values,
       plan,
       startedAt,
@@ -91,7 +113,7 @@ class FailureOrchestrator {
       firedSteps: 0,
       handles: [],
     }
-    this.active.set(id, entry)
+    this.active.set(key, entry)
 
     // Fire every step due at t=0 right away.
     const initial = plan.steps.filter((s) => s.at <= 0).length
@@ -101,7 +123,7 @@ class FailureOrchestrator {
 
     if (step0Targets.length && step0Targets.every((t) => this.lastPush.get(t)?.status === 'unreachable')) {
       this.cancel(entry)
-      this.active.delete(id)
+      this.active.delete(key)
       await this.push(step0Targets)
       throw new FailureError(502, `No target of "${id}" is reachable: ${step0Targets.join(', ')}`, {
         targets: step0Targets.map((t) => ({ service: t, status: 'unreachable', reason: this.lastPush.get(t)?.reason ?? null })),
@@ -112,7 +134,7 @@ class FailureOrchestrator {
     plan.steps.forEach((step, i) => {
       if (i < initial) return
       entry.handles.push(this.timers.setTimeout(() => {
-        if (this.active.get(id) !== entry) return
+        if (this.active.get(key) !== entry) return
         entry.firedSteps = Math.max(entry.firedSteps, i + 1)
         this.push([...new Set(step.actions.map((a) => a.target))])
           .catch((err) => this.log.error?.(`[failures] step ${i} of ${id} failed to push: ${err.message}`))
@@ -121,7 +143,7 @@ class FailureOrchestrator {
 
     if (entry.expiresAt) {
       entry.handles.push(this.timers.setTimeout(() => {
-        this.stop(id).catch((err) => this.log.error?.(`[failures] auto-clear of ${id} failed: ${err.message}`))
+        this.stop(id, ctx).catch((err) => this.log.error?.(`[failures] auto-clear of ${id} failed: ${err.message}`))
       }, clear.minutes * 60000))
     }
 
@@ -129,31 +151,59 @@ class FailureOrchestrator {
     return this.view(entry)
   }
 
-  async stop (id) {
-    const entry = this.active.get(id)
+  async stop (id, ctx = {}) {
+    const key = activeKey(ctx.industryId, id)
+    const entry = this.active.get(key)
     if (!entry) throw new FailureError(404, `Failure "${id}" is not active`)
     this.cancel(entry)
-    this.active.delete(id)
+    this.active.delete(key)
     const targets = entry.plan.targets
     await this.push(targets)
     this.emitEvent('stop', entry)
     return { stopped: id, targets: targets.map((t) => this.targetStatus(t)) }
   }
 
-  /** Stop everything, then DELETE /admin/faults on EVERY known target regardless of tracked state. */
-  async resetAll () {
-    const stopped = [...this.active.keys()]
-    for (const entry of this.active.values()) {
+  /**
+   * Stop failures, then reconcile the targets they touched.
+   * ctx.industryId set: only that industry's failures; touched targets are
+   * re-pushed with the remaining desired set (faults from other industries
+   * survive; targets that empty out get cleared by the push).
+   * No ctx: legacy global reset -- stop everything, then DELETE /admin/faults
+   * on EVERY known target regardless of tracked state.
+   */
+  async resetAll (ctx) {
+    const wanted = ctx && ctx.industryId != null ? ctx.industryId : null
+    const stopped = []
+    const affected = new Set()
+    for (const [key, entry] of [...this.active]) {
+      if (wanted != null && entry.industryId !== wanted) continue
       this.cancel(entry)
       this.emitEvent('stop', entry)
+      this.active.delete(key)
+      stopped.push(entry.id)
+      for (const t of this.firedTargets(entry)) affected.add(t)
     }
-    this.active.clear()
-    const results = await Promise.all(Object.keys(this.targetUrls).map((t) => this.enqueue(t, () => this.clearTarget(t))))
-    return {
-      stopped,
-      cleared: results.filter((r) => r.ok).map((r) => r.service),
-      errors: results.filter((r) => !r.ok).map((r) => ({ service: r.service, error: r.reason })),
+    if (wanted == null) {
+      const results = await Promise.all(Object.keys(this.targetUrls).map((t) => this.enqueue(t, () => this.clearTarget(t))))
+      return {
+        stopped,
+        cleared: results.filter((r) => r.ok).map((r) => r.service),
+        errors: results.filter((r) => !r.ok).map((r) => ({ service: r.service, error: r.reason })),
+      }
     }
+    // Per-industry reset: recompute the desired set on touched targets --
+    // targets still carrying another industry's faults are re-pushed, targets
+    // that empty out are cleared by pushTarget.
+    const targets = [...affected]
+    await this.push(targets)
+    const cleared = []
+    const errors = []
+    for (const t of targets) {
+      const last = this.lastPush.get(t)
+      if (last?.status === 'cleared') cleared.push(t)
+      else if (last?.status === 'unreachable') errors.push({ service: t, error: last.reason })
+    }
+    return { stopped, cleared, errors }
   }
 
   /** Re-push every target that currently has faults, and retry failed clears. */
@@ -182,8 +232,11 @@ class FailureOrchestrator {
     for (const entry of this.active.values()) this.cancel(entry)
   }
 
-  listActive () {
-    return [...this.active.values()].map((e) => this.view(e))
+  listActive (ctx) {
+    const wanted = ctx && ctx.industryId != null ? ctx.industryId : null
+    return [...this.active.values()]
+      .filter((e) => wanted == null || e.industryId === wanted)
+      .map((e) => this.view(e))
   }
 
   hasActive () { return this.active.size > 0 }
@@ -217,8 +270,8 @@ class FailureOrchestrator {
   // Internals
   // -------------------------------------------------------------------------
 
-  resolveClear (id, body) {
-    const cfg = this.catalog.clearConfig(id)
+  resolveClear (id, body, catalog = this.catalog) {
+    const cfg = catalog.clearConfig(id)
     const mode = body.clear_mode === 'auto' || body.clear_mode === 'manual' ? body.clear_mode : cfg.mode
     const requested = Number(body.clear_minutes)
     const minutes = Math.min(cfg.max, Math.max(cfg.min, Number.isFinite(requested) && requested > 0 ? requested : cfg.minutes))
@@ -320,7 +373,7 @@ class FailureOrchestrator {
   emitEvent (phase, entry) {
     if (!this.dtEvents) return
     Promise.resolve()
-      .then(() => this.dtEvents.emit(phase, { id: entry.id, name: entry.name, def: this.catalog.has(entry.id) ? this.catalog.get(entry.id) : {}, plan: entry.plan }))
+      .then(() => this.dtEvents.emit(phase, { id: entry.id, name: entry.name, def: entry.catalog && entry.catalog.has(entry.id) ? entry.catalog.get(entry.id) : {}, plan: entry.plan }))
       .catch((err) => this.log.warn?.(`[failures] dtEvents ${phase} for ${entry.id} failed: ${err.message}`))
   }
 }
