@@ -140,6 +140,40 @@ public class TransitionScheduler {
         }
     }
 
+    /**
+     * FR-5.6 OPTION A (upload seeding): idempotently create this industry's
+     * baseline entities from the active config -- top up each simpleSteadyState
+     * generator type to its configured maxActive. Count-based convergence means
+     * re-seeding never duplicates (a no-op once the live count reaches
+     * maxActive), and the FR-6.3 instance-wide cap is honoured exactly as the
+     * tick loop honours it. Returns per-type spawned counts; empty when the
+     * feed has not propagated the industry yet (the controller turns that into
+     * a retryable 404).
+     */
+    public Map<String, Integer> seedBaseline(String industryId) {
+        Map<String, Integer> seeded = new java.util.LinkedHashMap<>();
+        IndustryContext.run(industryId, () -> {
+            Map<String, EntityDefinition> defs = configLoader.allFor(industryId);
+            for (Map.Entry<String, EntityDefinition> entry : defs.entrySet()) {
+                EntityDefinition.GeneratorDef gen = entry.getValue().getGenerator();
+                if (gen == null || !"simpleSteadyState".equals(gen.getStrategy())) continue;
+                Integer maxActive = gen.getMaxActive();
+                if (maxActive == null || maxActive <= 0) continue;
+                // FR-6.3: instance-wide budget -- same check the tick loop makes.
+                if (maxActiveEntities > 0 && computeInstanceActiveTotal() >= maxActiveEntities) continue;
+                String entityType = entry.getKey();
+                long active = repository.countByIndustryIdAndEntityTypeAndStateNotIn(
+                        industryId, entityType, EntityEngineService.terminalStates(entry.getValue()));
+                int toSeed = (int) Math.max(0L, maxActive - active);
+                for (int i = 0; i < toSeed; i++) {
+                    service.create(entityType, null);
+                }
+                seeded.put(entityType, toSeed);
+            }
+        });
+        return seeded;
+    }
+
     @Scheduled(fixedDelay = 300_000)
     public void backfillTick() {
         // Per-industry, same context pinning as tick().
