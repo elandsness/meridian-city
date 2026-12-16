@@ -242,7 +242,7 @@ async function proxyRoutes (fastify, opts) {
       const requestId = uuidv4()
 
       request.log.info(
-        { method: request.method, targetUrl, requestId, service: route.serviceName },
+        { method: request.method, targetUrl, requestId, service: route.serviceName, industry: request.meridianIndustry },
         'proxying request'
       )
 
