@@ -105,9 +105,20 @@ test('the public routes skip the industry gate; the write surface does not open'
   assert.notEqual(res.statusCode, 400)
   assert.equal(res.statusCode, 200)
   // Uploads/removals stay behind the admin-gated demo-control prefix: a bare
-  // POST to the public path is not a route (404), never a silent 2xx.
+  // POST to the public path is not a writable route (405), never a silent 2xx.
   const post = await app.inject({ method: 'POST', url: '/api/v1/industries', payload: {} })
-  assert.equal(post.statusCode, 404)
+  assert.equal(post.statusCode, 405)
+})
+
+test('/industry-assets/ is a first-class gateway path forwarded to demo-control', async (t) => {
+  const { app, fake } = await makeGate(t, FEED_ROWS)
+  const seen = []
+  fake.on('request', (req) => seen.push(req.url))
+  const res = await app.inject({ method: 'GET', url: '/industry-assets/hero-airport.jpg' })
+  // The fake demo-control answers 200 for every non-feed path; the point is
+  // the gateway routes it (no more "No upstream route configured" 404).
+  assert.equal(res.statusCode, 200)
+  assert.ok(seen.some((u) => u.startsWith('/industry-assets/')), 'the request reached demo-control')
 })
 
 test('a 304 poll is the cheap steady state, not poll_failed', async (t) => {

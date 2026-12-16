@@ -8,7 +8,6 @@ const authPlugin = require('./plugins/auth')
 const healthRoutes = require('./routes/health')
 const authRoutes = require('./routes/auth')
 const proxyRoutes = require('./routes/proxy')
-const publicIndustryRoutes = require('./routes/public-industries')
 const { IndustryRegistry, isIndustryExemptPath } = require('./industry-registry')
 const { createFaultAgent } = require('./faultAgent')
 const { createLoginLimiter } = require('./admin-login-limiter')
@@ -156,10 +155,8 @@ async function build () {
 
   await app.register(healthRoutes, { config })
   await app.register(authRoutes, { config })
-  // FR-7.1: public industry discovery (GET /api/v1/industries,
-  // GET /api/v1/industries/:id/config) — registered before the /api/v1/*
-  // proxy wildcard; Fastify's router prefers these static/parametric routes.
-  await app.register(publicIndustryRoutes, { industryRegistry })
+  // The public industry routes (FR-7.1) and /industry-assets/ are first-class
+  // entries in the proxy route table — no separate plugin.
   await app.register(proxyRoutes, { config, industryRegistry })
 
   return app
