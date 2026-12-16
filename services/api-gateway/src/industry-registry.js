@@ -93,6 +93,12 @@ class IndustryRegistry {
       } else {
         const upstream = await undiciRequest(url, { headersTimeout: 5000, bodyTimeout: 5000 })
         res = { statusCode: upstream.statusCode, body: upstream.body }
+        if (upstream.statusCode === 304) {
+          // Nothing changed — the cheap steady state (demo-control answers 304
+          // when since_version matches its config_version). Not a failure.
+          await upstream.body.text().catch(() => {})
+          return
+        }
         if (upstream.statusCode === 200) {
           const feed = await upstream.body.json()
           this._applyFeed(feed)
