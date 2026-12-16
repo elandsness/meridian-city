@@ -62,11 +62,13 @@ describe('NewsTicker', () => {
     expect(headline.textContent.length).toBeGreaterThan(0)
   })
 
-  it('renders "Breaking" badge', () => {
+  it('renders "Breaking" badge and the config-driven company name', () => {
     render(<NewsTicker headlines={['Test Headline']} />)
 
     expect(screen.getByText('Breaking')).toBeTruthy()
-    expect(screen.getByText('Meridian News')).toBeTruthy()
+    // User-facing branding comes from the active industry config, never a
+    // hardcoded product name -- the mock above supplies 'Test Company'.
+    expect(screen.getByText('Test Company')).toBeTruthy()
   })
 
   it('renders headline text', () => {
