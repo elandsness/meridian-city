@@ -255,3 +255,43 @@ func TestSyncFromFeedEmptyKeepsSeed(t *testing.T) {
 	}
 	m.StopAll()
 }
+
+// FR-6.6/AC-6: the boot (install-time) industry is feed-managed from the first
+// poll -- when the feed stops serving it (row removed, id gone entirely), the
+// seeded fleet stops within one poll instead of regenerating forever.
+func TestSyncFromFeedStopsBootIndustryWhenFeedOmitsIt(t *testing.T) {
+	m := testManager(t)
+	m.SetBootIndustry("city")
+	m.SeedIndustry("city", testConfig(2, "", 0))
+	m.Initialize(context.Background())
+	if got := len(m.ListDevices("city", "")); got != 2 {
+		t.Fatalf("boot devices: got %d want 2", got)
+	}
+
+	// Feed serves a different industry set (city removed upstream).
+	feed := feedSnapshot(t, 1, "airport",
+		row("airport", "active", `{"iot":{"enabled":true,"deviceTypes":[{"type":"gate_sensor","count":1,"metrics":[{"name":"iot.gate.state","unit":"1","min":0,"max":1,"pattern":"steady"}]}]}}`),
+	)
+	feed.PollOnce()
+	if !m.SyncFromFeed(feed) {
+		t.Fatal("sync should report a change")
+	}
+	if got := len(m.ListDevices("city", "")); got != 0 {
+		t.Errorf("removed boot industry devices: got %d want 0", got)
+	}
+	if got := len(m.ListDevices("airport", "")); got != 1 {
+		t.Errorf("feed industry devices: got %d want 1", got)
+	}
+
+	// Re-upload of the id: the feed serving it again respawns the population.
+	feed2 := feedSnapshot(t, 2, "city",
+		row("city", "active", `{"iot":{"enabled":true,"deviceTypes":[{"type":"train","count":1,"metrics":[{"name":"iot.train.speed","unit":"km/h","min":0,"max":100,"pattern":"steady"}]}]}}`),
+		row("airport", "active", `{"iot":{"enabled":true,"deviceTypes":[{"type":"gate_sensor","count":1,"metrics":[{"name":"iot.gate.state","unit":"1","min":0,"max":1,"pattern":"steady"}]}]}}`),
+	)
+	feed2.PollOnce()
+	m.SyncFromFeed(feed2)
+	if got := len(m.ListDevices("city", "")); got != 1 {
+		t.Errorf("re-uploaded boot industry devices: got %d want 1", got)
+	}
+	m.StopAll()
+}

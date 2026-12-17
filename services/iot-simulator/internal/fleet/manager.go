@@ -132,7 +132,11 @@ func (m *Manager) DefaultIndustry() string {
 // SeedIndustry installs the boot file's fleet under the given industry
 // (FR-4.6 boot seed: the mounted iot-config.json is the install-time
 // industry's bootstrap/fallback). Must be called before the feed poller starts
-// (main wires this at boot).
+// (main wires this at boot). The boot industry is registered as feed-managed
+// (feedSeen) from here on: when the feed stops serving it (row removed, or the
+// id no longer exists at all), SyncFromFeed's stop loop retires the fleet within
+// one poll (FR-6.6/AC-6) -- a removed install industry must not regenerate
+// forever just because it was seeded from the mounted file.
 func (m *Manager) SeedIndustry(industry string, cfg *config.Config) {
 	if cfg == nil {
 		return
@@ -142,6 +146,7 @@ func (m *Manager) SeedIndustry(industry string, cfg *config.Config) {
 	fleet := newIndustryFleet(cfg)
 	fleet.setConfig(cfg, nil)
 	m.fleets[industry] = fleet
+	m.feedSeen[industry] = true
 }
 
 // Initialize spawns the boot population for every seeded industry. Call once
