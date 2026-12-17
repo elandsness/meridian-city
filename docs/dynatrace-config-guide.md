@@ -1,6 +1,14 @@
 # Dynatrace Tenant Configuration Guide
 
-After deploying the platform, configure your Dynatrace tenant to enable the advanced demo features. All configuration described here is done manually in the Dynatrace UI.
+After deploying the platform, configure your Dynatrace tenant to enable the advanced demo features.
+
+**What is automatic vs manual.** The business-observability core — the OpenPipeline
+business-events pipeline, its logs-routing entry, Business Flows, per-industry Grail
+Filter Segments, and per-industry RUM frontends for the public portal — is
+**auto-provisioned** at deploy time and at industry **upload** time by
+`helm/files/provision-dynatrace-business-config.py` (§2.2, §3, §8). SLOs, alerting,
+dashboards, and the ops-dashboard's instance-level RUM app remain **manual** UI
+steps (§4–§8). Everything manual is done in the Dynatrace UI.
 
 **Time required**: ~45 minutes for a full configuration.
 
@@ -86,6 +94,43 @@ A post-install/post-upgrade Helm hook Job runs
 > **`<hash>` is the per-instance hash** (e.g. `a1b2`) that `scripts/deploy.sh`
 > generates. For a legacy single-instance install, the names fall back to `meridian-business-events`,
 > provider `meridian.<industry.id>`, prefix `[Meridian] `, namespace `meridian`.
+
+**Upload-time provisioning (industry scope).** When an industry is uploaded via
+Demo Control Admin › Industries, demo-control-api starts a Kubernetes Job
+(`prov-<id>`, deterministically named per industry) running the same script with
+`DT_SCOPE=industry`. It creates **only that industry's** objects:
+
+4. **Per-industry Business Flows** derived from the uploaded entity state machines,
+   titled with the industry's flow prefix; on replace, this industry's stale flows
+   are dropped (FR-2.6).
+5. **A Grail Filter Segment** `meridian(<hash>)-<id>` — the per-industry telemetry
+   boundary (FR-2.3). Its name is shown in the Admin table with a copy button (FR-1.8).
+6. **A RUM frontend** `meridian(<hash>)-<id>` for the public portal (FR-2.9); its
+   agentless tag is captured while the frontend is fresh and rides the config feed
+   to the browser (`config.rum_tag` — see §8).
+
+The platform token is mounted into the **Job only** (never into demo-control-api's
+own env), and the launcher is in-cluster only: outside a cluster, uploads still
+store and serve config while provisioning is a logged no-op.
+
+**Removal and purge (`DT_ACTION=delete`).** Industry removal is two-phase: the row
+is marked `removing` (generation stops on that config_version bump) and a
+`deprov-<id>` Job runs the script with `DT_ACTION=delete`, removing **only that
+industry's** Dynatrace objects; the row is deleted when the Job succeeds, or left
+`removal_failed` (with log tail and Retry) on failure. `helm uninstall` /
+`scripts/teardown.sh` runs the same delete path via the chart's pre-delete hook,
+removing only this instance's objects. RUM frontends cannot be listed tenant-side
+(the collection GET is 405), so demo-control's rows are the only durable source of
+frontend ids — an internal endpoint (`/internal/provisioning/rum-frontends`,
+in-cluster only) lets the pre-delete hook collect them before the database goes
+away.
+
+**Shared logs-routing merge semantics.** The routing entry (item 2) is merged into
+the single shared `builtin:openpipeline.logs.routing` object, keyed by this
+instance's pipeline name — concurrent instances on the same tenant each own exactly
+one entry and never overwrite each other's. The delete path removes only this
+instance's entry, leaving the shared object and every other instance's objects
+intact.
 
 ### 3.2 Enable it
 
@@ -242,20 +287,26 @@ AI Observability is enabled automatically when Dynatrace receives spans with Gen
 
 ## 8. RUM — Front-end User sessions
 
-Both SPAs (public-portal, ops-dashboard) report Real User Monitoring via the Dynatrace agentless RUM JS.
+**Public portal — per-industry, automatic (FR-7.6).** The public portal no longer
+uses a static snippet: when an industry is uploaded, the provisioner creates its
+RUM frontend (§3.1, item 6) and captures the agentless tag while it is fresh; the
+tag rides the config feed to the browser (`config.rum_tag`) and the portal loads
+the RUM agent at runtime for the selected industry
+(`frontends/public-portal/src/lib/rum-loader.js`). The `publicPortal.rum` block in
+values is DEPRECATED — kept only so existing `values-custom.yaml` files still
+merge cleanly; the chart does not consume it.
 
-1. In Dynatrace create a **web application** for each SPA: **Web → Set up → Manual insertion**.
+**Ops dashboard — instance-level, manual (NG5).** The command center keeps a
+single instance-level RUM app, injected via nginx `sub_filter`:
+
+1. In Dynatrace create a **web application**: **Web → Set up → Manual insertion**.
 2. Copy the `<script ...></script>` tag.
 3. Paste into `values-custom.yaml` and enable:
 ```yaml
-publicPortal:
-  rum:
-    enabled: true
-    snippet: '<script src="https://.../ruxitagentjs_....js" ...></script>'
 opsDashboard:
   rum:
     enabled: true
-    snippet: '<script ...></script>'
+    snippet: '<script src="https://.../ruxitagentjs_....js" ...></script>'
 ```
 4. Redeploy (`scripts/deploy.sh`).
 
@@ -267,7 +318,7 @@ Before a customer demo, verify these are all working:
 - [ ] All 12 services visible in Dynatrace Services.
 - [ ] IoT metrics visible under `iot.*`.
 - [ ] AI Observability shows chatbot traces.
-- [ ] RUM: both web apps report sessions + user actions.
+- [ ] RUM: the public portal's per-industry RUM frontends (created on upload) and the ops-dashboard app report sessions + user actions.
 - [ ] Business Events funnels show data for the active industry entities.
 - [ ] All 6 SLOs are in the green.
 - [ ] Test fault injection: inject DB slowdown → wait 2 min → confirm Davis problem card.
