@@ -26,6 +26,7 @@
 
 const { FailureError } = require('../failures/errors')
 const { clearAllFaultGates } = require('../iotOps')
+const { industryHeaders } = require('../industry-headers')
 
 function sendError (reply, err) {
   if (err instanceof FailureError) {
@@ -80,7 +81,7 @@ async function failureRoutes (fastify) {
     const result = await orchestrator.resetAll(ctx)
     // Until iot-simulator speaks /admin/faults (iot_anomaly), its legacy
     // per-device-type fault gates are the IoT fault path -- clear those too.
-    const gates = await clearAllFaultGates().catch(() => ({ cleared: [] }))
+    const gates = await clearAllFaultGates(industryHeaders(request)).catch(() => ({ cleared: [] }))
     return { ...result, iot_fault_gates_cleared: gates.cleared ?? [] }
   })
 }

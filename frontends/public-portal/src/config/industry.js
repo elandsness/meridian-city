@@ -16,6 +16,7 @@ let state = {
   industries: [], // picker items [{industry_id, is_default}]
   configVersion: 0, // feed version from the picker -- react-query key part (FR-7.1)
   notice: null, // { missing, showing } -- FR-7.2 dismissible fallback notice
+  configError: null, // { industryId, message } -- the active industry's config fetch failed (F2)
 }
 const listeners = new Set()
 let queryClient = null
@@ -55,7 +56,7 @@ export function resetIndustryStore() {
   queryClient = null
   onConfig = null
   fallbackInFlight = null
-  emit({ industryId: null, config: DEFAULT_CONFIG, industries: [], configVersion: 0, notice: null })
+  emit({ industryId: null, config: DEFAULT_CONFIG, industries: [], configVersion: 0, notice: null, configError: null })
 }
 
 // ---------------------------------------------------------------------------
@@ -112,8 +113,14 @@ async function loadConfigFor(industryId, version) {
     // the agent at runtime (once per page load — the loader guards). Absent
     // until the industry-scope provisioner reports a tag, and in local dev.
     loadRumTag(merged.rum_tag)
+    if (state.configError) emit({ configError: null })
     return merged
-  } catch {
+  } catch (err) {
+    // F2: surface the failure instead of silently rendering the default skin.
+    // Only while this industry is still the active one.
+    if (state.industryId === industryId) {
+      emit({ configError: { industryId, message: err?.message || String(err) } })
+    }
     return DEFAULT_CONFIG
   }
 }

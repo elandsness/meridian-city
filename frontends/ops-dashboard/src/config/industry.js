@@ -15,11 +15,16 @@ let state = {
   industries: [], // picker items [{industry_id, is_default}]
   configVersion: 0, // feed version from the picker -- react-query key part (FR-7.1)
   notice: null, // { missing, showing } -- FR-7.2 dismissible fallback notice
+  configError: null, // { industryId, message } -- the active industry's config fetch failed (F2)
 };
 const listeners = new Set();
 let queryClient = null;
 let onConfig = null;
 let fallbackInFlight = null;
+// Monotonic switch sequence: guards switchIndustry against a slower earlier
+// response overwriting a newer skin (F2 race). Every switch bumps it; a switch
+// that is no longer the latest stops mutating shared state once it notices.
+let switchSeq = 0;
 
 function emit(patch) {
   state = { ...state, ...patch };
@@ -54,7 +59,8 @@ export function resetIndustryStore() {
   queryClient = null;
   onConfig = null;
   fallbackInFlight = null;
-  emit({ industryId: null, config: DEFAULT_CONFIG, industries: [], configVersion: 0, notice: null });
+  switchSeq = 0;
+  emit({ industryId: null, config: DEFAULT_CONFIG, industries: [], configVersion: 0, notice: null, configError: null });
 }
 
 // ---------------------------------------------------------------------------
@@ -106,8 +112,16 @@ async function loadConfigFor(industryId, version) {
       ['industry-config', industryId, version],
       () => fetchJson(`/api/v1/industries/${encodeURIComponent(industryId)}/config`),
     );
+    if (state.configError) emit({ configError: null });
     return mergeConfig(DEFAULT_CONFIG, raw);
-  } catch {
+  } catch (err) {
+    // F2: surface the failure instead of silently rendering the default skin.
+    // Only while this industry is still the active one -- a switch that already
+    // supersedes it is dropped by the switchIndustry race guard, and surfacing
+    // its error now would show a stale banner over the newer skin.
+    if (state.industryId === industryId) {
+      emit({ configError: { industryId, message: err?.message || String(err) } });
+    }
     return DEFAULT_CONFIG;
   }
 }
@@ -160,6 +174,7 @@ export async function bootstrapIndustry({ queryClient: qc, onConfig: titleFn } =
 // else": no server-side state, no cookies.
 export async function switchIndustry(industryId) {
   if (!industryId || industryId === state.industryId) return;
+  const mySeq = ++switchSeq;
   emit({ industryId, notice: null });
   // Cached entity/journey/analytics data belongs to the previous industry.
   queryClient?.clear();
@@ -167,14 +182,17 @@ export async function switchIndustry(industryId) {
   let version = state.configVersion;
   try {
     const picker = await cachedFetch(queryClient, ['industries'], () => fetchJson('/api/v1/industries'));
+    if (mySeq !== switchSeq) return; // a newer switch took over -- drop this one
     const items = Array.isArray(picker?.items) ? picker.items : [];
     version = picker?.config_version ?? version;
     emit({ industries: items, configVersion: version });
   } catch {
+    if (mySeq !== switchSeq) return; // a newer switch took over -- drop this one
     // keep the last known picker list
   }
 
   const config = await loadConfigFor(industryId, version);
+  if (mySeq !== switchSeq) return; // a slower earlier response must not overwrite the newer skin
   applyTheme(config);
   onConfig?.(config);
   emit({ config });

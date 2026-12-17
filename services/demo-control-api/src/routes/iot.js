@@ -16,21 +16,7 @@
 
 const config = require('../config')
 const proxy = require('../proxy')
-
-/**
- * Phase 3 (FR-3.2): forward the caller's industry so iot-simulator can scope
- * fleet operations per industry. The gateway resolves/validates the header on
- * every non-exempt /api/v1 path (missing => default industry, unknown => 400
- * at the edge); absent here means a direct in-cluster call, which the
- * simulator resolves to its own default industry.
- *
- * @param {import('fastify').FastifyRequest} request
- * @returns {object|undefined} headers object for the proxy helpers
- */
-function industryHeaders (request) {
-  const id = request.headers['x-meridian-industry']
-  return typeof id === 'string' && id ? { 'x-meridian-industry': id } : undefined
-}
+const { industryHeaders } = require('../industry-headers')
 
 /**
  * @param {import('fastify').FastifyInstance} fastify

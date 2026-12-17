@@ -45,4 +45,16 @@ describe('IndustryNotice (FR-7.2)', () => {
     render(<IndustryNotice />)
     expect(screen.queryByRole('status')).toBeNull()
   })
+
+  it('surfaces an error banner when the active industry config fetch fails (F2)', async () => {
+    window.history.replaceState(null, '', '/?industry=airport')
+    stubFetch({
+      '/api/v1/industries': { items: [{ industry_id: 'airport', is_default: true }], config_version: 7 },
+      // airport config route intentionally absent -> stubFetch 404s it
+    })
+    await bootstrapIndustry()
+    expect(getIndustryState().configError).toBeTruthy()
+    render(<IndustryNotice />)
+    expect(screen.getByRole('alert').textContent).toContain('airport')
+  })
 })

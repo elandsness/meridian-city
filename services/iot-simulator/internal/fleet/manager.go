@@ -337,7 +337,14 @@ func (m *Manager) registerLocked(fleet *industryFleet, d *Device) {
 }
 
 func (m *Manager) startTicking(parentCtx context.Context, d *Device) {
-	ctx, cancel := context.WithCancel(parentCtx)
+	// The device's tick loop must outlive whatever request happened to spawn
+	// it: an admin-API POST /api/v1/iot/devices handler's ctx is cancelled the
+	// moment the HTTP response is sent, which would silently stop the new
+	// device's emitter. WithoutCancel detaches from the parent's cancellation
+	// (values still propagate); the device is stopped explicitly via its stored
+	// cancel (StopAll / RemoveDevice / stopIndustryLocked). Boot devices are
+	// likewise stopped by StopAll on shutdown, not by the signal ctx.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
 	d.cancel = cancel
 	go m.runDevice(ctx, d)
 }
@@ -418,7 +425,7 @@ func (m *Manager) tick(ctx context.Context, tracer trace.Tracer, d *Device) {
 
 	if d.logCfg != nil && len(d.logCfg.Messages) > 0 && rand.Float64() < d.logCfg.EmitProbabilityPerTick {
 		msg := d.logCfg.Messages[rand.Intn(len(d.logCfg.Messages))]
-		m.logs.Emit(spanCtx, msg.Level, msg.Template, d.ID, d.Type, d.ParentID)
+		m.logs.Emit(spanCtx, msg.Level, msg.Template, d.ID, d.Type, d.ParentID, d.Industry)
 	}
 }
 

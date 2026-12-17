@@ -174,3 +174,46 @@ describe('switchIndustry / dismissNotice', () => {
     expect(getIndustryState().notice).toBeNull()
   })
 })
+
+describe('F2 review fixes', () => {
+  it('switchIndustry ignores a slower earlier response so the newest skin wins', async () => {
+    const delay = (ms) => new Promise((r) => setTimeout(r, ms))
+    global.fetch = vi.fn(async (url) => {
+      if (url === '/api/v1/industries') return { ok: true, status: 200, json: async () => PICKER }
+      if (url === '/api/v1/industries/airport/config') {
+        await delay(25) // slower earlier response
+        return { ok: true, status: 200, json: async () => ({ company: { name: 'SkyPort' } }) }
+      }
+      if (url === '/api/v1/industries/banking/config') {
+        return { ok: true, status: 200, json: async () => ({ company: { name: 'BankingCorp' } }) }
+      }
+      return { ok: false, status: 404, json: async () => ({}) }
+    })
+    await bootstrapIndustry() // city
+    // Fire airport (slow) then banking (fast) without awaiting the first.
+    await Promise.all([switchIndustry('airport'), switchIndustry('banking')])
+    expect(getActiveIndustryId()).toBe('banking')
+    // Without the race guard the slower airport config would land last.
+    expect(getIndustryState().config.company.name).toBe('BankingCorp')
+  })
+
+  it('surfaces a config-error state when the active industry config fetch fails, clears on success', async () => {
+    stubFetch({
+      '/api/v1/industries': PICKER,
+      '/api/v1/industries/city/config': { company: { name: 'Meridian City' } },
+      '/api/v1/industries/banking/config': { company: { name: 'BankingCorp' } },
+      // airport config route intentionally absent -> stubFetch 404s it
+    })
+    await bootstrapIndustry() // city loads cleanly
+    expect(getIndustryState().configError).toBeNull()
+
+    await switchIndustry('airport') // config 404s
+    expect(getActiveIndustryId()).toBe('airport')
+    expect(getIndustryState().configError).toBeTruthy()
+    expect(getIndustryState().configError.industryId).toBe('airport')
+
+    await switchIndustry('banking') // success clears the error
+    expect(getActiveIndustryId()).toBe('banking')
+    expect(getIndustryState().configError).toBeNull()
+  })
+})

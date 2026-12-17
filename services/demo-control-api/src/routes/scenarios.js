@@ -16,6 +16,7 @@
 
 const { sendError } = require('./failures')
 const { clearAllFaultGates } = require('../iotOps')
+const { industryHeaders } = require('../industry-headers')
 
 function legacyActive (orchestrator, ctx) {
   const items = orchestrator.listActive(ctx)
@@ -83,7 +84,7 @@ async function scenarioRoutes (fastify) {
   fastify.post('/api/v1/scenarios/reset-all', async (request) => {
     const ctx = await ctxOf(request)
     const result = await orchestrator.resetAll(ctx)
-    const gateReset = await clearAllFaultGates().catch(() => ({ ok: false, cleared: [] }))
+    const gateReset = await clearAllFaultGates(industryHeaders(request)).catch(() => ({ ok: false, cleared: [] }))
     return { reset: true, ...result, iot_fault_gates_cleared: gateReset.cleared ?? [] }
   })
 }

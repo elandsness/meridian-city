@@ -15,12 +15,14 @@
 
 const config = require('../config')
 const proxy = require('../proxy')
+const { industryHeaders } = require('../industry-headers')
 
 async function fleetRoutes (fastify) {
-  fastify.get('/api/v1/fleet/status', async (_request, reply) => {
+  fastify.get('/api/v1/fleet/status', async (request, reply) => {
+    const headers = industryHeaders(request)
     const [typesResult, devicesResult] = await Promise.all([
-      proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/device-types`),
-      proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices`),
+      proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/device-types`, undefined, headers),
+      proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices`, undefined, headers),
     ])
 
     if (!typesResult.ok) {
@@ -47,12 +49,13 @@ async function fleetRoutes (fastify) {
   // exposes additive "add N" / single "remove by id" -- this computes the
   // delta against the live count and does the add or the N removals.
   fastify.post('/api/v1/fleet/resize', async (request, reply) => {
+    const headers = industryHeaders(request)
     const { type, count } = request.body || {}
     if (!type || typeof count !== 'number' || count < 0) {
       return reply.status(400).send({ error: 'type (string) and count (non-negative number) are required' })
     }
 
-    const listResult = await proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices?type=${encodeURIComponent(type)}`)
+    const listResult = await proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices?type=${encodeURIComponent(type)}`, undefined, headers)
     if (!listResult.ok) {
       return reply.status(502).send({ ok: false, error: 'iot-simulator unreachable' })
     }
@@ -60,13 +63,13 @@ async function fleetRoutes (fastify) {
     const delta = count - current.length
 
     if (delta > 0) {
-      const result = await proxy.post(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices`, { type, count: delta })
+      const result = await proxy.post(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices`, { type, count: delta }, undefined, headers)
       return reply.status(result.ok ? 200 : 502).send({ ok: result.ok, added: delta, error: result.error })
     }
     if (delta < 0) {
       const toRemove = current.slice(0, -delta)
       const results = await Promise.all(
-        toRemove.map((d) => proxy.del(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices/${encodeURIComponent(d.id)}`))
+        toRemove.map((d) => proxy.del(`${config.IOT_SIMULATOR_URL}/api/v1/iot/devices/${encodeURIComponent(d.id)}`, undefined, headers))
       )
       const removed = results.filter((r) => r.ok).length
       return reply.send({ ok: removed === toRemove.length, removed })
