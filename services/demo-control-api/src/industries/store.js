@@ -91,9 +91,45 @@ function summarize (record) {
   }
 }
 
+// F3.4: backend methods that mutate feed-visible state (rows or the version
+// counter). The store wraps them so every mutation drops the in-process feed
+// cache -- exact invalidation with no TTL, safe because demo-control runs a
+// single replica and all writes funnel through this store.
+const FEED_MUTATING_BACKEND_METHODS = [
+  'upsertIndustry',
+  'removeIndustry',
+  'setDefault',
+  'updateProvisioning',
+  'bumpVersion',
+  'setRemovalState',
+]
+
+function wrapFeedMutators (backend, store) {
+  const wrapped = { ...backend }
+  for (const name of FEED_MUTATING_BACKEND_METHODS) {
+    const fn = backend[name]
+    if (typeof fn !== 'function') continue
+    wrapped[name] = async (...args) => {
+      const result = await fn.apply(backend, args)
+      store._feedCache = null
+      store._feedGen += 1
+      return result
+    }
+  }
+  return wrapped
+}
+
 class IndustryStore {
   constructor ({ backend, logger, maxIndustries = 5, onIndustryRemoving = null } = {}) {
-    this.backend = backend
+    // F3.4: in-process feed cache + generation counter (see feed()).
+    this._feedCache = null
+    this._feedGen = 0
+    // F3.4: demo-control runs a single replica and every write to
+    // demo_config goes through this store (db.js only runs DDL), so
+    // mutation-driven cache invalidation is exact: wrap the backend's
+    // mutating methods to drop the cached snapshot. This removes the
+    // per-request DB round trip the failure resolver used to pay.
+    this.backend = wrapFeedMutators(backend, this)
     this.logger = logger || console
     this.maxIndustries = maxIndustries
     // FR-1.11 lifecycle hook (user ruling 2026-12-17): called (awaited) when
@@ -329,12 +365,17 @@ class IndustryStore {
    */
   async feed () {
     await this.ensureReady()
+    // F3.4: serve from the in-process cache while it is current. The
+    // generation guard ensures a snapshot read across a mutation is never
+    // adopted (the wrapped mutators bumped _feedGen while we were reading).
+    if (this._feedCache) return this._feedCache
+    const gen = this._feedGen
     // R2: ONE consistent read for rows+version (backend.feedSnapshot) -- the
     // old two-await shape could tear the pair mid-upload and pin pollers to a
     // stale snapshot until the next version change.
     const { version, rows } = await this.backend.feedSnapshot()
     const fallback = rows.find((r) => r.is_default) || null
-    return {
+    const payload = {
       config_version: version,
       default_industry_id: fallback ? fallback.industry_id : null,
       industries: rows.map((r) => ({
@@ -348,6 +389,8 @@ class IndustryStore {
         rum_tag: r.rum_tag ?? null,
       })),
     }
+    if (gen === this._feedGen) this._feedCache = payload
+    return payload
   }
 
   /**

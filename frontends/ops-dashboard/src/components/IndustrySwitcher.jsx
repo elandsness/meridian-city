@@ -22,7 +22,9 @@ export default function IndustrySwitcher() {
       >
         {industries.map((i) => (
           <option key={i.industry_id} value={i.industry_id}>
-            {i.industry_id}
+            {/* F3.5: prefer the config's company name; fall back to the raw id
+                when the overlay has no company.name (display_name is nullable). */}
+            {i.display_name || i.industry_id}
             {i.is_default ? ' (default)' : ''}
           </option>
         ))}

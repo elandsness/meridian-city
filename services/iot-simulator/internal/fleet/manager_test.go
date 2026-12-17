@@ -295,3 +295,81 @@ func TestSyncFromFeedStopsBootIndustryWhenFeedOmitsIt(t *testing.T) {
 	}
 	m.StopAll()
 }
+
+// F3.1: an industry header the manager does not serve is rejected at the door
+// instead of materializing a phantom fleet the feed will never retire.
+func TestAddDevicesRejectsUnknownIndustry(t *testing.T) {
+	m := testManager(t)
+	m.SetBootIndustry("city")
+	m.SeedIndustry("city", testConfig(1, "", 0))
+	m.Initialize(context.Background())
+
+	unknown := industryctx.WithIndustry(context.Background(), "nowhere")
+	if _, err := m.AddDevices(unknown, "train", 1, ""); err == nil {
+		t.Error("expected AddDevices for an unknown industry to be rejected")
+	}
+	if got := m.ListDevices("nowhere", ""); len(got) != 0 {
+		t.Errorf("phantom fleet devices: got %d want 0", len(got))
+	}
+	// A served (boot) industry still works.
+	city := industryctx.WithIndustry(context.Background(), "city")
+	if _, err := m.AddDevices(city, "train", 1, ""); err != nil {
+		t.Errorf("AddDevices for boot industry: %v", err)
+	}
+	m.StopAll()
+}
+
+// F3.2: fault gates are runtime admin state that must not outlive their
+// industry -- removing it purges its gates so a re-upload starts clean.
+func TestSyncFromFeedPurgesGatesOnRemoval(t *testing.T) {
+	m := testManager(t)
+	m.SetBootIndustry("city")
+	m.SeedIndustry("city", testConfig(1, "", 0))
+	m.Initialize(context.Background())
+
+	m.gates.Set("city", "train", faultgate.Gate{Enabled: true, Rate: 1.0})
+	if _, ok := m.gates.Get("city", "train"); !ok {
+		t.Fatal("gate should be set before removal")
+	}
+
+	// The feed stops serving city => its gates are purged.
+	feed := feedSnapshot(t, 1, "airport",
+		row("airport", "active", `{"iot":{"enabled":true,"deviceTypes":[{"type":"gate_sensor","count":1,"metrics":[{"name":"iot.gate.state","unit":"1","min":0,"max":1,"pattern":"steady"}]}]}}`),
+	)
+	feed.PollOnce()
+	m.SyncFromFeed(feed)
+	if _, ok := m.gates.Get("city", "train"); ok {
+		t.Error("city gates should be purged after the industry is removed")
+	}
+	m.StopAll()
+}
+
+// F3.3: devices recycle only when the iot section -- the sole part devices
+// consume -- changes. A replace that alters only a non-iot field must not.
+func TestSyncFromFeedNoRespawnWhenOnlyNonIotChanges(t *testing.T) {
+	m := testManager(t)
+	const iot = `{"enabled":true,"deviceTypes":[{"type":"train","count":1,"metrics":[{"name":"iot.train.speed","unit":"km/h","min":0,"max":100,"pattern":"steady"}]}]}`
+
+	feed1 := feedSnapshot(t, 1, "airport", row("airport", "active", `{"iot":`+iot+`,"marker":1}`))
+	feed1.PollOnce()
+	if !m.SyncFromFeed(feed1) {
+		t.Fatal("first sync should spawn airport")
+	}
+	// Same iot section, only the non-iot marker differs => no recycle.
+	feed2 := feedSnapshot(t, 2, "airport", row("airport", "active", `{"iot":`+iot+`,"marker":2}`))
+	feed2.PollOnce()
+	if m.SyncFromFeed(feed2) {
+		t.Error("a non-iot-only replace must not recycle devices (F3.3)")
+	}
+	// The iot section itself changes (count 1 -> 2) => recycle.
+	feed3 := feedSnapshot(t, 3, "airport", row("airport", "active",
+		`{"iot":{"enabled":true,"deviceTypes":[{"type":"train","count":2,"metrics":[{"name":"iot.train.speed","unit":"km/h","min":0,"max":100,"pattern":"steady"}]}]}}`))
+	feed3.PollOnce()
+	if !m.SyncFromFeed(feed3) {
+		t.Error("an iot-section change must recycle devices")
+	}
+	if got := len(m.ListDevices("airport", "")); got != 2 {
+		t.Errorf("airport devices after iot change: got %d want 2", got)
+	}
+	m.StopAll()
+}

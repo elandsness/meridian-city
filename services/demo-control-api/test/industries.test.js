@@ -463,3 +463,21 @@ test('build() wires the removal hook: beginRemoval clears that industry\'s failu
   await orchestrator.reconcile()
   assert.equal(client.calls.length, 0)
 })
+
+test('F3.4: the feed cache serves repeat reads without a store read; mutations invalidate it', async () => {
+  const store = createMemoryIndustriesStore()
+  let reads = 0
+  const feedSnapshot = store.backend.feedSnapshot
+  store.backend.feedSnapshot = async (...args) => { reads += 1; return feedSnapshot.apply(store.backend, args) }
+
+  const f1 = await store.feed()
+  const f2 = await store.feed()
+  assert.equal(f1, f2, 'repeat feed() is served from the in-process cache')
+  assert.equal(reads, 1, 'the second feed() must not hit the backend')
+
+  await store.upload({ sourceYaml: shipping, uploadedBy: 'tester' })
+  const f3 = await store.feed()
+  assert.notEqual(f3, f1, 'a mutation invalidates the cache')
+  assert.equal(reads, 2)
+  assert.equal(f3.industries.length, f1.industries.length + 1)
+})

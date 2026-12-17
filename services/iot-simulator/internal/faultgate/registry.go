@@ -64,6 +64,20 @@ func (r *Registry) Clear(industry, deviceType string) {
 	delete(r.gates, gateKey(industry, deviceType))
 }
 
+// PurgeIndustry removes every gate for one industry. Called when the feed
+// retires an industry so a re-upload of the same id starts clean (F3.2):
+// fault gates are runtime admin state that must not outlive their industry.
+func (r *Registry) PurgeIndustry(industry string) {
+	prefix := industry + "\x00"
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k := range r.gates {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.gates, k)
+		}
+	}
+}
+
 // List returns the gates active for one industry, keyed by device type --
 // the shape the admin API (and demo-control's scenario-shim reset) consumes.
 func (r *Registry) List(industry string) map[string]Gate {

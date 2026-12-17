@@ -14,6 +14,7 @@ package fleet
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"math/rand"
@@ -48,7 +49,7 @@ type industryFleet struct {
 	devices       map[string]*Device
 	childrenOf    map[string][]string
 	defaultTickMs int
-	raw           []byte // last-good feed config bytes (change detection)
+	iotSig        []byte // canonical iot-section signature (F3.3 change detection)
 }
 
 func newIndustryFleet(cfg *config.Config) *industryFleet {
@@ -64,13 +65,13 @@ func newIndustryFleet(cfg *config.Config) *industryFleet {
 
 // setConfig replaces the fleet's declared shape (feed-driven config change).
 // The caller holds m.mu.
-func (f *industryFleet) setConfig(cfg *config.Config, raw []byte) {
+func (f *industryFleet) setConfig(cfg *config.Config) {
 	f.deviceTypes = append([]config.DeviceType(nil), cfg.DeviceTypes...)
 	f.topTypes = make(map[string]config.DeviceType, len(cfg.DeviceTypes))
 	f.childTypes = make(map[string]map[string]config.ChildDeviceType, len(cfg.DeviceTypes))
 	f.seq = make(map[string]int)
 	f.defaultTickMs = cfg.EffectiveTickIntervalMs(0)
-	f.raw = raw
+	f.iotSig = iotSignature(cfg)
 	for _, dt := range cfg.DeviceTypes {
 		f.topTypes[dt.Type] = dt
 		children := make(map[string]config.ChildDeviceType, len(dt.Children))
@@ -79,6 +80,21 @@ func (f *industryFleet) setConfig(cfg *config.Config, raw []byte) {
 		}
 		f.childTypes[dt.Type] = children
 	}
+}
+
+// iotSignature is the canonical change-detection key for one fleet (F3.3):
+// the marshalled iot section -- exactly what devices consume. Devices restart
+// only when this changes, so a replace that alters a non-iot part of the
+// config block (display name, terminology, ...) no longer needlessly recycles
+// the whole population. Go's json.Marshal is deterministic for a given value
+// (struct fields in declaration order, map keys sorted), so identical iot
+// sections always produce identical signatures.
+func iotSignature(cfg *config.Config) []byte {
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // Manager owns and coordinates every device goroutine, keyed by industry.
@@ -144,7 +160,7 @@ func (m *Manager) SeedIndustry(industry string, cfg *config.Config) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	fleet := newIndustryFleet(cfg)
-	fleet.setConfig(cfg, nil)
+	fleet.setConfig(cfg)
 	m.fleets[industry] = fleet
 	m.feedSeen[industry] = true
 }
@@ -193,6 +209,7 @@ func (m *Manager) SyncFromFeed(feed *industryfeed.Feed) bool {
 		entry, ok := entries[id]
 		if !ok || isRemovalState(entry.Status) {
 			m.stopIndustryLocked(id)
+			m.gates.PurgeIndustry(id) // F3.2: a re-uploaded id starts clean
 			delete(m.feedSeen, id)
 			stopped = true
 		}
@@ -205,15 +222,19 @@ func (m *Manager) SyncFromFeed(feed *industryfeed.Feed) bool {
 		}
 		m.feedSeen[id] = true
 		fleet := m.ensureFleetLocked(id)
-		if bytes.Equal(fleet.raw, entry.Config) {
-			continue // unchanged shape: keep the running population
-		}
 		cfg, err := config.FromIndustryBlock(entry.Config)
 		if err != nil {
 			log.Printf("[feed] industry %q iot config rejected (previous definitions kept): %v", id, err)
 			continue // per-industry last-known-good
 		}
-		fleet.setConfig(cfg, entry.Config)
+		// F3.3: recycle the population only when the iot section -- the sole
+		// part devices consume -- actually changed. Keying on the canonical
+		// iot signature (not the whole config block's bytes) means a replace
+		// that touches only a non-iot field no longer restarts every device.
+		if bytes.Equal(fleet.iotSig, iotSignature(cfg)) {
+			continue // iot section unchanged: keep the running population
+		}
+		fleet.setConfig(cfg)
 		m.stopDevicesLocked(fleet)
 		respawn = append(respawn, id)
 	}
@@ -458,6 +479,13 @@ func (m *Manager) AddDevices(ctx context.Context, deviceType string, count int, 
 		}
 		industry = parentIndustry
 	}
+	// F3.1: reject ids this manager does not serve. Without this a stray or
+	// typo'd X-Meridian-Industry header (only reachable on a direct in-cluster
+	// call -- the gateway 400s unknown industries at the edge) would
+	// materialize a phantom fleet the feed never retires.
+	if !m.servesIndustry(industry) {
+		return nil, fmt.Errorf("unknown industry %q", industry)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -527,6 +555,28 @@ func (m *Manager) ResolveIndustry(ctx context.Context) string {
 		return id
 	}
 	return m.DefaultIndustry()
+}
+
+// servesIndustry reports whether id is an industry this manager actually serves:
+// the boot industry, the feed's declared default, any industry the feed has
+// delivered, or the degenerate "" default. Unknown ids are rejected at the door
+// (F3.1) so a stray header cannot materialize a phantom fleet the feed will
+// never retire. The degenerate "" is always served -- it is the fallback when
+// no boot industry and no feed exist, and device adds there fail on the
+// configured-type check exactly as before.
+func (m *Manager) servesIndustry(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if id == "" {
+		return true
+	}
+	if m.bootIndustry != "" && id == m.bootIndustry {
+		return true
+	}
+	if m.feedDefault != "" && id == m.feedDefault {
+		return true
+	}
+	return m.feedSeen[id]
 }
 
 // RemoveDevice stops and removes a device by ID. Device IDs are globally unique

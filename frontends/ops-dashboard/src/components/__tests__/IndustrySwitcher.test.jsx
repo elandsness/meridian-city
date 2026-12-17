@@ -10,9 +10,10 @@ import {
 
 const PICKER = {
   items: [
-    { industry_id: 'city', is_default: true },
-    { industry_id: 'airport' },
-    { industry_id: 'energy' },
+    { industry_id: 'city', display_name: 'Meridian City', is_default: true },
+    { industry_id: 'airport', display_name: 'Airport Authority' },
+    // F3.5: display_name is nullable -- a missing company name falls back to the id.
+    { industry_id: 'energy', display_name: null },
   ],
   config_version: 7,
 };
@@ -46,8 +47,11 @@ describe('IndustrySwitcher (FR-7.7)', () => {
     expect(select.value).toBe('city');
     const options = Array.from(select.options).map((o) => o.value);
     expect(options).toEqual(['city', 'airport', 'energy']);
-    // The default industry is identifiable in the list.
-    expect(select.options[0].textContent).toContain('(default)');
+    // F3.5: labels prefer the display name; the raw id is the fallback.
+    const labels = Array.from(select.options).map((o) => o.textContent);
+    expect(labels[0]).toBe('Meridian City (default)');
+    expect(labels[1]).toBe('Airport Authority');
+    expect(labels[2]).toBe('energy');
   });
 
   it('changing the selection switches the industry (and re-skins the app)', async () => {
