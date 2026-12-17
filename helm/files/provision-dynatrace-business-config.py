@@ -104,6 +104,11 @@ CONFIG_FETCH_RETRY_DELAY_S = int(os.environ.get("DT_CONFIG_FETCH_RETRY_DELAY_S",
 FRONTEND_DELETE_ATTEMPTS = int(os.environ.get("DT_FRONTEND_DELETE_ATTEMPTS", "4"))
 FRONTEND_DELETE_RETRY_DELAY_S = int(os.environ.get("DT_FRONTEND_DELETE_RETRY_DELAY_S", "15"))
 FRONTEND_REUSE_WAIT_S = int(os.environ.get("DT_FRONTEND_REUSE_WAIT_S", "25"))
+# FR-7.6: fetching the agentless tag settings for a freshly created frontend can
+# hit the same Smartscape indexing window as the delete path above; bounded
+# attempts x delay, best-effort (an empty tag just means no runtime RUM agent).
+RUM_TAG_FETCH_ATTEMPTS = int(os.environ.get("DT_RUM_TAG_FETCH_ATTEMPTS", "4"))
+RUM_TAG_FETCH_RETRY_DELAY_S = int(os.environ.get("DT_RUM_TAG_FETCH_RETRY_DELAY_S", "15"))
 # Review issue 4: cleanup DELETEs during industry deletion can hit transient
 # 429/5xx — same bounded attempts x delay treatment as the frontend path above.
 CLEANUP_DELETE_ATTEMPTS = int(os.environ.get("DT_CLEANUP_DELETE_ATTEMPTS", "4"))
@@ -207,6 +212,22 @@ def platform_api(method, path, body=None):
             return e.code, json.loads(raw)
         except ValueError:
             return e.code, raw
+
+
+def platform_api_raw(method, path):
+    """Like platform_api but returns the raw response body as text. The
+    manual-insertion-tag endpoints answer 200 with content-type application/json
+    yet the body is the raw <script> tag itself, not JSON (probe 2026-12-16),
+    so json.loads would raise — this variant keeps the text."""
+    req = urllib.request.Request(APPS + "/platform" + path, method=method)
+    req.add_header("Authorization", "Bearer " + TOKEN)
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+    except Exception as e:  # network-level failure — caller decides retry policy
+        return 0, str(e)
 
 
 def list_objects(schema):
@@ -954,6 +975,31 @@ def provision_industry_rum_frontend():
     return None
 
 
+def _fetch_rum_tag(fid):
+    """FR-7.6: fetch the agentless tag settings for a frontend right after it
+    exists. The platform manual-insertion-tag endpoint answers 200 with the raw
+    <script> tag as the body (content-type application/json is a lie — the body
+    is not JSON, hence platform_api_raw). Smartscape indexing lag can 404 a
+    just-created frontend id, so retries span the window; best-effort — an empty
+    tag simply means the portal renders without a RUM agent until the next
+    provision. Returns the tag text (stripped) or "" when unavailable."""
+    if not fid:
+        return ""
+    attempts = max(1, RUM_TAG_FETCH_ATTEMPTS)
+    path = "/rum/v1/manualInsertionTags/javaScriptTag/%s" % fid
+    last = None
+    for attempt in range(1, attempts + 1):
+        status, body = platform_api_raw("GET", path)
+        if status == 200 and isinstance(body, str) and body.strip():
+            return body.strip()
+        last = ("HTTP %s" % status) if status else str(body)
+        if attempt < attempts and RUM_TAG_FETCH_RETRY_DELAY_S > 0:
+            time.sleep(RUM_TAG_FETCH_RETRY_DELAY_S)
+    print("  WARN: RUM tag fetch for %s failed after %d attempt(s) (%s) — reporting empty tag"
+          % (fid, attempts, last))
+    return ""
+
+
 def _delete_frontend_with_retry(fid):
     """DELETE /rum/v1/frontends/<id> with retries. Probe 002: a frontend
     deleted within the Smartscape indexing window 404s until it is indexed
@@ -1106,10 +1152,15 @@ def provision_industry():
             delete_object(FLOW_SCHEMA, o["objectId"])
     provision_industry_segment()
     rum_frontend_id = provision_industry_rum_frontend()
+    # FR-7.6: capture the agentless tag settings while the frontend is fresh so
+    # they ride the result report -> demo-control store -> config feed -> gateway
+    # browser config, and the portal loads its RUM agent at runtime.
+    rum_tag = _fetch_rum_tag(rum_frontend_id)
     _report_result({
         "status": "active",
         "industry_id": INDUSTRY_ID,
         "rum_frontend_id": rum_frontend_id or "",
+        "rum_tag": rum_tag,
         "log_tail": "industry scope provisioned (flows=%d, segment created)" % len(wanted),
     })
     print("Done.")

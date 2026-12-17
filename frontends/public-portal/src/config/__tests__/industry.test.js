@@ -11,6 +11,7 @@ import {
   resetIndustryStore,
   switchIndustry,
 } from '../industry.js'
+import { resetRumLoader } from '../../lib/rum-loader.js'
 
 const PICKER = {
   items: [
@@ -33,6 +34,7 @@ function stubFetch(routes) {
 
 beforeEach(() => {
   resetIndustryStore()
+  resetRumLoader()
   window.history.replaceState(null, '', '/')
 })
 
@@ -60,6 +62,24 @@ describe('bootstrapIndustry', () => {
     expect(getIndustryState().config.company.name).toBe('SkyPort')
     // FR-7.1: the react-query key is (industry_id, config_version).
     expect(qc.getQueryData(['industry-config', 'airport', 7])).toBeTruthy()
+  })
+
+  it('loads the industry RUM agent at runtime from the fetched config (FR-7.6)', async () => {
+    window.history.replaceState(null, '', '/?industry=airport')
+    stubFetch({
+      '/api/v1/industries': PICKER,
+      '/api/v1/industries/airport/config': {
+        company: { name: 'SkyPort' },
+        rum_tag: '<script type="text/javascript" src="https://js-cdn.dynatrace.com/jstag/17b/x/y_complete.js" crossorigin="anonymous"></script>',
+      },
+    })
+    await bootstrapIndustry({ queryClient: new QueryClient() })
+
+    const scripts = Array.from(document.head.querySelectorAll('script[src]'))
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0].getAttribute('src')).toBe('https://js-cdn.dynatrace.com/jstag/17b/x/y_complete.js')
+    // The tag is stored-side config too, so it survives into the store state.
+    expect(getIndustryState().config.rum_tag).toBeTruthy()
   })
 
   it('falls back to the default industry with a notice when the QSP names an unknown id', async () => {

@@ -46,6 +46,10 @@ def load_module(extra_env=None):
                 os.environ[k] = v
 
 
+# The platform manual-insertion-tag endpoint answers 200 with the raw <script>
+# tag as the body (content-type application/json is a lie — probe 2026-12-16).
+TAG_TEXT = '<script type="text/javascript" src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js" crossorigin="anonymous"></script>'
+
 INDUSTRY_ENV = {
     'DT_SCOPE': 'industry',
     'DT_INDUSTRY_ID': 'airport',
@@ -130,6 +134,7 @@ class TestScopeSplit(unittest.TestCase):
             raise AssertionError('unexpected platform call: %s %s' % (method, path))
 
         mod.platform_api = fake_platform
+        mod.platform_api_raw = lambda method, path: (200, TAG_TEXT)
         mod.provision_industry()
 
         self.assertEqual(len(flows.calls), 1)
@@ -335,12 +340,15 @@ class TestResultReport(unittest.TestCase):
             mod.list_objects = lambda *args, **kwargs: []
             mod.provision_industry_segment = lambda: None
             mod.provision_industry_rum_frontend = lambda: 'rum-42'
+            mod.platform_api_raw = lambda method, path: (200, TAG_TEXT)
             mod.provision_industry()
         finally:
             srv.shutdown()
         self.assertEqual(received['body']['status'], 'active')
         self.assertEqual(received['body']['industry_id'], 'airport')
         self.assertEqual(received['body']['rum_frontend_id'], 'rum-42')
+        # FR-7.6: the agentless tag settings ride the result report.
+        self.assertEqual(received['body']['rum_tag'], TAG_TEXT)
 
 
 class TestFrontendRetry(unittest.TestCase):
@@ -408,6 +416,53 @@ class TestFrontendRetry(unittest.TestCase):
         mod.platform_api = fake
         self.assertIsNone(mod.provision_industry_rum_frontend())
         self.assertEqual(len(calls), 2)  # one wait-and-retry, then keep existing
+
+
+class TestRumTagFetch(unittest.TestCase):
+    """FR-7.6: the agentless tag settings for a freshly created frontend are
+    fetched from the platform manual-insertion-tag endpoint (raw <script> body,
+    not JSON) and reported to demo-control. Smartscape indexing lag can 404 a
+    just-created id, so the fetch retries; exhaustion is best-effort ("" tag)."""
+
+    def _mod(self, **over):
+        env = dict(BASE_ENV)
+        env.update({'DT_INDUSTRY_ID': 'airport',
+                    'DT_RUM_TAG_FETCH_RETRY_DELAY_S': '0'})
+        env.update(over)
+        return load_module(env)
+
+    def test_fetch_returns_tag_text_on_200(self):
+        mod = self._mod()
+        mod.platform_api_raw = lambda method, path: (200, '  ' + TAG_TEXT + '\n')
+        self.assertEqual(mod._fetch_rum_tag('FRONTEND-1'), TAG_TEXT)
+
+    def test_fetch_retries_until_indexed(self):
+        mod = self._mod(DT_RUM_TAG_FETCH_ATTEMPTS='3')
+        calls = []
+
+        def fake(method, path):
+            calls.append(path)
+            return (404, 'not found') if len(calls) < 3 else (200, TAG_TEXT)
+
+        mod.platform_api_raw = fake
+        self.assertEqual(mod._fetch_rum_tag('FRONTEND-1'), TAG_TEXT)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(c == '/rum/v1/manualInsertionTags/javaScriptTag/FRONTEND-1' for c in calls))
+
+    def test_fetch_exhaustion_is_best_effort_empty(self):
+        mod = self._mod(DT_RUM_TAG_FETCH_ATTEMPTS='2')
+        mod.platform_api_raw = lambda method, path: (500, 'boom')
+        self.assertEqual(mod._fetch_rum_tag('FRONTEND-1'), '')
+
+    def test_fetch_without_frontend_id_short_circuits(self):
+        mod = self._mod()
+
+        def boom(*args, **kwargs):
+            raise AssertionError('must not hit the network without an id')
+
+        mod.platform_api_raw = boom
+        self.assertEqual(mod._fetch_rum_tag(None), '')
+        self.assertEqual(mod._fetch_rum_tag(''), '')
 
 
 class TestCleanupDeleteRetry(unittest.TestCase):

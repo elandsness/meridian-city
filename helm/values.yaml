@@ -1894,10 +1894,12 @@ publicPortal:
   image:
     repository: "public-portal"
     tag: ""
-  # Dynatrace RUM (agentless). The application id / agent URL is shipped to every
-  # browser and is NOT a secret. Paste the full <script ...></script> tag from
-  # Dynatrace (Application > Setup > Manual insertion) on a single line, no single
-  # quotes (it is injected into nginx sub_filter). Enabling rolls the pod.
+  # DEPRECATED (FR-7.6 / phase 3): public-portal no longer injects a static RUM
+  # snippet via nginx — its agent is loaded at runtime per industry from the
+  # fetched browser config (config.rum_tag, provisioner-captured). This block is
+  # kept only so existing values-custom.yaml files still merge cleanly; it is not
+  # consumed by the chart. ops-dashboard keeps its own instance-level snippet
+  # (opsDashboard.rum below, NG5).
   rum:
     enabled: false
     snippet: ""
@@ -1936,8 +1938,9 @@ opsDashboard:
   image:
     repository: "ops-dashboard"
     tag: ""
-  # Dynatrace RUM (agentless) — see publicPortal.rum above. Register a separate
-  # Dynatrace web application for the ops dashboard and paste its snippet here.
+  # Dynatrace RUM (agentless) — ops-dashboard keeps instance-level RUM (NG5).
+  # Register a separate Dynatrace web application for the ops dashboard and paste
+  # its snippet here (same shape as the old publicPortal.rum block).
   rum:
     enabled: false
     snippet: ""

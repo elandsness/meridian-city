@@ -55,6 +55,7 @@ async function init () {
       status            VARCHAR(32) NOT NULL DEFAULT 'validating',
       provisioning_log  TEXT,
       rum_frontend_id   VARCHAR(128),
+      rum_tag           TEXT,
       uploaded_by       VARCHAR(64),
       uploaded_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -65,6 +66,11 @@ async function init () {
     CREATE UNIQUE INDEX IF NOT EXISTS demo_config_industries_one_default
       ON demo_config.industries (is_default) WHERE is_default
   `)
+  // FR-2.9/FR-7.6 (additive): the agentless RUM tag settings for the industry's
+  // frontend, reported by the industry-scope provisioner. CREATE TABLE IF NOT
+  // EXISTS never alters a table that already exists, so add the column
+  // explicitly — idempotent on every boot, no-op once present.
+  await pool.query('ALTER TABLE demo_config.industries ADD COLUMN IF NOT EXISTS rum_tag TEXT')
   // FR-4.1: single-row version counter, incremented in the same transaction
   // as every upload, replace, remove or default change.
   await pool.query(`

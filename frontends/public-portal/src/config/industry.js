@@ -8,6 +8,7 @@
 import { useSyncExternalStore } from 'react'
 import DEFAULT_CONFIG from './defaults'
 import { mergeConfig, applyTheme } from './ConfigContext.jsx'
+import { loadRumTag } from '../lib/rum-loader.js'
 
 let state = {
   industryId: null, // active industry id; null = unresolved (gateway will default)
@@ -106,7 +107,12 @@ async function loadConfigFor(industryId, version) {
       ['industry-config', industryId, version],
       () => fetchJson(`/api/v1/industries/${encodeURIComponent(industryId)}/config`),
     )
-    return mergeConfig(DEFAULT_CONFIG, raw)
+    const merged = mergeConfig(DEFAULT_CONFIG, raw)
+    // FR-7.6: the industry's agentless RUM tag rides the browser config; load
+    // the agent at runtime (once per page load — the loader guards). Absent
+    // until the industry-scope provisioner reports a tag, and in local dev.
+    loadRumTag(merged.rum_tag)
+    return merged
   } catch {
     return DEFAULT_CONFIG
   }

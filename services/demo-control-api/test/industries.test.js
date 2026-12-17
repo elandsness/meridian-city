@@ -356,17 +356,30 @@ test('FR-4.3: the internal config feed serves every loaded industry and 304s on 
   const shippingRow = body.industries.find((r) => r.industry_id === 'shipping')
   assert.equal(shippingRow.is_default, true, 'the first uploaded config is the default')
   assert.ok(shippingRow.config && shippingRow.config.id === 'shipping', 'the parsed config rides the feed')
+  // FR-7.6: rum_tag is null until the provisioner reports one, then rides the feed.
+  assert.equal(shippingRow.rum_tag, null)
+  const tagged = await app.inject({
+    method: 'POST',
+    url: `/internal/industries/shipping/provisioning-result`,
+    payload: { status: 'active', rum_tag: '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>' },
+  })
+  assert.equal(tagged.statusCode, 200)
+  const feed2 = await app.inject({ method: 'GET', url: '/internal/industries' })
+  assert.equal(feed2.json().config_version, body.config_version + 1, 'the report bumps the feed version')
+  const taggedRow = feed2.json().industries.find((r) => r.industry_id === 'shipping')
+  assert.equal(taggedRow.rum_tag, '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>')
 
   // A poll carrying the current version gets 304 — the cheap steady state.
-  const same = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${body.config_version}` })
+  const current = feed2.json().config_version
+  const same = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${current}` })
   assert.equal(same.statusCode, 304)
 
   // Removing the non-default industry bumps the version, so the next poll is a 200.
   const del = await app.inject({ method: 'DELETE', url: '/api/v1/industries/airport', headers: auth(adminToken) })
   assert.ok([200, 202].includes(del.statusCode))
-  const after = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${body.config_version}` })
+  const after = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${current}` })
   assert.equal(after.statusCode, 200)
-  assert.notEqual(after.json().config_version, body.config_version)
+  assert.notEqual(after.json().config_version, current)
 })
 
 test('FR-4.3: the feed carries removal-state rows so consumers can stop that industry (AC-6)', async (t) => {

@@ -48,32 +48,38 @@ commerce and billing domains.
 
 ## 1. RUM (Real User Monitoring)
 
-### Injection mechanism
+### Injection mechanism (Phase 3 / FR-7.6: per industry)
 
 Both SPAs are static nginx builds. Their runtime `default.conf` is supplied by a
 Helm-managed ConfigMap (`helm/templates/frontend-nginx-configmap.yaml`), not the
-image — so that is the injection seam.
+image.
 
 - The shared ConfigMap is **split into two** (`public-portal-nginx-config`,
   `ops-dashboard-nginx-config`) so each SPA can register as its own Dynatrace web
   application with its own application id.
-- Each injects the agentless RUM `<script>` into the served HTML at request time:
+- **ops-dashboard** still injects the agentless RUM `<script>` into the served
+  HTML at request time via nginx `sub_filter` (NG5: one instance-level RUM app):
   ```nginx
   sub_filter '</head>' '${RUM_SNIPPET}</head>';
   sub_filter_once on;
   sub_filter_types text/html;
   ```
-- The snippet is provided per-tenant via Helm values
-  (`publicPortal.rum.snippet`, `opsDashboard.rum.snippet`), copied from the
-  Dynatrace UI (*Application → Setup → Manual insertion*). A `checksum/config`
-  pod annotation rolls the pods when the snippet changes.
+  The snippet is provided per-tenant via the Helm value `opsDashboard.rum.snippet`.
+  A `checksum/config` pod annotation rolls the pods when the snippet changes.
+- **public-portal** no longer injects a static snippet (FR-7.6). Each industry
+  has its own agentless RUM frontend (`meridian(<hash>)-<industry-id>`), created
+  by the industry-scope provisioner, whose tag settings are captured at frontend
+  creation and stored per industry: provisioner → `demo_config.industries.rum_tag`
+  → config feed → gateway browser config (`rum_tag`) → the SPA loads the agent at
+  runtime (`frontends/public-portal/src/lib/rum-loader.js`, once per page load).
+  The `publicPortal.rum` values block is deprecated and no longer consumed.
 
 **Why this approach:** the RUM application id / agent URL is shipped to every
-browser — it is **not a secret** — so it lives in plain `values.yaml`, unlike the
-Dynatrace API token which stays in the `meridian-secrets` Secret. Runtime
-injection means re-pointing at a different tenant needs no image rebuild,
-matching the repo's existing "configure nginx at runtime, not Vite at build time"
-philosophy.
+browser — it is **not a secret** — so it lives in plain config (values.yaml for
+ops-dashboard, the industry record + browser config for public-portal), unlike
+the Dynatrace API token which stays in Secrets. Runtime delivery means
+re-pointing at a different tenant needs no image rebuild, matching the repo's
+existing "configure nginx at runtime, not Vite at build time" philosophy.
 
 ### dtrum wrapper
 

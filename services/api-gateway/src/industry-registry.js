@@ -53,7 +53,7 @@ class IndustryRegistry {
     this._seedRows = opts.seedRows || []
     // Immutable snapshot state — replaced wholesale per poll, never mutated
     // in place (FR-4.4: one request/tick uses one snapshot start to finish).
-    this._rows = new Map() // industry_id -> { config, is_default, status }
+    this._rows = new Map() // industry_id -> { config, is_default, status, rum_tag }
     this._defaultId = null
     this._version = -1
     this._polledOnce = false
@@ -64,7 +64,7 @@ class IndustryRegistry {
     // first feed poll replaces it wholesale.
     for (const row of this._seedRows) {
       if (row && row.industry_id) {
-        this._rows.set(row.industry_id, { config: row.config || {}, is_default: !!row.is_default, status: 'active' })
+        this._rows.set(row.industry_id, { config: row.config || {}, is_default: !!row.is_default, status: 'active', rum_tag: row.rum_tag ?? null })
         if (row.is_default) this._defaultId = row.industry_id
       }
     }
@@ -125,7 +125,7 @@ class IndustryRegistry {
     let defaultId = null
     for (const row of feed.industries || []) {
       if (!row || !row.industry_id) continue
-      rows.set(row.industry_id, { config: row.config || {}, is_default: !!row.is_default, status: row.status })
+      rows.set(row.industry_id, { config: row.config || {}, is_default: !!row.is_default, status: row.status, rum_tag: row.rum_tag ?? null })
       if (row.is_default) defaultId = row.industry_id
     }
     // The feed is the source of truth once it has answered. An empty feed
@@ -189,6 +189,18 @@ class IndustryRegistry {
   configFor (industryId) {
     const row = this._rows.get(industryId)
     return row ? row.config : null
+  }
+
+  /**
+   * FR-7.6: the agentless RUM tag settings for an industry (raw <script> tag
+   * text from the platform manual-insertion-tags API, reported by the
+   * industry-scope provisioner), or null when the industry has none yet.
+   * Surfaced in the browser config so the SPA can load its agent at runtime —
+   * nginx no longer injects a static snippet for public-portal.
+   */
+  rumTagFor (industryId) {
+    const row = this._rows.get(industryId)
+    return row && row.rum_tag ? row.rum_tag : null
   }
 
   /** The industry config's entities map (for domain routing), or {}. */

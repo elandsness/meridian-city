@@ -171,6 +171,7 @@ class IndustryStore {
       status: 'validating',
       provisioning_log: null,
       rum_frontend_id: null,
+      rum_tag: null,
       uploaded_by: uploadedBy || null,
       uploaded_at: new Date().toISOString(),
     }
@@ -315,21 +316,30 @@ class IndustryStore {
         is_default: !!r.is_default,
         status: r.status,
         config: r.config || {},
+        // FR-7.6: the agentless RUM tag settings ride the feed so the gateway
+        // can surface them in the browser config (the SPA loads the agent at
+        // runtime — nginx no longer injects a static snippet).
+        rum_tag: r.rum_tag ?? null,
       })),
     }
   }
 
   /**
    * FR-2.5: record a provisioning Job's outcome (status / log tail / RUM
-   * frontend id). Deliberately NOT a config mutation: the config_version
-   * counter is untouched, so generators polling the config feed are not
-   * woken by provisioning bookkeeping.
+   * frontend id / RUM tag). Status and log bookkeeping deliberately do NOT
+   * bump config_version, so generators polling the config feed are not woken
+   * by them. Exception (FR-7.6): a reported rum_tag IS browser-facing config
+   * (the gateway serves it in the public browser config and the SPA loads
+   * its RUM agent from it), so it bumps the version to propagate.
    */
   async setProvisioningStatus (id, fields) {
     await this.ensureReady()
     // The backend never overwrites a removal state: a provision Job (or its
     // poller) finishing after a removal started must not mark the row active.
     const updated = await this.backend.updateProvisioning(id, fields || {})
+    if (updated && fields && typeof fields.rum_tag === 'string') {
+      await this.backend.bumpVersion()
+    }
     if (!updated) {
       const row = await this.backend.getRow(id)
       if (!row) throw new IndustryNotFoundError(id)
@@ -457,6 +467,7 @@ function createPgIndustriesBackend () {
       if ('status' in fields) { sets.push(`status = $${i++}`); vals.push(fields.status) }
       if ('provisioning_log' in fields) { sets.push(`provisioning_log = $${i++}`); vals.push(fields.provisioning_log) }
       if ('rum_frontend_id' in fields) { sets.push(`rum_frontend_id = $${i++}`); vals.push(fields.rum_frontend_id) }
+      if ('rum_tag' in fields) { sets.push(`rum_tag = $${i++}`); vals.push(fields.rum_tag) }
       if (!sets.length) return 0
       vals.push(id)
       const r = await pool().query(
@@ -465,6 +476,9 @@ function createPgIndustriesBackend () {
         vals
       )
       return r.rowCount
+    },
+    async bumpVersion () {
+      await pool().query(`UPDATE demo_config.state SET config_version = config_version + 1, updated_at = NOW() WHERE id = 'single'`)
     },
     async setRemovalState (id, status, log, { bumpVersion }) {
       const client = await pool().connect()
@@ -553,6 +567,7 @@ function createMemoryIndustriesBackend () {
       rows.set(id, { ...r, ...fields })
       return 1
     },
+    async bumpVersion () { version += 1 },
     async setRemovalState (id, status, log, { bumpVersion }) {
       const r = rows.get(id)
       if (!r) return

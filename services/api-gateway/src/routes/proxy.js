@@ -366,7 +366,14 @@ function servePublicIndustries (request, reply, resolver) {
         message: `Industry "${id}" is not loaded on this instance — pick one from GET /api/v1/industries`,
       })
     }
-    return reply.code(200).send(browserSafeConfig(registry.configFor(id) || {}))
+    const out = browserSafeConfig(registry.configFor(id) || {})
+    // FR-7.6: the industry's agentless RUM tag settings ride the browser config
+    // so the SPA can load its agent at runtime — nginx no longer injects a
+    // static snippet for public-portal. Absent (undefined) until the
+    // industry-scope provisioner reports a tag for this industry.
+    const rumTag = registry.rumTagFor(id)
+    if (rumTag) out.rum_tag = rumTag
+    return reply.code(200).send(out)
   }
   return reply.code(404).send({
     error: 'Unknown path',
