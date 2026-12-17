@@ -1,6 +1,12 @@
 // Package admin exposes the REST surface demo-control-api (and, later, a UI)
 // uses to manage the simulated fleet: list configured device types, add/
 // remove device instances, and toggle ongoing fault gates per device type.
+//
+// Phase 3 (FR-4.3/FR-5.5): every fleet-scoped operation is industry-scoped
+// via the X-Meridian-Industry header (industryctx middleware). Requests
+// without the header resolve to the manager's default industry -- the feed's
+// runtime default once loaded, else the install-time INDUSTRY_ID -- which
+// keeps the legacy scenario-shim path working unchanged.
 package admin
 
 import (
@@ -11,23 +17,29 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/meridian/iot-simulator/internal/config"
 	"github.com/meridian/iot-simulator/internal/faultagent"
 	"github.com/meridian/iot-simulator/internal/faultgate"
 	"github.com/meridian/iot-simulator/internal/fleet"
+	"github.com/meridian/iot-simulator/internal/industryctx"
 )
 
 type Server struct {
 	mgr       *fleet.Manager
 	gates     *faultgate.Registry
-	cfg       *config.Config
 	port      string
 	startTime time.Time
 	faults    *faultagent.Agent
 }
 
-func NewServer(mgr *fleet.Manager, gates *faultgate.Registry, faults *faultagent.Agent, cfg *config.Config, port string) *Server {
-	return &Server{mgr: mgr, gates: gates, faults: faults, cfg: cfg, port: port, startTime: time.Now()}
+func NewServer(mgr *fleet.Manager, gates *faultgate.Registry, faults *faultagent.Agent, port string) *Server {
+	return &Server{mgr: mgr, gates: gates, faults: faults, port: port, startTime: time.Now()}
+}
+
+// industryOf resolves the request's industry: the X-Meridian-Industry header
+// when present, else the manager's default industry ("" in the degenerate
+// state, where device IDs keep their legacy unnamespaced shape).
+func (s *Server) industryOf(r *http.Request) string {
+	return s.mgr.ResolveIndustry(r.Context())
 }
 
 func (s *Server) Start(ctx context.Context) error {
@@ -44,7 +56,9 @@ func (s *Server) Start(ctx context.Context) error {
 	// The fault agent serves /admin/faults and applies HTTP faults to the admin API.
 	// The legacy /api/v1/iot/fault-gates routes stay until the ops-dashboard moves to
 	// /failures (iot_anomaly via /admin/faults is the replacement).
-	srv := &http.Server{Addr: ":" + s.port, Handler: s.faults.Middleware(mux)}
+	// industryctx.Middleware reads X-Meridian-Industry into the request context so
+	// every handler below can scope to the caller's industry.
+	srv := &http.Server{Addr: ":" + s.port, Handler: industryctx.Middleware(s.faults.Middleware(mux))}
 
 	go func() {
 		<-ctx.Done()
@@ -67,14 +81,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// GET /api/v1/iot/device-types — the configured fleet shape, for a future UI.
-func (s *Server) handleDeviceTypes(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"device_types": s.cfg.DeviceTypes})
+// GET /api/v1/iot/device-types — the caller industry's fleet shape.
+func (s *Server) handleDeviceTypes(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"device_types": s.mgr.DeviceTypes(s.industryOf(r))})
 }
 
-// GET /api/v1/iot/devices?type=train
+// GET /api/v1/iot/devices?type=train — the caller industry's devices.
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.mgr.ListDevices(r.URL.Query().Get("type"))})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.mgr.ListDevices(s.industryOf(r), r.URL.Query().Get("type"))})
 }
 
 // POST /api/v1/iot/devices  {"type": "train", "count": 1, "parent_id": ""}
@@ -114,9 +128,9 @@ func (s *Server) handleRemoveDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// GET /api/v1/iot/fault-gates
-func (s *Server) handleListFaultGates(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"gates": s.gates.List()})
+// GET /api/v1/iot/fault-gates — the caller industry's active gates.
+func (s *Server) handleListFaultGates(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"gates": s.gates.List(s.industryOf(r))})
 }
 
 // PUT /api/v1/iot/fault-gates/{type}
@@ -132,13 +146,13 @@ func (s *Server) handleSetFaultGate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "rate must be between 0 and 1")
 		return
 	}
-	s.gates.Set(deviceType, gate)
+	s.gates.Set(s.industryOf(r), deviceType, gate)
 	writeJSON(w, http.StatusOK, map[string]any{"type": deviceType, "gate": gate})
 }
 
 // DELETE /api/v1/iot/fault-gates/{type} — disable and clear the gate.
 func (s *Server) handleClearFaultGate(w http.ResponseWriter, r *http.Request) {
-	s.gates.Clear(r.PathValue("type"))
+	s.gates.Clear(s.industryOf(r), r.PathValue("type"))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

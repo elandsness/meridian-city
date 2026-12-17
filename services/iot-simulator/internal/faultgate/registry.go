@@ -1,11 +1,20 @@
 // Package faultgate implements ongoing, probabilistic problem injection
-// scoped to a device type -- the same {enabled, rate} admin shape as
-// entity-engine's FaultGateRegistry, extended with an optional metric
+// scoped to (industry, device type) -- the same {enabled, rate} admin shape
+// as entity-engine's FaultGateRegistry, extended with an optional metric
 // target and a magnitude (percent / absolute / set-value) describing how
 // the metric should be pushed when the gate fires.
+//
+// Phase 3 (FR-4.3): gates are keyed per industry, so the same device type
+// name in two industries carries independent fault state. Requests without
+// an industry header resolve to the service's default industry (see
+// fleet.Manager.DefaultIndustry), which keeps the legacy scenario-shim path
+// working unchanged.
 package faultgate
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
 
 // Magnitude describes how a faulted metric's value should be altered.
 type Magnitude struct {
@@ -21,42 +30,51 @@ type Gate struct {
 	Magnitude Magnitude `json:"magnitude"`
 }
 
-// Registry holds the current fault gate per device type. Zero value is
-// ready to use.
+// Registry holds the current fault gate per (industry, device type). Zero
+// value is ready to use.
 type Registry struct {
 	mu    sync.RWMutex
-	gates map[string]Gate
+	gates map[string]Gate // key: industry + "\x00" + deviceType
 }
 
 func NewRegistry() *Registry {
 	return &Registry{gates: make(map[string]Gate)}
 }
 
-func (r *Registry) Get(deviceType string) (Gate, bool) {
+func gateKey(industry, deviceType string) string {
+	return industry + "\x00" + deviceType
+}
+
+func (r *Registry) Get(industry, deviceType string) (Gate, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	g, ok := r.gates[deviceType]
+	g, ok := r.gates[gateKey(industry, deviceType)]
 	return g, ok
 }
 
-func (r *Registry) Set(deviceType string, g Gate) {
+func (r *Registry) Set(industry, deviceType string, g Gate) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.gates[deviceType] = g
+	r.gates[gateKey(industry, deviceType)] = g
 }
 
-func (r *Registry) Clear(deviceType string) {
+func (r *Registry) Clear(industry, deviceType string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.gates, deviceType)
+	delete(r.gates, gateKey(industry, deviceType))
 }
 
-func (r *Registry) List() map[string]Gate {
+// List returns the gates active for one industry, keyed by device type --
+// the shape the admin API (and demo-control's scenario-shim reset) consumes.
+func (r *Registry) List(industry string) map[string]Gate {
+	prefix := industry + "\x00"
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make(map[string]Gate, len(r.gates))
+	out := make(map[string]Gate)
 	for k, v := range r.gates {
-		out[k] = v
+		if strings.HasPrefix(k, prefix) {
+			out[strings.TrimPrefix(k, prefix)] = v
+		}
 	}
 	return out
 }

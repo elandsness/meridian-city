@@ -48,6 +48,11 @@ spec:
               value: "/etc/meridian/iot-config.json"
             - name: ADMIN_PORT
               value: "8088"
+            - name: INDUSTRY_ID
+              value: {{ .Values.industry.id | quote }}
+            # FR-4.3: industry config feed source (demo-control /internal/industries).
+            - name: DEMO_CONTROL_URL
+              value: {{ printf "http://demo-control-api:%d" (int (.Values.demoControlApi.service.port | default 3001)) | quote }}
             - name: OTEL_RESOURCE_ATTRIBUTES
               value: "deployment.environment={{ include "meridian.dynatrace.deploymentEnvironment" . }},k8s.cluster.name={{ include "meridian.dynatrace.clusterName" . }},service.namespace={{ include "meridian.namespace" . }}"
           livenessProbe:
