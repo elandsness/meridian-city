@@ -1938,6 +1938,14 @@ opsDashboard:
   image:
     repository: "ops-dashboard"
     tag: ""
+  # FR-1.8: the public portal's external base URL, used by the Admin ›
+  # Industries table's "Open portal" links (?industry=<id>). Set it to the
+  # portal's origin (ingress host or LoadBalancer address, e.g.
+  # http://city.meridian.local or http://<lb-ip>). Empty = the links are
+  # rendered inert with a hint; the "Open command center" link is same-origin
+  # and always works. Shipped to the SPA at runtime via the nginx configmap's
+  # runtime-config.json (mounted at the html root).
+  portalBaseUrl: ""
   # Dynatrace RUM (agentless) — ops-dashboard keeps instance-level RUM (NG5).
   # Register a separate Dynatrace web application for the ops dashboard and paste
   # its snippet here (same shape as the old publicPortal.rum block).

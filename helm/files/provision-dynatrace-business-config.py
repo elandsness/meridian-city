@@ -913,7 +913,8 @@ def provision_industry_segment():
     """FR-2.3: one shared Segment per industry, named meridian(<hash>)-<id>.
     Segment names are unique per environment, so re-running removes the old one
     first (create-or-recreate; the update endpoint is not confirmed — open
-    question)."""
+    question). Returns the segment name (reported to demo-control for the
+    Admin table's Segment column, FR-1.7/FR-1.8)."""
     name = _industry_object_name()
     for existing in list_filter_segments():
         if existing.get("name") == name:
@@ -933,6 +934,7 @@ def provision_industry_segment():
         sys.exit("FATAL: create segment %s failed: %s %s" % (name, status, body))
     uid = body.get("uid") if isinstance(body, dict) else None
     print("  created segment %s%s" % (name, (" -> " + str(uid)) if uid else ""))
+    return name
 
 
 def provision_industry_rum_frontend():
@@ -1150,7 +1152,7 @@ def provision_industry():
                 and value.get("name", "").startswith(industry_prefix)
                 and value.get("name") not in wanted):
             delete_object(FLOW_SCHEMA, o["objectId"])
-    provision_industry_segment()
+    segment_name = provision_industry_segment()
     rum_frontend_id = provision_industry_rum_frontend()
     # FR-7.6: capture the agentless tag settings while the frontend is fresh so
     # they ride the result report -> demo-control store -> config feed -> gateway
@@ -1161,6 +1163,8 @@ def provision_industry():
         "industry_id": INDUSTRY_ID,
         "rum_frontend_id": rum_frontend_id or "",
         "rum_tag": rum_tag,
+        # FR-1.7/FR-1.8: the Admin table's Segment column (with copy button).
+        "segment_name": segment_name,
         "log_tail": "industry scope provisioned (flows=%d, segment created)" % len(wanted),
     })
     print("Done.")

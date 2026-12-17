@@ -376,6 +376,12 @@ async function industriesRoutes (fastify) {
     if (typeof body.rum_tag === 'string' && body.rum_tag.trim()) {
       fields.rum_tag = body.rum_tag.trim().slice(0, 8192)
     }
+    // FR-1.7/FR-1.8: the industry's shared filter segment name, reported by
+    // the industry-scope provisioner (meridian(<hash>)-<id>). Shown in the
+    // Admin table with a copy button.
+    if (typeof body.segment_name === 'string' && body.segment_name.trim()) {
+      fields.segment_name = body.segment_name.trim().slice(0, 256)
+    }
     try {
       const recorded = await store.setProvisioningStatus(request.params.id, fields)
       if (recorded === false) {

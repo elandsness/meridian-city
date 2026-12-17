@@ -73,4 +73,8 @@ metadata:
 data:
   default.conf: |
     {{- include "meridian.frontendNginxConf" (dict "rum" .Values.opsDashboard.rum) | nindent 4 }}
+  # FR-1.8: runtime config the SPA fetches at load (portal base URL for the
+  # Admin table's "Open portal" links). Mounted into the pod's nginx html
+  # root -- see ops-dashboard.yaml.
+  runtime-config.json: {{ dict "portalBaseUrl" (.Values.opsDashboard.portalBaseUrl | default "") | toJson | quote }}
 {{- end }}

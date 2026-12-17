@@ -323,9 +323,16 @@ test('review issue 1: the internal frontend-id collection endpoint lists rum_fro
   const report = await app.inject({
     method: 'POST',
     url: '/internal/industries/shipping/provisioning-result',
-    payload: { status: 'active', rum_frontend_id: 'FRONTEND-abc123' },
+    payload: { status: 'active', rum_frontend_id: 'FRONTEND-abc123', segment_name: 'meridian(t1234)-shipping' },
   })
   assert.equal(report.statusCode, 200)
+
+  // FR-1.7/FR-1.8: the provisioner-reported Segment name rides the admin list
+  // (the Admin table shows it with a copy button).
+  const adminList = await app.inject({ method: 'GET', url: '/api/v1/industries', headers: auth(adminToken) })
+  assert.equal(adminList.statusCode, 200)
+  const reportedRow = adminList.json().items.find((r) => r.industry_id === 'shipping')
+  assert.equal(reportedRow.segment_name, 'meridian(t1234)-shipping')
 
   // No credentials — the same in-cluster trust model as the other /internal/*
   // routes: the NetworkPolicy admits own-namespace pods only, and the gateway

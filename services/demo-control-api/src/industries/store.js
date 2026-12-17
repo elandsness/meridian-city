@@ -83,6 +83,7 @@ function summarize (record) {
     entity_count: entities.length,
     flow_count: flows.length,
     rum_frontend_id: record.rum_frontend_id ?? null,
+    segment_name: record.segment_name ?? null,
     // The list shows the log next to a failed provision or removal.
     provisioning_log: record.provisioning_log ?? null,
     uploaded_by: record.uploaded_by ?? null,
@@ -192,6 +193,7 @@ class IndustryStore {
       provisioning_log: null,
       rum_frontend_id: null,
       rum_tag: null,
+      segment_name: null,
       uploaded_by: uploadedBy || null,
       uploaded_at: new Date().toISOString(),
     }
@@ -492,6 +494,7 @@ function createPgIndustriesBackend () {
       if ('provisioning_log' in fields) { sets.push(`provisioning_log = $${i++}`); vals.push(fields.provisioning_log) }
       if ('rum_frontend_id' in fields) { sets.push(`rum_frontend_id = $${i++}`); vals.push(fields.rum_frontend_id) }
       if ('rum_tag' in fields) { sets.push(`rum_tag = $${i++}`); vals.push(fields.rum_tag) }
+      if ('segment_name' in fields) { sets.push(`segment_name = $${i++}`); vals.push(fields.segment_name) }
       if (!sets.length) return 0
       vals.push(id)
       const r = await pool().query(
