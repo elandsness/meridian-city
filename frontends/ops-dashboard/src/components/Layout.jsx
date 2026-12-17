@@ -2,6 +2,7 @@ import React from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import BrandMark from './BrandMark.jsx';
+import IndustrySwitcher from './IndustrySwitcher.jsx';
 import { useConfig } from '../config/ConfigContext';
 
 const NAV = [
@@ -26,6 +27,9 @@ export default function Layout() {
             {cfg.company.short} Ops
           </span>
           <p className="text-xs text-gray-500 mt-1">Operations Dashboard</p>
+          {/* FR-7.7: header industry switcher -- lists loaded industries,
+              changes only the QSP. No role gate: operators and admins alike. */}
+          <IndustrySwitcher />
         </div>
 
         {/* Nav */}

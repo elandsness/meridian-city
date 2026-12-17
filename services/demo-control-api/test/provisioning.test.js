@@ -213,13 +213,23 @@ test('internal result endpoint records the Job outcome; retry route is admin-gat
   const report = await app.inject({
     method: 'POST',
     url: `/internal/industries/${id}/provisioning-result`,
-    payload: { status: 'active', log_tail: 'industry scope provisioned', rum_frontend_id: 'rum-77' },
+    payload: {
+      status: 'active',
+      log_tail: 'industry scope provisioned',
+      rum_frontend_id: 'rum-77',
+      // FR-7.6: the agentless tag settings ride the same report.
+      rum_tag: '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>',
+    },
   })
   assert.equal(report.statusCode, 200)
   const rec = await store.get(id)
   assert.equal(rec.status, 'active')
   assert.equal(rec.rum_frontend_id, 'rum-77')
   assert.equal(rec.provisioning_log, 'industry scope provisioned')
+  // FR-7.6: the tag is stored on the row (the admin summarize shape stays
+  // lean; the feed carries rum_tag — asserted in industries.test.js).
+  const full = await store.getRecord(id)
+  assert.equal(full.rum_tag, '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>')
 
   // Unknown industry => 404 (the row is the record of truth).
   const missing = await app.inject({

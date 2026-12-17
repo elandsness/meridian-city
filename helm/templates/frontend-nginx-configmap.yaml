@@ -2,14 +2,16 @@
 # Overrides the baked-in nginx.conf from the Docker image by mounting over
 # /etc/nginx/conf.d/default.conf.
 #
-# Two responsibilities:
 #  1. Proxy /api/ to the api-gateway so the SPAs use relative URLs at runtime
 #     (no VITE_API_BASE_URL needed at image build time).
-#  2. Inject the Dynatrace agentless RUM snippet into served HTML via sub_filter,
-#     when <app>.rum.enabled is true. The RUM application id / agent URL is shipped
-#     to every browser and is NOT a secret, so it lives in values.yaml (unlike the
-#     Dynatrace API token, which stays in the per-instance application Secret). Each
-#     SPA has its own ConfigMap so it can register as its own Dynatrace web application.
+#  2. Inject the Dynatrace agentless RUM snippet into served HTML via sub_filter
+#     — ops-dashboard ONLY (NG5: it keeps a single instance-level RUM app).
+#     public-portal no longer injects a static snippet (FR-7.6): its RUM agent
+#     is loaded at runtime per industry from the fetched browser config
+#     (config.rum_tag — see frontends/public-portal/src/lib/rum-loader.js).
+#     The RUM application id / agent URL is shipped to every browser and is NOT
+#     a secret, so it lives in values.yaml (unlike the Dynatrace API token,
+#     which stays in the per-instance application Secret).
 {{- define "meridian.frontendNginxConf" -}}
 server {
     listen 80;
@@ -53,7 +55,11 @@ metadata:
     {{- include "meridian.labels" . | nindent 4 }}
 data:
   default.conf: |
-    {{- include "meridian.frontendNginxConf" (dict "rum" .Values.publicPortal.rum) | nindent 4 }}
+    {{- /* FR-7.6: public-portal loads its RUM agent at runtime from the
+         per-industry browser config (config.rum_tag) — no static snippet here.
+         The disabled dict keeps the shared helper's contract; .Values.publicPortal.rum
+         is no longer consumed. */}}
+    {{- include "meridian.frontendNginxConf" (dict "rum" (dict "enabled" false)) | nindent 4 }}
 {{- end }}
 {{- if .Values.opsDashboard.enabled }}
 ---
@@ -67,4 +73,8 @@ metadata:
 data:
   default.conf: |
     {{- include "meridian.frontendNginxConf" (dict "rum" .Values.opsDashboard.rum) | nindent 4 }}
+  # FR-1.8: runtime config the SPA fetches at load (portal base URL for the
+  # Admin table's "Open portal" links). Mounted into the pod's nginx html
+  # root -- see ops-dashboard.yaml.
+  runtime-config.json: {{ dict "portalBaseUrl" (.Values.opsDashboard.portalBaseUrl | default "") | toJson | quote }}
 {{- end }}

@@ -2,7 +2,8 @@ import { createContext, useContext } from 'react'
 import DEFAULT_CONFIG from './defaults'
 
 // Industry config available app-wide. Defaults to the baked Meridian City config
-// so components render correctly even before loadConfig() resolves.
+// so components render correctly before the QSP bootstrap (config/industry.js)
+// resolves -- and whenever it swaps industries at runtime (FR-7.5).
 const ConfigContext = createContext(DEFAULT_CONFIG)
 export const ConfigProvider = ConfigContext.Provider
 export const useConfig = () => useContext(ConfigContext)
@@ -37,8 +38,9 @@ function hexToChannels(hex) {
 }
 
 // Apply brand color CSS variables + favicon from the config. (document.title is
-// set by each SPA's entrypoint, since each composes its own title.)
-function applyTheme(config) {
+// set by each SPA's entrypoint, since each composes its own title.) Exported so
+// the industry bootstrap (config/industry.js) can re-skin on industry switch.
+export function applyTheme(config) {
   const colors = config?.theme?.colors || {}
   const root = document.documentElement
   for (const [key, cssVar] of Object.entries(COLOR_VARS)) {
@@ -58,9 +60,10 @@ function applyTheme(config) {
 }
 
 // Merge a (possibly partial) fetched config over the baked defaults, one level
-// deep for the object sections so a partial config.json can't blank a whole
-// section.
-function mergeConfig(base, override) {
+// deep for the object sections so a partial config can't blank a whole section.
+// Exported so the industry bootstrap (config/industry.js) can merge the
+// QSP-fetched industry config the same way.
+export function mergeConfig(base, override) {
   if (!override || typeof override !== 'object') return base
   const out = { ...base, ...override }
   for (const key of ['company', 'theme', 'terminology', 'screens', 'home', 'entities', 'analytics']) {
@@ -72,21 +75,4 @@ function mergeConfig(base, override) {
     out.theme = { ...out.theme, colors: { ...base.theme.colors, ...override.theme.colors } }
   }
   return out
-}
-
-// Fetch /config.json (served by nginx from the mounted industry ConfigMap), merge
-// over defaults, and apply the theme. Falls back to defaults if the file is absent
-// (local vite dev) or on any error. Always resolves — never blocks app startup.
-export async function loadConfig() {
-  let config = DEFAULT_CONFIG
-  try {
-    const res = await fetch('/config.json', { cache: 'no-store' })
-    if (res.ok) {
-      config = mergeConfig(DEFAULT_CONFIG, await res.json())
-    }
-  } catch {
-    // network/parse error — keep the baked defaults
-  }
-  applyTheme(config)
-  return config
 }

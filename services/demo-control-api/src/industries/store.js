@@ -83,6 +83,7 @@ function summarize (record) {
     entity_count: entities.length,
     flow_count: flows.length,
     rum_frontend_id: record.rum_frontend_id ?? null,
+    segment_name: record.segment_name ?? null,
     // The list shows the log next to a failed provision or removal.
     provisioning_log: record.provisioning_log ?? null,
     uploaded_by: record.uploaded_by ?? null,
@@ -90,12 +91,68 @@ function summarize (record) {
   }
 }
 
+// F3.4: backend methods that mutate feed-visible state (rows or the version
+// counter). The store wraps them so every mutation drops the in-process feed
+// cache -- exact invalidation with no TTL, safe because demo-control runs a
+// single replica and all writes funnel through this store.
+const FEED_MUTATING_BACKEND_METHODS = [
+  'upsertIndustry',
+  'removeIndustry',
+  'setDefault',
+  'updateProvisioning',
+  'bumpVersion',
+  'setRemovalState',
+]
+
+function wrapFeedMutators (backend, store) {
+  const wrapped = { ...backend }
+  for (const name of FEED_MUTATING_BACKEND_METHODS) {
+    const fn = backend[name]
+    if (typeof fn !== 'function') continue
+    wrapped[name] = async (...args) => {
+      const result = await fn.apply(backend, args)
+      store._feedCache = null
+      store._feedGen += 1
+      return result
+    }
+  }
+  return wrapped
+}
+
 class IndustryStore {
-  constructor ({ backend, logger, maxIndustries = 5 } = {}) {
-    this.backend = backend
+  constructor ({ backend, logger, maxIndustries = 5, onIndustryRemoving = null } = {}) {
+    // F3.4: in-process feed cache + generation counter (see feed()).
+    this._feedCache = null
+    this._feedGen = 0
+    // F3.4: demo-control runs a single replica and every write to
+    // demo_config goes through this store (db.js only runs DDL), so
+    // mutation-driven cache invalidation is exact: wrap the backend's
+    // mutating methods to drop the cached snapshot. This removes the
+    // per-request DB round trip the failure resolver used to pay.
+    this.backend = wrapFeedMutators(backend, this)
     this.logger = logger || console
     this.maxIndustries = maxIndustries
+    // FR-1.11 lifecycle hook (user ruling 2026-12-17): called (awaited) when
+    // a removal begins (beginRemoval) or completes immediately (remove) --
+    // consumers use it to clear that industry's in-memory state so entries do
+    // not outlive their industry and reconcile stops renewing their leases.
+    // Wire it after construction (app.js build()). Errors are logged, never
+    // thrown: removal must not fail because a consumer's cleanup failed (the
+    // fault agents' lease is the backstop).
+    this.onIndustryRemoving = onIndustryRemoving
     this._ready = false
+  }
+
+  async fireIndustryRemoving (id) {
+    if (typeof this.onIndustryRemoving !== 'function') return
+    try {
+      await this.onIndustryRemoving(id)
+    } catch (err) {
+      this.logger.warn?.(
+        { event: 'industry_remove_hook', industry_id: id, error: err?.message },
+        'industry removal hook failed -- continuing removal (lease backstop applies)',
+      )
+    }
   }
 
   async ensureReady () {
@@ -171,6 +228,8 @@ class IndustryStore {
       status: 'validating',
       provisioning_log: null,
       rum_frontend_id: null,
+      rum_tag: null,
+      segment_name: null,
       uploaded_by: uploadedBy || null,
       uploaded_at: new Date().toISOString(),
     }
@@ -234,6 +293,9 @@ class IndustryStore {
       throw new IndustryConflictError(`"${id}" is already being removed`)
     }
     await this.backend.setRemovalState(id, STATUS.REMOVING, 'removal started: deleting Dynatrace objects', { bumpVersion: true })
+    // Entries of the removing industry must not outlive it: clear them now
+    // (this is the moment generators stop, same as the config-version bump).
+    await this.fireIndustryRemoving(id)
     this.logger.info({ event: 'industry_remove', industry_id: id, result: 'started' }, 'industry config removal started')
     return {
       removed: false,
@@ -275,6 +337,7 @@ class IndustryStore {
       throw new IndustryConflictError('the default config cannot be removed — make another config the default first')
     }
     await this.backend.removeIndustry(id)
+    await this.fireIndustryRemoving(id)
     this.logger.info({ event: 'industry_remove', industry_id: id }, 'industry config removed')
     return { removed: true, industry_id: id, config_version: await this.backend.version() }
   }
@@ -302,12 +365,17 @@ class IndustryStore {
    */
   async feed () {
     await this.ensureReady()
+    // F3.4: serve from the in-process cache while it is current. The
+    // generation guard ensures a snapshot read across a mutation is never
+    // adopted (the wrapped mutators bumped _feedGen while we were reading).
+    if (this._feedCache) return this._feedCache
+    const gen = this._feedGen
     // R2: ONE consistent read for rows+version (backend.feedSnapshot) -- the
     // old two-await shape could tear the pair mid-upload and pin pollers to a
     // stale snapshot until the next version change.
     const { version, rows } = await this.backend.feedSnapshot()
     const fallback = rows.find((r) => r.is_default) || null
-    return {
+    const payload = {
       config_version: version,
       default_industry_id: fallback ? fallback.industry_id : null,
       industries: rows.map((r) => ({
@@ -315,21 +383,32 @@ class IndustryStore {
         is_default: !!r.is_default,
         status: r.status,
         config: r.config || {},
+        // FR-7.6: the agentless RUM tag settings ride the feed so the gateway
+        // can surface them in the browser config (the SPA loads the agent at
+        // runtime — nginx no longer injects a static snippet).
+        rum_tag: r.rum_tag ?? null,
       })),
     }
+    if (gen === this._feedGen) this._feedCache = payload
+    return payload
   }
 
   /**
    * FR-2.5: record a provisioning Job's outcome (status / log tail / RUM
-   * frontend id). Deliberately NOT a config mutation: the config_version
-   * counter is untouched, so generators polling the config feed are not
-   * woken by provisioning bookkeeping.
+   * frontend id / RUM tag). Status and log bookkeeping deliberately do NOT
+   * bump config_version, so generators polling the config feed are not woken
+   * by them. Exception (FR-7.6): a reported rum_tag IS browser-facing config
+   * (the gateway serves it in the public browser config and the SPA loads
+   * its RUM agent from it), so it bumps the version to propagate.
    */
   async setProvisioningStatus (id, fields) {
     await this.ensureReady()
     // The backend never overwrites a removal state: a provision Job (or its
     // poller) finishing after a removal started must not mark the row active.
     const updated = await this.backend.updateProvisioning(id, fields || {})
+    if (updated && fields && typeof fields.rum_tag === 'string') {
+      await this.backend.bumpVersion()
+    }
     if (!updated) {
       const row = await this.backend.getRow(id)
       if (!row) throw new IndustryNotFoundError(id)
@@ -457,6 +536,8 @@ function createPgIndustriesBackend () {
       if ('status' in fields) { sets.push(`status = $${i++}`); vals.push(fields.status) }
       if ('provisioning_log' in fields) { sets.push(`provisioning_log = $${i++}`); vals.push(fields.provisioning_log) }
       if ('rum_frontend_id' in fields) { sets.push(`rum_frontend_id = $${i++}`); vals.push(fields.rum_frontend_id) }
+      if ('rum_tag' in fields) { sets.push(`rum_tag = $${i++}`); vals.push(fields.rum_tag) }
+      if ('segment_name' in fields) { sets.push(`segment_name = $${i++}`); vals.push(fields.segment_name) }
       if (!sets.length) return 0
       vals.push(id)
       const r = await pool().query(
@@ -465,6 +546,9 @@ function createPgIndustriesBackend () {
         vals
       )
       return r.rowCount
+    },
+    async bumpVersion () {
+      await pool().query(`UPDATE demo_config.state SET config_version = config_version + 1, updated_at = NOW() WHERE id = 'single'`)
     },
     async setRemovalState (id, status, log, { bumpVersion }) {
       const client = await pool().connect()
@@ -553,6 +637,7 @@ function createMemoryIndustriesBackend () {
       rows.set(id, { ...r, ...fields })
       return 1
     },
+    async bumpVersion () { version += 1 },
     async setRemovalState (id, status, log, { bumpVersion }) {
       const r = rows.get(id)
       if (!r) return

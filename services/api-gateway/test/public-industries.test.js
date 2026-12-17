@@ -50,7 +50,7 @@ function startFakeDemoControl (feedFor) {
 }
 
 const FEED_ROWS = [
-  { industry_id: 'shipping', is_default: true, status: 'active', config: { id: 'shipping', theme: { title: 'Shipping' }, entities: { vessel: {} }, routing: { freight: 'ops' }, dynatrace: { clusterName: 'c' }, data: { x: 1 } } },
+  { industry_id: 'shipping', is_default: true, status: 'active', rum_tag: '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>', config: { id: 'shipping', theme: { title: 'Shipping' }, entities: { vessel: {} }, routing: { freight: 'ops' }, dynatrace: { clusterName: 'c' }, data: { x: 1 } } },
   { industry_id: 'airport', is_default: false, status: 'active', config: { id: 'airport', theme: { title: 'Airport' }, entities: { flight: {} } } },
   { industry_id: 'ghost', is_default: false, status: 'removing', config: { id: 'ghost' } },
 ]
@@ -91,6 +91,12 @@ test('GET /api/v1/industries/:id/config serves the browser-safe projection', asy
   assert.equal(body.routing, undefined, 'routing is backend-only mechanism config')
   assert.equal(body.dynatrace, undefined)
   assert.equal(body.data, undefined)
+  // FR-7.6: the industry's agentless RUM tag rides the browser config so the
+  // SPA can load its agent at runtime (nginx no longer injects a snippet).
+  assert.equal(body.rum_tag, '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>')
+  // An industry without a reported tag simply has no rum_tag key.
+  const airportRes = await app.inject({ method: 'GET', url: '/api/v1/industries/airport/config' })
+  assert.equal(airportRes.json().rum_tag, undefined)
 
   // An unknown (or removed) industry is a 404, not a blank 200.
   const missing = await app.inject({ method: 'GET', url: '/api/v1/industries/ghost/config' })

@@ -16,6 +16,7 @@ const skip = !fastifyAvailable && 'fastify not installed (run npm ci)'
 
 const { Catalog } = require('../src/failures/catalog')
 const { FailureOrchestrator } = require('../src/failures/orchestrator')
+const { FailureCatalogResolver } = require('../src/failures/resolver')
 const { DEFAULT_CAPABILITIES } = require('../src/failures/capabilities')
 const { fakeClient, fakeTimers, TARGETS, industry } = require('./helpers')
 
@@ -24,7 +25,7 @@ async function app () {
   const { build } = require('../src/app')
   const client = fakeClient()
   const timers = fakeTimers()
-  const catalog = new Catalog(industry({
+  const industryBlock = industry({
     'business-exceptions': {
       name: 'Business Exceptions',
       params: [{ name: 'rate', type: 'number', min: 5, max: 100, default: 30, unit: '%' }],
@@ -32,9 +33,13 @@ async function app () {
     },
     'llm-latency': { name: 'LLM', steps: [{ actions: [{ type: 'llm_latency', target: 'ai-service' }] }] },
     broken: { name: 'Broken', steps: [{ actions: [{ type: 'latency', target: 'weather-service' }] }] },
-  }), { targets: TARGETS, capabilities: DEFAULT_CAPABILITIES })
+  })
+  const catalog = new Catalog(industryBlock, { targets: TARGETS, capabilities: DEFAULT_CAPABILITIES })
   const orchestrator = new FailureOrchestrator({ catalog, client, timers, now: timers.now, logger: { info () {}, warn () {}, error () {} } })
-  const server = await build({ failures: { catalog, orchestrator } })
+  // The failure routes resolve the catalog per request via X-Meridian-Industry;
+  // no store is injected here, so every request resolves to the mounted config.
+  const resolver = new FailureCatalogResolver({ store: null, targets: TARGETS, capabilities: DEFAULT_CAPABILITIES, mountedIndustry: industryBlock, logger: { info () {}, warn () {}, error () {} } })
+  const server = await build({ failures: { catalog, orchestrator, resolver } })
   return { server, client }
 }
 

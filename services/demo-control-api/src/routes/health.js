@@ -3,6 +3,7 @@
 const config = require('../config')
 const proxy = require('../proxy')
 const { getTrafficState } = require('../state')
+const { industryHeaders } = require('../industry-headers')
 
 /**
  * The most recently started active failure, in the legacy `active_scenario`
@@ -31,10 +32,12 @@ async function healthRoutes (fastify) {
     })
   })
 
-  fastify.get('/api/v1/status', async (_request, reply) => {
+  fastify.get('/api/v1/status', async (request, reply) => {
     const active = orchestrator.listActive()
     // Legacy IoT fault gates stay visible until iot_anomaly moves onto /admin/faults.
-    const iotFaultGates = await proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/fault-gates`)
+    // Forward the caller's industry: gates are keyed (industry, device-type), so
+    // an unforwarded header would report only the default industry's gates.
+    const iotFaultGates = await proxy.get(`${config.IOT_SIMULATOR_URL}/api/v1/iot/fault-gates`, undefined, industryHeaders(request))
     return reply.send({
       service: 'demo-control-api',
       active_faults: active.length > 0,

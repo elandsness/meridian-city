@@ -26,6 +26,13 @@ const bank = fs.readFileSync(path.join(repo, 'helm', 'values-bank.yaml'), 'utf8'
 const { build } = require('../src/app')
 const { createMemoryIndustriesStore } = require('../src/industries/store')
 const { createMemoryAdminStore } = require('../src/admin/store')
+const { Catalog } = require('../src/failures/catalog')
+const { FailureOrchestrator } = require('../src/failures/orchestrator')
+const { FailureCatalogResolver } = require('../src/failures/resolver')
+const { DEFAULT_CAPABILITIES } = require('../src/failures/capabilities')
+const { fakeClient, fakeTimers, TARGETS, industry } = require('./helpers')
+
+const silent = { info () {}, warn () {}, error () {} }
 
 const INITIAL_ADMIN_PW = 'initial-admin-pw-0123456789'
 
@@ -316,9 +323,16 @@ test('review issue 1: the internal frontend-id collection endpoint lists rum_fro
   const report = await app.inject({
     method: 'POST',
     url: '/internal/industries/shipping/provisioning-result',
-    payload: { status: 'active', rum_frontend_id: 'FRONTEND-abc123' },
+    payload: { status: 'active', rum_frontend_id: 'FRONTEND-abc123', segment_name: 'meridian(t1234)-shipping' },
   })
   assert.equal(report.statusCode, 200)
+
+  // FR-1.7/FR-1.8: the provisioner-reported Segment name rides the admin list
+  // (the Admin table shows it with a copy button).
+  const adminList = await app.inject({ method: 'GET', url: '/api/v1/industries', headers: auth(adminToken) })
+  assert.equal(adminList.statusCode, 200)
+  const reportedRow = adminList.json().items.find((r) => r.industry_id === 'shipping')
+  assert.equal(reportedRow.segment_name, 'meridian(t1234)-shipping')
 
   // No credentials — the same in-cluster trust model as the other /internal/*
   // routes: the NetworkPolicy admits own-namespace pods only, and the gateway
@@ -356,17 +370,30 @@ test('FR-4.3: the internal config feed serves every loaded industry and 304s on 
   const shippingRow = body.industries.find((r) => r.industry_id === 'shipping')
   assert.equal(shippingRow.is_default, true, 'the first uploaded config is the default')
   assert.ok(shippingRow.config && shippingRow.config.id === 'shipping', 'the parsed config rides the feed')
+  // FR-7.6: rum_tag is null until the provisioner reports one, then rides the feed.
+  assert.equal(shippingRow.rum_tag, null)
+  const tagged = await app.inject({
+    method: 'POST',
+    url: `/internal/industries/shipping/provisioning-result`,
+    payload: { status: 'active', rum_tag: '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>' },
+  })
+  assert.equal(tagged.statusCode, 200)
+  const feed2 = await app.inject({ method: 'GET', url: '/internal/industries' })
+  assert.equal(feed2.json().config_version, body.config_version + 1, 'the report bumps the feed version')
+  const taggedRow = feed2.json().industries.find((r) => r.industry_id === 'shipping')
+  assert.equal(taggedRow.rum_tag, '<script src="https://js-cdn.dynatrace.com/jstag/x/y_complete.js"></script>')
 
   // A poll carrying the current version gets 304 — the cheap steady state.
-  const same = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${body.config_version}` })
+  const current = feed2.json().config_version
+  const same = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${current}` })
   assert.equal(same.statusCode, 304)
 
   // Removing the non-default industry bumps the version, so the next poll is a 200.
   const del = await app.inject({ method: 'DELETE', url: '/api/v1/industries/airport', headers: auth(adminToken) })
   assert.ok([200, 202].includes(del.statusCode))
-  const after = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${body.config_version}` })
+  const after = await app.inject({ method: 'GET', url: `/internal/industries?since_version=${current}` })
   assert.equal(after.statusCode, 200)
-  assert.notEqual(after.json().config_version, body.config_version)
+  assert.notEqual(after.json().config_version, current)
 })
 
 test('FR-4.3: the feed carries removal-state rows so consumers can stop that industry (AC-6)', async (t) => {
@@ -383,4 +410,74 @@ test('FR-4.3: the feed carries removal-state rows so consumers can stop that ind
   assert.ok([200, 202].includes(del.statusCode))
   const after = await app.inject({ method: 'GET', url: '/internal/industries' })
   assert.ok(after.json().config_version > before.json().config_version)
+})
+
+// ---------------------------------------------------------------------------
+// FR-1.11 lifecycle (user ruling 2026-12-17): failure entries must not
+// outlive their industry, and reconcile must stop renewing removed industries'
+// leases. The store fires onIndustryRemoving at the removal start; app.js
+// build() wires it to the orchestrator's per-industry reset.
+// ---------------------------------------------------------------------------
+
+test('removal fires the onIndustryRemoving hook; a throwing hook never blocks removal', async () => {
+  const calls = []
+  const store = createMemoryIndustriesStore({
+    maxIndustries: 5,
+    onIndustryRemoving: async (id) => { calls.push(id) },
+  })
+  await store.backend.upsertIndustry({ industry_id: 'airport', config: {}, is_default: false, status: 'active' })
+  await store.backend.upsertIndustry({ industry_id: 'shipping', config: {}, is_default: false, status: 'active' })
+
+  await store.beginRemoval('airport')
+  assert.deepEqual(calls, ['airport'], 'beginRemoval fires the hook')
+
+  // A throwing hook is logged, never fatal: removal still completes.
+  store.onIndustryRemoving = async () => { throw new Error('boom') }
+  await store.remove('shipping') // immediate path fires it too
+  const row = await store.backend.getRow('shipping')
+  assert.equal(row, null, 'immediate remove completed despite the throwing hook')
+})
+
+test('build() wires the removal hook: beginRemoval clears that industry\'s failures; reconcile stops renewing them', async (t) => {
+  const store = createMemoryIndustriesStore({ maxIndustries: 5 })
+  const client = fakeClient()
+  const timers = fakeTimers()
+  const catalog = new Catalog(
+    industry({ twin: { name: 'Twin', steps: [{ actions: [{ type: 'business_exception', target: 'ops-entity-service', rate: 0.5, params: { exceptions: '*' } }] }] } }),
+    { targets: TARGETS, capabilities: DEFAULT_CAPABILITIES },
+  )
+  const orchestrator = new FailureOrchestrator({ catalog, client, timers, now: timers.now, logger: silent })
+  const resolver = new FailureCatalogResolver({ store, targets: TARGETS, capabilities: DEFAULT_CAPABILITIES, mountedIndustry: {}, logger: silent })
+  const app = await build({ industriesStore: store, failures: { resolver, orchestrator, catalog } })
+  t.after(() => app.close())
+
+  await store.backend.upsertIndustry({ industry_id: 'airport', config: {}, is_default: false, status: 'active' })
+  await orchestrator.start('twin', {}, { industryId: 'airport', catalog })
+  assert.equal(orchestrator.listActive({ industryId: 'airport' }).length, 1)
+
+  await store.beginRemoval('airport')
+  assert.equal(orchestrator.listActive({ industryId: 'airport' }).length, 0, 'entries do not outlive their industry')
+
+  // Reconcile has nothing left to renew for the removed industry: no pushes.
+  client.reset()
+  await orchestrator.reconcile()
+  assert.equal(client.calls.length, 0)
+})
+
+test('F3.4: the feed cache serves repeat reads without a store read; mutations invalidate it', async () => {
+  const store = createMemoryIndustriesStore()
+  let reads = 0
+  const feedSnapshot = store.backend.feedSnapshot
+  store.backend.feedSnapshot = async (...args) => { reads += 1; return feedSnapshot.apply(store.backend, args) }
+
+  const f1 = await store.feed()
+  const f2 = await store.feed()
+  assert.equal(f1, f2, 'repeat feed() is served from the in-process cache')
+  assert.equal(reads, 1, 'the second feed() must not hit the backend')
+
+  await store.upload({ sourceYaml: shipping, uploadedBy: 'tester' })
+  const f3 = await store.feed()
+  assert.notEqual(f3, f1, 'a mutation invalidates the cache')
+  assert.equal(reads, 2)
+  assert.equal(f3.industries.length, f1.industries.length + 1)
 })

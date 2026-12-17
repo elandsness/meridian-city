@@ -22,8 +22,10 @@ func NewLogEmitter() *LogEmitter {
 
 // Emit renders template (substituting {device_id}, {device_type}, and
 // {parent_id}) and emits it at the given level with device-identifying
-// attributes attached.
-func (e *LogEmitter) Emit(ctx context.Context, level, template, deviceID, deviceType, parentID string) {
+// attributes attached. industry ("" in the degenerate state) rides as
+// meridian.industry so Segment-by-industry sees logs the same way it sees
+// spans and metrics.
+func (e *LogEmitter) Emit(ctx context.Context, level, template, deviceID, deviceType, parentID, industry string) {
 	body := strings.NewReplacer(
 		"{device_id}", deviceID,
 		"{device_type}", deviceType,
@@ -40,6 +42,9 @@ func (e *LogEmitter) Emit(ctx context.Context, level, template, deviceID, device
 	)
 	if parentID != "" {
 		rec.AddAttributes(attribute.String("device.parent_id", parentID))
+	}
+	if industry != "" {
+		rec.AddAttributes(attribute.String("meridian.industry", industry))
 	}
 	e.logger.Emit(ctx, rec)
 }

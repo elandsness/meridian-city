@@ -369,6 +369,19 @@ async function industriesRoutes (fastify) {
     if (typeof body.rum_frontend_id === 'string' && body.rum_frontend_id.trim()) {
       fields.rum_frontend_id = body.rum_frontend_id.trim()
     }
+    // FR-7.6: the agentless RUM tag settings for the industry's frontend, as
+    // fetched from the platform manual-insertion-tags API at frontend creation.
+    // Rides the config feed to the gateway, which surfaces it in the browser
+    // config; the SPA loads the agent at runtime (nginx no longer injects).
+    if (typeof body.rum_tag === 'string' && body.rum_tag.trim()) {
+      fields.rum_tag = body.rum_tag.trim().slice(0, 8192)
+    }
+    // FR-1.7/FR-1.8: the industry's shared filter segment name, reported by
+    // the industry-scope provisioner (meridian(<hash>)-<id>). Shown in the
+    // Admin table with a copy button.
+    if (typeof body.segment_name === 'string' && body.segment_name.trim()) {
+      fields.segment_name = body.segment_name.trim().slice(0, 256)
+    }
     try {
       const recorded = await store.setProvisioningStatus(request.params.id, fields)
       if (recorded === false) {

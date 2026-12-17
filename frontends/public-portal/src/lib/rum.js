@@ -1,7 +1,9 @@
-// Thin wrapper around the Dynatrace RUM JS API (window.dtrum), which is injected
-// at runtime by nginx (see helm/templates/frontend-nginx-configmap.yaml). Every
-// call is a safe no-op when RUM is absent (e.g. local dev without the snippet),
-// so call sites never need to guard.
+// Thin wrapper around the Dynatrace RUM JS API (window.dtrum). FR-7.6: the
+// agent itself is loaded at runtime by lib/rum-loader.js from the fetched
+// industry config (config.rum_tag) — nginx no longer injects a static snippet
+// for public-portal. Every call is a safe no-op when RUM is absent (e.g. local
+// dev without the snippet, or before the agent finishes loading), so call sites
+// never need to guard.
 //
 // Custom-action names + their correlation properties are catalogued in
 // docs/INSTRUMENTATION.md — the property key matches the backend business event

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   listIndustries,
@@ -10,6 +10,7 @@ import {
   listPurgeQueue,
 } from '../api/industries.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import { commandCenterLink, loadRuntimeConfig, portalLink } from '../config/runtime-config.js';
 
 /**
  * Admin area (FR-1, FR-2.5, FR-9.7): the Demo Config Manager (Industries tab)
@@ -29,6 +30,42 @@ const STATUS_STYLES = {
 
 // Removal is two-phase: the row stays until its Dynatrace objects are deleted.
 const REMOVAL_STATES = new Set(['removing', 'removal_failed']);
+
+// FR-1.8: copy button for the Segment name. Tries the async clipboard API
+// (secure contexts / localhost), falls back to the legacy execCommand path
+// for plain-http LB origins, and never throws.
+function CopyButton({ text }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable: the name stays selectable text.
+    }
+  }
+  return (
+    <button
+      className="ml-1 text-[11px] text-gray-500 hover:text-cyan-400 underline"
+      onClick={copy}
+      title="Copy the Segment name"
+    >
+      {copied ? 'copied' : 'copy'}
+    </button>
+  );
+}
 
 function StatusBadge({ status }) {
   const cls = STATUS_STYLES[status] || 'bg-gray-400/10 text-gray-300 border-gray-400/30';
@@ -59,6 +96,16 @@ function IndustriesTab() {
   const [rowError, setRowError] = useState(null); // {id, message}
   const [expandedLog, setExpandedLog] = useState(null);
   const [confirmRemove, setConfirmRemove] = useState(null);
+  const [, setRuntimeLoaded] = useState(false);
+
+  // FR-1.8: the portal base URL ships via the chart's runtime-config.json;
+  // once loaded, the table renders "Open portal" links (portalLink() reads
+  // the module cache, so a re-render is all it takes).
+  useEffect(() => {
+    let on = true;
+    loadRuntimeConfig().then(() => { if (on) setRuntimeLoaded(true); });
+    return () => { on = false; };
+  }, []);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-industries'],
@@ -199,26 +246,35 @@ function IndustriesTab() {
               <th className="px-4 py-3">Default</th>
               <th className="px-4 py-3">Entities / Flows</th>
               <th className="px-4 py-3">RUM frontend</th>
+              <th className="px-4 py-3">Segment</th>
+              <th className="px-4 py-3">Open</th>
               <th className="px-4 py-3">Uploaded</th>
               <th className="px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
             {isLoading && (
-              <tr><td colSpan={7} className="px-4 py-6 text-gray-500">Loading…</td></tr>
+              <tr><td colSpan={9} className="px-4 py-6 text-gray-500">Loading…</td></tr>
             )}
             {error && !isLoading && (
-              <tr><td colSpan={7} className="px-4 py-6 text-rose-400">{errMessage(error, 'Could not load industry configs')}</td></tr>
+              <tr><td colSpan={9} className="px-4 py-6 text-rose-400">{errMessage(error, 'Could not load industry configs')}</td></tr>
             )}
             {!isLoading && !error && items.length === 0 && (
-              <tr><td colSpan={7} className="px-4 py-6 text-gray-500">No industry configs loaded yet.</td></tr>
+              <tr><td colSpan={9} className="px-4 py-6 text-gray-500">No industry configs loaded yet.</td></tr>
             )}
             {items.map((row) => (
               <React.Fragment key={row.industry_id}>
                 <tr className="border-b border-gray-800/60 hover:bg-gray-800/40">
                   <td className="px-4 py-3">
                     <div className="text-white font-medium">{row.industry_id}</div>
-                    {row.display_name && <div className="text-xs text-gray-500">{row.display_name}</div>}
+                    {row.display_name && (portalLink(row.industry_id) ? (
+                      // FR-1.8: the display name IS the picker's portal link.
+                      <a href={portalLink(row.industry_id)} className="text-xs text-gray-500 hover:text-cyan-400 underline" title={`Open the portal for ${row.industry_id}`}>
+                        {row.display_name}
+                      </a>
+                    ) : (
+                      <div className="text-xs text-gray-500">{row.display_name}</div>
+                    ))}
                   </td>
                   <td className="px-4 py-3">
                     <StatusBadge status={row.status} />
@@ -247,6 +303,26 @@ function IndustriesTab() {
                   </td>
                   <td className="px-4 py-3 text-gray-400 text-xs">{row.entity_count} / {row.flow_count}</td>
                   <td className="px-4 py-3 text-gray-500 text-xs font-mono">{row.rum_frontend_id || '—'}</td>
+                  <td className="px-4 py-3 text-gray-500 text-xs font-mono">
+                    {row.segment_name || '—'}
+                    {row.segment_name && <CopyButton text={row.segment_name} />}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-3 text-xs">
+                      {portalLink(row.industry_id) ? (
+                        <a href={portalLink(row.industry_id)} className="text-cyan-400 hover:text-cyan-300 underline" title={`Open the portal for ${row.industry_id}`}>
+                          portal
+                        </a>
+                      ) : (
+                        <span className="text-gray-600" title="opsDashboard.portalBaseUrl is not set — the chart cannot know the portal's external address">
+                          portal
+                        </span>
+                      )}
+                      <a href={commandCenterLink(row.industry_id)} className="text-cyan-400 hover:text-cyan-300 underline" title={`Open the command center for ${row.industry_id}`}>
+                        command center
+                      </a>
+                    </div>
+                  </td>
                   <td className="px-4 py-3 text-gray-500 text-xs">
                     {row.uploaded_by || '—'}
                     {row.uploaded_at && <div>{new Date(row.uploaded_at).toLocaleString()}</div>}
@@ -291,7 +367,7 @@ function IndustriesTab() {
                 </tr>
                 {expandedLog === row.industry_id && (
                   <tr className="border-b border-gray-800/60">
-                    <td colSpan={7} className="px-4 py-2">
+                    <td colSpan={9} className="px-4 py-2">
                       <pre className="text-[11px] text-gray-400 bg-gray-950 rounded-lg p-3 max-h-64 overflow-auto whitespace-pre-wrap">
                         {row.provisioning_log || '(no log)'}
                       </pre>

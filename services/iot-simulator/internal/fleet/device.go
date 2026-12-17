@@ -12,6 +12,7 @@ import (
 // never needs to re-resolve the owning type.
 type Device struct {
 	ID        string
+	Industry  string // owning industry ("" in the degenerate no-industry state)
 	Type      string
 	ParentID  string
 	Zone      string

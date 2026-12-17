@@ -389,6 +389,14 @@ jobs:
           npm ci
           npm run build
 
+      - name: Test ${{ matrix.app }} (vitest)
+        # F4: frontend unit tests had only ever run locally, which is how the
+        # SPA regressions in the PR 202 review slipped through. The matrix
+        # covers both SPAs (public-portal, ops-dashboard); this runs on every
+        # push and pull_request like the rest of the job.
+        working-directory: frontends/${{ matrix.app }}
+        run: npm test --if-present
+
       - name: Log in to Docker Hub
         # Authenticated base-image pulls (eclipse-temurin, maven, node, python,
         # golang) avoid Docker Hub's anonymous pull rate limit, which surfaces
