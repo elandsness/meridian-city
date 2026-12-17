@@ -7,9 +7,11 @@
  * request is decided by X-Meridian-Industry (gateway-validated at the edge;
  * the resolver is defensive for direct callers). The orchestrator's active
  * tracking is keyed by (industry, failure id) so each industry's view lists
- * and stops its own actives. Fault APPLICATION stays global -- the fault
- * contract (route/method/entity_type) has no industry dimension -- so conflict
- * detection remains cross-industry on purpose.
+ * and stops its own actives. Conflict detection is industry-scoped too (user
+ * ruling 2026-12-17): another industry's actives -- including entries whose
+ * industry has since been removed -- never 409 this start. Fault APPLICATION
+ * stays global -- the fault contract (route/method/entity_type) has no
+ * industry dimension.
  */
 
 const test = require('node:test')
@@ -26,7 +28,9 @@ const silent = { info () {}, warn () {}, error () {} }
 // 'shared' exists in BOTH industry catalogs with different targets (city:
 // business_exception, airport: llm_latency) -- the namespaced active tracking
 // must keep them apart, and conflict detection must not conflate them.
-// 'twin' has the same shape in both industries -> cross-industry 409.
+// 'twin' has the same shape in both industries -- industry-scoped conflict
+// detection (ruling 2026-12-17) lets them run in their own industries and
+// 409s only within one.
 const CITY_DEFS = {
   shared: { name: 'Shared (city)', steps: [{ actions: [{ type: 'business_exception', target: 'ops-entity-service', rate: 0.1, params: { exceptions: '*' } }] }] },
   'city-only': { name: 'City Only', steps: [{ actions: [{ type: 'db_error', target: 'ops-entity-service' }] }] },
@@ -156,14 +160,22 @@ test('orchestrator: the same failure id in two industries is tracked independent
   await assert.rejects(() => orch.stop('shared', { industryId: 'city' }), /not active/)
 })
 
-test('orchestrator: conflicting failures conflict across industries (faults are global)', async () => {
+test('orchestrator: conflicts are industry-scoped -- twin runs in both industries, 409s only within one (ruling 2026-12-17)', async () => {
   const cityCatalog = new Catalog(block('city', CITY_DEFS), { targets: TARGETS, capabilities: DEFAULT_CAPABILITIES })
   const airportCatalog = new Catalog(block('airport', AIRPORT_DEFS), { targets: TARGETS, capabilities: DEFAULT_CAPABILITIES })
   const { orch } = makeOrchestrator(cityCatalog)
 
+  // The same shape in two industries no longer conflicts: each industry's
+  // admin owns that industry's failure set, and a removed industry's entries
+  // can never 409 another industry's starts.
   await orch.start('twin', {}, { industryId: 'city', catalog: cityCatalog })
+  await orch.start('twin', {}, { industryId: 'airport', catalog: airportCatalog })
+  assert.equal(orch.listActive({ industryId: 'city' }).length, 1)
+  assert.equal(orch.listActive({ industryId: 'airport' }).length, 1)
+
+  // Within one industry the duplicate still 409s.
   await assert.rejects(
-    () => orch.start('twin', {}, { industryId: 'airport', catalog: airportCatalog }),
+    () => orch.start('twin', {}, { industryId: 'city', catalog: cityCatalog }),
     (err) => err.statusCode === 409 && err.details.conflicts_with.includes('twin'),
   )
 })

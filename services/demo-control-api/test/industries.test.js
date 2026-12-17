@@ -26,6 +26,13 @@ const bank = fs.readFileSync(path.join(repo, 'helm', 'values-bank.yaml'), 'utf8'
 const { build } = require('../src/app')
 const { createMemoryIndustriesStore } = require('../src/industries/store')
 const { createMemoryAdminStore } = require('../src/admin/store')
+const { Catalog } = require('../src/failures/catalog')
+const { FailureOrchestrator } = require('../src/failures/orchestrator')
+const { FailureCatalogResolver } = require('../src/failures/resolver')
+const { DEFAULT_CAPABILITIES } = require('../src/failures/capabilities')
+const { fakeClient, fakeTimers, TARGETS, industry } = require('./helpers')
+
+const silent = { info () {}, warn () {}, error () {} }
 
 const INITIAL_ADMIN_PW = 'initial-admin-pw-0123456789'
 
@@ -396,4 +403,56 @@ test('FR-4.3: the feed carries removal-state rows so consumers can stop that ind
   assert.ok([200, 202].includes(del.statusCode))
   const after = await app.inject({ method: 'GET', url: '/internal/industries' })
   assert.ok(after.json().config_version > before.json().config_version)
+})
+
+// ---------------------------------------------------------------------------
+// FR-1.11 lifecycle (user ruling 2026-12-17): failure entries must not
+// outlive their industry, and reconcile must stop renewing removed industries'
+// leases. The store fires onIndustryRemoving at the removal start; app.js
+// build() wires it to the orchestrator's per-industry reset.
+// ---------------------------------------------------------------------------
+
+test('removal fires the onIndustryRemoving hook; a throwing hook never blocks removal', async () => {
+  const calls = []
+  const store = createMemoryIndustriesStore({
+    maxIndustries: 5,
+    onIndustryRemoving: async (id) => { calls.push(id) },
+  })
+  await store.backend.upsertIndustry({ industry_id: 'airport', config: {}, is_default: false, status: 'active' })
+  await store.backend.upsertIndustry({ industry_id: 'shipping', config: {}, is_default: false, status: 'active' })
+
+  await store.beginRemoval('airport')
+  assert.deepEqual(calls, ['airport'], 'beginRemoval fires the hook')
+
+  // A throwing hook is logged, never fatal: removal still completes.
+  store.onIndustryRemoving = async () => { throw new Error('boom') }
+  await store.remove('shipping') // immediate path fires it too
+  const row = await store.backend.getRow('shipping')
+  assert.equal(row, null, 'immediate remove completed despite the throwing hook')
+})
+
+test('build() wires the removal hook: beginRemoval clears that industry\'s failures; reconcile stops renewing them', async (t) => {
+  const store = createMemoryIndustriesStore({ maxIndustries: 5 })
+  const client = fakeClient()
+  const timers = fakeTimers()
+  const catalog = new Catalog(
+    industry({ twin: { name: 'Twin', steps: [{ actions: [{ type: 'business_exception', target: 'ops-entity-service', rate: 0.5, params: { exceptions: '*' } }] }] } }),
+    { targets: TARGETS, capabilities: DEFAULT_CAPABILITIES },
+  )
+  const orchestrator = new FailureOrchestrator({ catalog, client, timers, now: timers.now, logger: silent })
+  const resolver = new FailureCatalogResolver({ store, targets: TARGETS, capabilities: DEFAULT_CAPABILITIES, mountedIndustry: {}, logger: silent })
+  const app = await build({ industriesStore: store, failures: { resolver, orchestrator, catalog } })
+  t.after(() => app.close())
+
+  await store.backend.upsertIndustry({ industry_id: 'airport', config: {}, is_default: false, status: 'active' })
+  await orchestrator.start('twin', {}, { industryId: 'airport', catalog })
+  assert.equal(orchestrator.listActive({ industryId: 'airport' }).length, 1)
+
+  await store.beginRemoval('airport')
+  assert.equal(orchestrator.listActive({ industryId: 'airport' }).length, 0, 'entries do not outlive their industry')
+
+  // Reconcile has nothing left to renew for the removed industry: no pushes.
+  client.reset()
+  await orchestrator.reconcile()
+  assert.equal(client.calls.length, 0)
 })

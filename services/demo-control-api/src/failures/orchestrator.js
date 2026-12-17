@@ -87,10 +87,16 @@ class FailureOrchestrator {
 
     const keys = planConflictKeys(plan)
     const conflicts = []
-    // Conflicts are detected globally: fault application is global (the fault
-    // contract has no industry dimension), so two industries stacking the same
-    // fault on the same target would double-fault it.
+    // Conflicts are detected WITHIN the requesting industry only (user ruling
+    // 2026-12-17): each industry's admin manages that industry's failure set,
+    // and another industry's actives -- including entries whose industry has
+    // since been removed -- must never 409 this start. The fault contract
+    // itself has no industry dimension: cross-industry stacking of the same
+    // fault on one target is possible; agents apply specs by id, so identical
+    // specs are idempotent.
+    const entryIndustry = ctx.industryId ?? ''
     for (const other of this.active.values()) {
+      if ((other.industryId ?? '') !== entryIndustry) continue
       const otherKeys = planConflictKeys(other.plan)
       if (keys.some((k) => otherKeys.some((o) => keysConflict(k, o)))) conflicts.push(other.id)
     }

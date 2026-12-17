@@ -8,8 +8,11 @@
  * decided by X-Meridian-Industry (the gateway validates it on every
  * /api/v1/* call -- unknown id 400s at the edge; missing resolves to the
  * default). The orchestrator's active tracking is keyed by (industry, id),
- * so each industry's view lists/stops its own actives. Fault application
- * itself stays global -- the fault contract has no industry dimension.
+ * so each industry's view lists/stops its own actives. Conflict detection is
+ * industry-scoped too (user ruling 2026-12-17): another industry's actives
+ * never 409 this start -- removed industries stop 409ing everyone. Fault
+ * application itself stays global -- the fault contract has no industry
+ * dimension.
  *
  * GET    /api/v1/failures                 catalog (+ availability, resolved select options)
  * GET    /api/v1/failures/active          active failures with step progress + per-target status

@@ -82,6 +82,13 @@ async function build ({ failures, adminStore, industriesStore, provisioningLaunc
   // request's catalog by X-Meridian-Industry (see failures/resolver.js).
   const system = failures ?? createFailureSystem({ logger: app.log, industries: industriesStore })
   app.decorate('failures', system)
+  // FR-1.11 lifecycle (user ruling 2026-12-17): when a removal begins (or
+  // completes immediately), clear that industry's active failures -- entries
+  // must not outlive their industry, and reconcile only renews ACTIVE entries,
+  // so removed industries also stop renewing their fault-agent leases.
+  if (industriesStore) {
+    industriesStore.onIndustryRemoving = (id) => system.orchestrator.resetAll({ industryId: id })
+  }
 
   if (adminStore) {
     app.decorate('adminStore', adminStore)

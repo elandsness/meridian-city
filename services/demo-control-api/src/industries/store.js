@@ -91,11 +91,31 @@ function summarize (record) {
 }
 
 class IndustryStore {
-  constructor ({ backend, logger, maxIndustries = 5 } = {}) {
+  constructor ({ backend, logger, maxIndustries = 5, onIndustryRemoving = null } = {}) {
     this.backend = backend
     this.logger = logger || console
     this.maxIndustries = maxIndustries
+    // FR-1.11 lifecycle hook (user ruling 2026-12-17): called (awaited) when
+    // a removal begins (beginRemoval) or completes immediately (remove) --
+    // consumers use it to clear that industry's in-memory state so entries do
+    // not outlive their industry and reconcile stops renewing their leases.
+    // Wire it after construction (app.js build()). Errors are logged, never
+    // thrown: removal must not fail because a consumer's cleanup failed (the
+    // fault agents' lease is the backstop).
+    this.onIndustryRemoving = onIndustryRemoving
     this._ready = false
+  }
+
+  async fireIndustryRemoving (id) {
+    if (typeof this.onIndustryRemoving !== 'function') return
+    try {
+      await this.onIndustryRemoving(id)
+    } catch (err) {
+      this.logger.warn?.(
+        { event: 'industry_remove_hook', industry_id: id, error: err?.message },
+        'industry removal hook failed -- continuing removal (lease backstop applies)',
+      )
+    }
   }
 
   async ensureReady () {
@@ -235,6 +255,9 @@ class IndustryStore {
       throw new IndustryConflictError(`"${id}" is already being removed`)
     }
     await this.backend.setRemovalState(id, STATUS.REMOVING, 'removal started: deleting Dynatrace objects', { bumpVersion: true })
+    // Entries of the removing industry must not outlive it: clear them now
+    // (this is the moment generators stop, same as the config-version bump).
+    await this.fireIndustryRemoving(id)
     this.logger.info({ event: 'industry_remove', industry_id: id, result: 'started' }, 'industry config removal started')
     return {
       removed: false,
@@ -276,6 +299,7 @@ class IndustryStore {
       throw new IndustryConflictError('the default config cannot be removed — make another config the default first')
     }
     await this.backend.removeIndustry(id)
+    await this.fireIndustryRemoving(id)
     this.logger.info({ event: 'industry_remove', industry_id: id }, 'industry config removed')
     return { removed: true, industry_id: id, config_version: await this.backend.version() }
   }
