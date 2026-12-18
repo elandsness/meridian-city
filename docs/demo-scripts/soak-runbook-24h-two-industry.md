@@ -41,6 +41,35 @@ app workloads, the bootstrap industry (city → default) and the admin credentia
 results file. No `-f helm/values-<industry>.yaml` is needed for the city base;
 the built-in block is what bootstraps.
 
+### Which checkout deploys the soak, and which images it runs
+
+`deploy.sh` derives the image tag from the **current branch** (`branch-<safe-ref>`)
+on any non-main checkout, so only branches CI has actually built are deployable.
+This soak runs the **epic branch**: merge the phase PR into
+`epic/single-instance-multi-industry`, let CI finish, and deploy from an
+`epic/single-instance-multi-industry` checkout — never from a phase branch
+(nothing has ever built `branch-phase4-soak-docs`; every pod would fail image pull).
+
+**Pin the images for the 24 h.** The floating `branch-epic-single-instance-multi-industry`
+tag with `imagePullPolicy: Always` means any later epic build lands on the next pod
+restart — mid-soak. deploy.sh appends your flags after its own, so yours win:
+
+```bash
+git fetch origin && git checkout epic/single-instance-multi-industry && git pull
+EPIC_SHA=$(git rev-parse origin/epic/single-instance-multi-industry)
+./scripts/deploy.sh upgrade \
+  --set global.imageTag=branch-epic-single-instance-multi-industry-$EPIC_SHA \
+  --set global.imagePullPolicy=IfNotPresent \
+  --set opsDashboard.portalBaseUrl=https://<portal-external-origin>
+```
+
+`upgrade` is the rolling path for an existing release; on a fresh cluster use
+`install` with the same `--set` flags. The pinned tag is the CI-built
+`branch-<safe-ref>-<full-sha>` for the merged epic head — record it in the results
+file. **`opsDashboard.portalBaseUrl` defaults to empty**, which renders the Admin ›
+Industries "Open portal" links inert — AC-1 ("its Open portal link renders the
+skin") cannot be checked without setting it to the public portal's external origin.
+
 Verify the instance is up:
 
 ```bash
@@ -97,11 +126,16 @@ for the first 2 h, then at least T+12 h and T+24 h:
   each industry's RUM frontend holds only its own sessions (AC-10). A trace
   started under `?industry=airport` carries `meridian.industry = airport` on
   every service entry span.
+- **Expected noise (not a finding):** an `iot_anomaly` injected under one
+  industry also hits the other industry's devices of the same device type —
+  the fault agent's iot_anomaly specs match on `device_type`/`metric` only,
+  with no industry dimension. Do not log this as an AC-3 separation failure.
 - **Error rates:** Grail log query filtered per industry, e.g.
-  `select count() from logs where <industry-attr> == "airport"` — the business
-  attribute is `meridian.industry`; in OpenPipeline DQL, dot-qualified keys need
-  double quotes (`bizjson["event.type"]`). Record the rate per industry; a
-  rising divergence between industries is a finding, not noise.
+  `fetch logs | filter meridian.industry == "airport" | summarize count()` —
+  the business attribute is `meridian.industry` (a Grail record field, filtered
+  directly; the double-quoted `bizjson["event.type"]` form is for dot-qualified
+  keys INSIDE the OpenPipeline log content, not this filter). Record the rate per
+  industry; a rising divergence between industries is a finding, not noise.
 - **Bizevent flow:** Business Analytics funnels per industry fill and track their
   state machines (scenario-5 style).
 - **AC-11 global pool:** one customer logs in under both industries (two tabs);
