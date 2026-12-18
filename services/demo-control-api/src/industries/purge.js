@@ -72,4 +72,17 @@ async function seedTarget (baseUrl, industryId, fetchFn, attempts = 1) {
   return { ok: false, error: String((lastErr && lastErr.message) || lastErr) }
 }
 
-module.exports = { purgeTarget, seedTarget, PURGE_TARGETS, ID_PATTERN }
+module.exports = { purgeTarget, seedTarget, PURGE_TARGETS, activeTargets, ID_PATTERN }
+
+/**
+ * FR-5.6 (purge purgatory): the purge/seed targets that exist in THIS
+ * instance. The chart renders INDUSTRY_DATA_SERVICES from the <service>.
+ * enabled flags; a target that is not deployed can never confirm, so it is
+ * never queued. null (env unset) => every target, preserving local-dev and
+ * test behaviour; an explicitly empty list => no targets.
+ */
+function activeTargets () {
+  const allowed = config.INDUSTRY_DATA_SERVICES
+  if (allowed === null) return PURGE_TARGETS
+  return PURGE_TARGETS.filter((t) => allowed.includes(t.name))
+}

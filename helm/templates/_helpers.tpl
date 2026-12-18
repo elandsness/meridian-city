@@ -427,3 +427,25 @@ the uniform fault agent (libs/fault-agent). Workload/Service names are plain
 {{- end -}}
 {{- toJson $targets -}}
 {{- end -}}
+
+{{- /* FR-5.6 purge-purgatory: comma-separated list of the industry-scoped
+schema services THIS instance runs, from the <service>.enabled flags.
+demo-control-api queues purge/seed rows only for these; a target that is not
+deployed can never confirm, so queueing it would hold the row forever. */ -}}
+{{- define "meridian.industryDataServices" -}}
+{{- $v := .Values -}}
+{{- $services := list -}}
+{{- if or (and $v.customerEntityService $v.customerEntityService.enabled) (and $v.opsEntityService $v.opsEntityService.enabled) (and $v.entityEngine $v.entityEngine.enabled) -}}
+{{- $services = append $services "entity-engine" -}}
+{{- end -}}
+{{- if and $v.journeyService $v.journeyService.enabled -}}
+{{- $services = append $services "journey-service" -}}
+{{- end -}}
+{{- if and $v.transactionService $v.transactionService.enabled -}}
+{{- $services = append $services "transaction-service" -}}
+{{- end -}}
+{{- if and $v.workflowService $v.workflowService.enabled -}}
+{{- $services = append $services "workflow-service" -}}
+{{- end -}}
+{{- $services | join "," -}}
+{{- end -}}
