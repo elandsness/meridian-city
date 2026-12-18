@@ -102,6 +102,11 @@ const FEED_MUTATING_BACKEND_METHODS = [
   'updateProvisioning',
   'bumpVersion',
   'setRemovalState',
+  // finishRemoval (cleanup-Job success) deletes the row here; without it in
+  // the list the in-process feed cache keeps serving the removed row's stale
+  // snapshot until some OTHER mutation drops it (feed would still list the
+  // industry as `removing` after T+24h removal — AC-6 looked wrong).
+  'deleteIfStatus',
 ]
 
 function wrapFeedMutators (backend, store) {

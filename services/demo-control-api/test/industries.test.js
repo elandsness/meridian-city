@@ -481,3 +481,33 @@ test('F3.4: the feed cache serves repeat reads without a store read; mutations i
   assert.equal(reads, 2)
   assert.equal(f3.industries.length, f1.industries.length + 1)
 })
+
+test('F3.4: finishRemoval invalidates the feed cache — a removed row leaves the feed (AC-6)', async () => {
+  const store = createMemoryIndustriesStore()
+  let reads = 0
+  const feedSnapshot = store.backend.feedSnapshot
+  store.backend.feedSnapshot = async (...args) => { reads += 1; return feedSnapshot.apply(store.backend, args) }
+
+  await store.upload({ sourceYaml: shipping, uploadedBy: 'tester' })
+  await store.upload({ sourceYaml: airport, uploadedBy: 'tester' })
+
+  // Prime the cache, then mark the removal in flight and prime it AGAIN — this
+  // is the state a consumer polls during a removal: airport present, removing.
+  const f1 = await store.feed()
+  assert.equal(f1.industries.length, 2)
+  await store.beginRemoval('airport')
+  const f2 = await store.feed()
+  assert.equal(reads, 2, 'beginRemoval bumped the version -> cache re-read')
+  assert.equal(f2.industries.find((r) => r.industry_id === 'airport').status, 'removing')
+
+  // The cleanup Job succeeds: finishRemoval -> deleteIfStatus deletes the row
+  // and bumps the version. deleteIfStatus is a feed-mutating backend method,
+  // so the in-process cache MUST drop here — otherwise the feed keeps serving
+  // the removed row until some other mutation happens (T+24h AC-6 check).
+  assert.equal(await store.finishRemoval('airport'), true)
+  const f3 = await store.feed()
+  assert.equal(reads, 3, 'the cached snapshot must not survive the row deletion')
+  assert.ok(f3.config_version > f2.config_version)
+  assert.equal(f3.industries.length, 1)
+  assert.equal(f3.industries[0].industry_id, 'shipping', 'only the removed industry left the feed')
+})

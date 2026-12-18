@@ -3,7 +3,11 @@
 > **How to use this file:** copy *everything below the line* into any capable LLM
 > (ChatGPT, Claude, Gemini…). Tell it which industry you want. It will research
 > the domain, design the semantic signal chain, and output a complete `values-<industry>.yaml`.
-> Save that file under `helm/` and deploy.
+> Save that file under `helm/` and **upload it via Demo Control Admin › Industries**
+> (ops-dashboard › Admin › Industries) — the upload *is* the deploy: the platform
+> validates it server-side, provisions its Dynatrace objects, and every service
+> picks it up on its next config poll (~10 s). No Helm operation, no pod restarts.
+> See `README.md` in this folder for the full upload flow.
 
 ---
 
@@ -66,6 +70,17 @@ machine itself**, not from `signal`:
 4. **No Invention:** Do not invent arbitrary logs. The goal is to produce a signal stream that matches the "Gold Standard" for a business process.
 
 ### ⚠️ THE BASE CONFIG YOU ARE OVERLAYING (MANDATORY READING)
+
+> **Which delivery path are you on?** The merge semantics in this section describe
+> the **Helm `-f`** path (an instance's first config — NG7): Helm deep-merges your
+> overlay onto the chart's base "city" config, so the null-out rules below are
+> mandatory there. On the **upload** path (Demo Control Admin › Industries — the
+> normal way to add an industry to a running instance), the uploaded `industry:`
+> block is stored and served **as-is**: there is no base config underneath, your
+> file must be self-contained, and nulling out base entities is unnecessary (the
+> validator accepts nulls; it just does nothing). Follow the null-out discipline
+> anyway if the same file may also be deployed via Helm — it keeps one file valid
+> on both paths.
 
 Your output YAML is NOT deployed alone. The platform always deploys its own
 built-in "city" config underneath yours (standard Helm chart behavior: the
@@ -524,8 +539,10 @@ Continue with the standard Meridian sections:
 - **routing**: Map request categories to departments (MUST include `other: "General Support"`,
   and MUST have one key for every entry in `terminology.requestCategories`).
 - **dynatrace**: Map fixed platform service keys to industry labels and list the flows to enable.
-  `serviceNames` keys are Kubernetes Deployment names (each becomes a Dynatrace
-  service-naming rule). Rename these for the story: `customer-entity-service`,
+  `serviceNames` keys are Kubernetes Deployment names (validated as such; in the
+  multi-industry runtime they create **no** service-naming rules — NG2/Q5: one
+  deployment serves every industry, so services keep neutral names and per-industry
+  visibility comes from the Grail Segment + `X-Meridian-Industry` header). Rename these for the story: `customer-entity-service`,
   `ops-entity-service`, `identity-service`, `workflow-service`, `routing-service`,
   `movement-service`, `notification-service`, `api-gateway`. Other valid keys:
   `journey-service`, `transaction-service`, `analytics-service`, `ai-service`,
@@ -565,9 +582,13 @@ Before outputting, verify:
 8. **Envelope Check:** Is the entire output wrapped under a single top-level
    `industry:` key, with `version: 1`, a unique `id`, and both `company`/`theme`
    populated (all four are schema-required)? See "Output format" below for the
-   exact shape — a file missing this wrapper deploys with **zero effect**: Helm
-   merges its keys into the wrong place and the chart's default city config
-   applies untouched, with no error.
+   exact shape. On the **upload** path a file missing this wrapper is rejected
+   outright (400), and uploads additionally enforce: top-level keys are
+   `industry` (and optional `trafficBot`) only, and `industry.id` must be a
+   URL-safe slug (`[a-z0-9]+(-[a-z0-9]+)*`), ≤ 56 chars, never `global`
+   (reserved for the shared customer pool). On the Helm `-f` path a missing
+   wrapper merges its keys into the wrong place and the chart's default city
+   config applies untouched, with no error.
 9. **Owner Field:** For every entity with any `notify: true` state, or any
    personalized "my `<entity>`" screen, is `generator.ownerField` set to a
    real field on that entity? Without it, notifications for that entity
@@ -606,9 +627,12 @@ Before outputting, verify:
 1. A single fenced ```yaml block. **The entire document must be wrapped under
    one top-level `industry:` key** — this file is consumed as a Helm `-f`
    values overlay, and every backend/frontend template reads
-   `.Values.industry.*`. A bare document (no `industry:` wrapper) merges its
-   keys into the wrong place in Helm's values tree and silently has no
-   effect at all. Minimum required shape:
+   `.Values.industry.*`. A bare document (no `industry:` wrapper) is rejected
+   by the upload API with a 400, and on the Helm `-f` path merges its keys into
+   the wrong place in the values tree with no effect at all. Uploads enforce
+   these rules server-side (FR-1.2/FR-1.4/FR-8.2): top-level keys `industry`
+   (and optional `trafficBot`) only; `industry.id` a URL-safe slug, ≤ 56 chars,
+   never `global`. Minimum required shape:
    ```yaml
    industry:
      version: 1
