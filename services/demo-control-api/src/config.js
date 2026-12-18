@@ -64,4 +64,15 @@ module.exports = {
   OPS_ENTITY_SERVICE_URL:      process.env.OPS_ENTITY_SERVICE_URL      || 'http://localhost:8094',
   TRANSACTION_SERVICE_URL:     process.env.TRANSACTION_SERVICE_URL     || 'http://localhost:8090',
   WORKFLOW_SERVICE_URL:        process.env.WORKFLOW_SERVICE_URL        || 'http://localhost:8083',
+
+  // FR-5.6 (purge purgatory): which industry-scoped schema services THIS
+  // instance actually runs. The chart renders INDUSTRY_DATA_SERVICES from the
+  // <service>.enabled flags (journey-service and transaction-service are
+  // disabled by default). A target that is not deployed can never confirm its
+  // purge/seed, so it must never be queued -- the retry-until-confirmed queue
+  // would hold the row forever. null (env unset) => every target (local dev,
+  // tests); an explicitly empty list => no targets (chart disabled them all).
+  INDUSTRY_DATA_SERVICES: process.env.INDUSTRY_DATA_SERVICES === undefined
+    ? null
+    : process.env.INDUSTRY_DATA_SERVICES.split(',').map((s) => s.trim()).filter(Boolean),
 }

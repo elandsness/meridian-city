@@ -32,7 +32,7 @@
 
 const config = require('../config')
 const { getPool, init: initDb } = require('../db')
-const { ID_PATTERN, PURGE_TARGETS, purgeTarget, seedTarget } = require('./purge')
+const { ID_PATTERN, activeTargets, purgeTarget, seedTarget } = require('./purge')
 
 const DEFAULT_INTERVAL_MS = 10_000
 const DEFAULT_BASE_BACKOFF_MS = 5_000
@@ -184,7 +184,9 @@ function createPgSeedBackend () { return createPgBackend('demo_config.seed_queue
  * parameterize purge vs seed; defaults are the purge semantics (unchanged).
  */
 function createQueue (opts = {}) {
-  const targets = opts.targets || PURGE_TARGETS
+  // FR-5.6 purge-purgatory: default to the targets THIS instance runs
+  // (INDUSTRY_DATA_SERVICES, rendered from the <service>.enabled flags).
+  const targets = opts.targets || activeTargets()
   const callTarget = opts.callTarget || purgeTarget
   const event = opts.event || 'industry_purge'
   const noun = opts.noun || 'purge'
@@ -241,7 +243,18 @@ function createQueue (opts = {}) {
       const touched = new Set()
       for (const row of due) {
         const target = targets.find((t) => t.name === row.target)
-        const baseUrl = target ? target.url() : ''
+        if (!target) {
+          // FR-5.6 purge-purgatory: the target is not deployed in this
+          // instance (service disabled after this row was enqueued, or the
+          // row outlived an upgrade). It can never confirm -- drop it instead
+          // of retrying forever.
+          await backend.deleteConfirmed(row.industry_id, row.target)
+          logger.info({ event, industry_id: row.industry_id, target: row.target, result: 'dropped' },
+            `${noun} row dropped -- target is not deployed in this instance`)
+          touched.add(row.industry_id)
+          continue
+        }
+        const baseUrl = target.url()
         const res = baseUrl
           ? await callTarget(baseUrl, row.industry_id, fetchFn, 1)
           : { ok: false, error: 'no url configured' }

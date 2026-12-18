@@ -101,6 +101,11 @@ spec:
             # and serve the non-fault routes (fleet, traffic, command center).
             - name: FAULT_TARGETS
               value: {{ include "meridian.faultTargets" . | quote }}
+            # FR-5.6 purge-purgatory: the industry-scoped schema services this
+            # instance runs; demo-control-api queues purge/seed rows only for
+            # these. A target that is not deployed can never confirm.
+            - name: INDUSTRY_DATA_SERVICES
+              value: {{ include "meridian.industryDataServices" . | quote }}
             - name: FAULT_CAPABILITIES_PATH
               value: "/etc/meridian/fault-capabilities/fault-capabilities.json"
             - name: AI_SERVICE_URL
