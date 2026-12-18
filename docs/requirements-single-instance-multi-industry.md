@@ -189,7 +189,7 @@ Every business table gets an `industry_id` column, and every query is scoped by 
 - **FR-5.3 Scoping.** Every read and write is scoped by the industry in the request context. Unscoped queries are allowed only in the purge path (FR-5.6).
 - **FR-5.4 Routing.** The gateway and `entity-engine` resolve the owning service by `(industry_id, entity_type)` → `domain`. Two industries can use the same entity type name with different owners.
 - **FR-5.5 IDs.** New entity IDs are globally unique, so two industries cannot collide on the primary key.
-- **FR-5.6 Seed and purge.** After provisioning, the existing seed logic runs for that industry only and is idempotent. On removal, `demo-control-api` calls an internal purge endpoint on each data-owning service (`DELETE ... WHERE industry_id = ?`). Purge is idempotent and retried until every service confirms.
+- **FR-5.6 Seed and purge.** After provisioning, the existing seed logic runs for that industry only and is idempotent. On removal, `demo-control-api` calls an internal purge endpoint on each data-owning service (`DELETE ... WHERE industry_id = ?`). Purge is idempotent and retried until every service confirms — where "every service" means every industry-scoped schema service **this instance actually runs**: the chart declares them (`INDUSTRY_DATA_SERVICES`, rendered from the `<service>.enabled` flags, e.g. `meridian.industryDataServices`), targets that are not deployed are never enqueued, and a stale queue row for a target that is no longer deployed is dropped on the next sweep rather than retried forever.
 
 **Global customer pool**
 
