@@ -17,7 +17,6 @@ public class ServiceRequest {
     @Column(name = "industry_id", nullable = false)
     private String industryId;
 
-    @jakarta.persistence.PrePersist
     void stampIndustry() {
         if (industryId == null || industryId.isEmpty()) {
             industryId = com.meridian.industry.IndustryContext.currentOrConfigured();
@@ -113,6 +112,7 @@ public class ServiceRequest {
 
     @PrePersist
     protected void onCreate() {
+        stampIndustry();
         OffsetDateTime now = OffsetDateTime.now();
         if (createdAt == null) {
             createdAt = now;

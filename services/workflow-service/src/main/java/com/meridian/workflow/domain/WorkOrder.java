@@ -17,7 +17,6 @@ public class WorkOrder {
     @Column(name = "industry_id", nullable = false)
     private String industryId;
 
-    @jakarta.persistence.PrePersist
     void stampIndustry() {
         if (industryId == null || industryId.isEmpty()) {
             industryId = com.meridian.industry.IndustryContext.currentOrConfigured();
@@ -107,6 +106,7 @@ public class WorkOrder {
 
     @PrePersist
     protected void onCreate() {
+        stampIndustry();
         if (createdAt == null) {
             createdAt = OffsetDateTime.now();
         }
